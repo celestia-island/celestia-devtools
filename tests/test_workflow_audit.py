@@ -1324,17 +1324,16 @@ class test_entry_point_registered:
 class TestBareFetchHeadWithC:
     """Rule 8: ``git -C <dir> checkout FETCH_HEAD`` names a ref, not a commit.
 
-    The observed failure (hikari ``Release Lane Audit``, 2026-11-30) pairs
-    ``cannot open '.git/FETCH_HEAD'`` with ``Unable to read current working
-    directory``, and it takes a DIFFERENT lane on each run — an environment
-    failure while the step's cwd was gone, not a deterministic ref/path
-    mistake (a same-host probe, including a decoy ``.git/FETCH_HEAD`` and a
-    deleted cwd, could not reproduce one).
+    The observed failure (hikari ``Release Lane Audit``, 2026-11-30) takes a
+    DIFFERENT lane on each run. That says the environment went wrong, not why;
+    both mechanisms proposed so far are DISPROVED by experiment: FETCH_HEAD is
+    a repo-local ref (not cwd-relative), and deleting the cwd underneath the
+    checkout leaves the bare form working.
 
     The bare form is reported anyway because it is the wrong shape
-    regardless: an explicitly resolved SHA is unambiguous in every
-    environment, survives a cwd that vanished underneath the step, and states
-    which commit the lane intends to run.
+    regardless: it re-reads a ref at checkout time in a lane whose environment
+    has already proven unreliable, and an explicitly resolved SHA states which
+    commit is meant.
     """
 
     BAD = (
@@ -1361,7 +1360,13 @@ class TestBareFetchHeadWithC:
         hits = [f for f in found if f.rule == workflow_audit.RULE_BARE_FETCH_HEAD_WITH_C]
         assert len(hits) == 1, found
         assert hits[0].line == 10, hits[0]
-        assert "cannot open" in hits[0].message and "rev-parse FETCH_HEAD" in hits[0].message
+        # The message must carry the two things a reader needs — why the shape is
+        # wrong and how to fix it — and must NOT re-assert a mechanism the
+        # probes disproved (a cwd-loss or path-relative story).
+        assert "rev-parse FETCH_HEAD" in hits[0].message
+        assert "re-reads it at run time" in hits[0].message
+        for disproved in ("cwd has gone", "cwd was gone", "relative to the caller"):
+            assert disproved not in hits[0].message, hits[0].message
 
     def test_resolving_the_sha_first_is_clean(self):
         found = workflow_audit.audit_text(self.GOOD, "w.yml")

@@ -76,14 +76,15 @@ repository by repository instead of in one red wave):
     2026-11-30) pairs ``cannot open '.git/FETCH_HEAD'`` with ``fatal: Unable to
     read current working directory``, and it strikes a DIFFERENT lane on each
     run (npm failed once, crates failed the next time, the other lane fine
-    both times) — the signature of an ENVIRONMENT failure in that lane, not of
-    a deterministic ref/path mistake. Two shapes are on record and both are
-    reproducible: the ``-C`` target itself can be unavailable (``fatal: cannot
-    change to '<dir>'``) and the ref read can fail (the ``cannot open
-    '.git/FETCH_HEAD'`` line). What is NOT claimed here is the mechanism a
-    first draft asserted: ``FETCH_HEAD`` is a repo-local ref, and a same-host
-    probe could not make the bare form fail by deleting the cwd underneath it
-    — nor by planting a decoy ``.git/FETCH_HEAD``.
+    both times). What the regression says is that the lane's environment went
+    wrong; what it does not say is why. Both mechanisms this repo has proposed
+    are DISPROVED by experiment: ``FETCH_HEAD`` is a repo-local ref, so it is
+    not resolved against the caller's cwd; and deleting the cwd underneath the
+    checkout does not make the bare form fail either (it exits 0). Of the two
+    error strings in the log, only ``fatal: cannot change to '<dir>'`` was
+    reproduced here — by removing the ``-C`` target, which fails the resolved
+    form identically. The rule therefore rests on SHAPE, not on a causal
+    story: see below.
 
     *But the bare form is still the wrong shape.* Checking out a SHA that was
     resolved explicitly is unambiguous in every environment and states which
@@ -770,15 +771,16 @@ def _bare_fetch_head_findings(text: str, path: str) -> List[finding_record]:
 
     The observed failure (hikari ``Release Lane Audit``, 2026-11-30) pairs
     ``cannot open '.git/FETCH_HEAD'`` with ``fatal: Unable to read current
-    working directory``, and it takes a DIFFERENT lane on each run — an
-    environment failure while the step's cwd was gone, not a deterministic
-    ref/path mistake (a same-host probe, including a decoy ``.git/FETCH_HEAD``
-    and a deleted cwd, could not reproduce one).
+    working directory``, and it takes a DIFFERENT lane on each run. That says
+    the lane's environment went wrong; it does not say why. Both proposed
+    mechanisms are DISPROVED by experiment: ``FETCH_HEAD`` is a repo-local ref
+    (not resolved against the caller's cwd), and deleting the cwd underneath
+    the checkout does not break the bare form either.
 
     The bare form is reported anyway because it is the wrong shape regardless:
-    an explicitly resolved SHA is unambiguous in every environment, survives a
-    cwd that vanished underneath the step, and states which commit the lane
-    intends to run. Resolve first (``rev-parse FETCH_HEAD``) and check the SHA
+    it asks the environment to re-read a ref at checkout time, in a lane whose
+    environment has already proven unreliable, and it does not state which
+    commit is meant. Resolve first (``rev-parse FETCH_HEAD``) and check the SHA
     out.
     """
 
@@ -791,7 +793,7 @@ def _bare_fetch_head_findings(text: str, path: str) -> List[finding_record]:
                 line = line,
                 rule = RULE_BARE_FETCH_HEAD_WITH_C,
                 severity = SEVERITY_ERROR,
-                message = "`git -C <dir> checkout FETCH_HEAD` names a ref rather than a resolved commit, so the line fails whenever the checkout cannot read the ref or the step's cwd has gone (observed on hikari's Release Lane Audit: \"cannot open '.git/FETCH_HEAD'\" next to \"Unable to read current working directory\", hitting a different lane each run); resolve it first: sha=\"$(git -C <dir> rev-parse FETCH_HEAD)\" then `git -C <dir> checkout -q \"$sha\"`",
+                message = "`git -C <dir> checkout FETCH_HEAD` names a ref rather than a resolved commit, so the checkout re-reads it at run time in a lane whose environment has already been unreliable (hikari's Release Lane Audit, 2026-11-30: a different lane failed on each run) and the line does not state which commit is meant; resolve it first: sha=\"$(git -C <dir> rev-parse FETCH_HEAD)\" then `git -C <dir> checkout -q \"$sha\"`",
                 excerpt = _line_excerpt(text.split("\n"), line),
             )
         )
