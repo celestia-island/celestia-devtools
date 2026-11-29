@@ -696,8 +696,23 @@ class test_zwj_gitmoji:
         for fixture in (
             "⬆️ Pin the lagrange sources at v0.3.37.",
             "⬆️ Move the baseline to v1.2.",
-            "📦 Release npm 0.55.518.",
             "⬆️ Bump to v0.55.518.",
+            "⬆️ Pin at v0.3.37-alpha today.",
+        ):
+            assert not any("version word" in p for p in title_problems(fixture)), fixture
+
+    def test_the_dotted_exemption_is_context_blind_by_design(self):
+        """A dotted form passes wherever it appears — a recorded trade-off.
+
+        Telling "…at v0.3.37." apart from "Adopt the v2.1 client protocol"
+        needs context this one-line title gate does not have. The loss is real
+        but bounded: PR titles only, and the ban's write surface (plans / code
+        / receipts) is untouched by this gate.
+        """
+        for fixture in (
+            "✨ Adopt the v2.1 client protocol now.",
+            "✨ Add version v2.0 to the protocol.",
+            "✨ Bump the v2.0 plan for clients now.",
         ):
             assert not any("version word" in p for p in title_problems(fixture)), fixture
 
