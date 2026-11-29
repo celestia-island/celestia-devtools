@@ -1323,21 +1323,16 @@ class test_entry_point_registered:
         assert callable(entry)
 
 
-# Every mechanism the probes DISPROVED, matched by claim rather than by one
-# phrasing: a cwd being absent (any verb/tense) or a cwd-relative resolution.
-# Kept as a pattern because an exact-substring list silently misses paraphrase
-# (R8 measured 5 of 8 rephrasings slipping through the first version).
-_DISPROVED_CLAIM = re.compile(
-    # a cwd / working directory described as absent, in any phrasing
-    r"\b(?:cwd|working directory)\b[^.\n]{0,40}\b(?:is|was|has|had|went|gone|vanished|missing|absent|disappear\w*)\b"
-    # ...or the absence qualifier placed BEFORE the noun ("a vanished working directory")
-    r"|\b(?:gone|vanished|missing|absent|deleted)\b[^.\n]{0,20}\b(?:cwd|working directory)\b"
-    # a cwd-relative resolution story
-    r"|relative to the caller"
-    r"|resolved? (?:it )?(?:as|against|relative to) (?:the )?(?:caller|cwd|current)"
-    # the other disproved half of the original incident reading
-    r"|cannot read the ref",
-    re.IGNORECASE,
+# The exact sentence a reader sees in every report. Pinned verbatim on purpose:
+# see the assertion's comment for why a forbidden-phrase list failed three
+# times. When this changes, re-read the causal claims against the probes in
+# `_bare_fetch_head_findings` before touching it.
+SHIPPED_MESSAGE = (
+    "`git -C <dir> checkout FETCH_HEAD` names a ref rather than a resolved commit, so the "
+    "checkout re-reads it at run time in a lane whose environment has already been unreliable "
+    "(hikari's Release Lane Audit, 2026-11-30: a different lane failed on each run) and the "
+    "line does not state which commit is meant; resolve it first: "
+    'sha="$(git -C <dir> rev-parse FETCH_HEAD)" then `git -C <dir> checkout -q "$sha"`'
 )
 
 
@@ -1383,40 +1378,23 @@ class TestBareFetchHeadWithC:
         # The message must carry the two things a reader needs — why the shape is
         # wrong and how to fix it — and must NOT re-assert a mechanism the
         # probes disproved (a cwd-loss or path-relative story).
-        assert "rev-parse FETCH_HEAD" in hits[0].message
-        assert "re-reads it at run time" in hits[0].message
-        assert not _DISPROVED_CLAIM.search(hits[0].message), hits[0].message
-
-    @pytest.mark.parametrize(
-        "rephrasing",
-        [
-            "so the line fails whenever the step's cwd has gone",
-            "so the line fails whenever the cwd is gone",
-            "so the line fails whenever its cwd went away",
-            "so the line fails whenever the step's cwd has vanished",
-            "so the line fails on a vanished working directory",
-            "so the line fails because the checkout cannot read the ref",
-            "so the line fails: FETCH_HEAD is resolved against the caller's cwd",
-            "so the line fails relative to the caller's directory",
-        ],
-    )
-    def test_the_message_blocklist_catches_rephrasings(self, rephrasing):
-        """The guard has to survive paraphrase, not just the spelling in hand.
-
-        R8 measured the first version of this assertion: an exact-substring
-        blocklist caught 3 of 8 ad-hoc rephrasings and waved the other five
-        through, so "the message carries no disproved claim" was true only for
-        the sentences someone happened to enumerate. The pattern below matches
-        the CLAIM (a cwd being absent, or a cwd-relative resolution) rather
-        than one phrasing of it.
-        """
-        assert _DISPROVED_CLAIM.search(rephrasing), rephrasing
-        # ...and it must not fire on the sentences the rule is allowed to use.
-        for allowed in (
-            "so the checkout re-reads it at run time in a lane whose environment has already been unreliable",
-            "an explicitly resolved SHA does, in every environment",
-        ):
-            assert not _DISPROVED_CLAIM.search(allowed), allowed
+        # SNAPSHOT, not a blocklist. Three rounds of forbidding phrasings ended
+        # the same way: an enumerative pattern catches the sentences someone
+        # already thought of and waves the rest through (R8: 3 of 8; R9: 3 of 12
+        # of ITS OWN inventions). A verb list cannot decide "this sentence
+        # asserts a disproved cause", and negation defeats a regex outright —
+        # the shipped docstrings literally contain "...so it is NOT resolved
+        # against the caller's cwd", which any absence-assertion flags.
+        #
+        # So the sentence is pinned verbatim. Any edit to the user-facing
+        # message must edit this constant in the same commit, which is exactly
+        # the review moment where a cause story would be caught — by a reader,
+        # which is the only judge that can parse a claim.
+        assert hits[0].message == SHIPPED_MESSAGE, (
+            "the user-facing finding message changed — re-check every causal "
+            "claim in it against the probes documented in workflow_audit.py "
+            "before updating SHIPPED_MESSAGE"
+        )
 
     def test_resolving_the_sha_first_is_clean(self):
         found = workflow_audit.audit_text(self.GOOD, "w.yml")
