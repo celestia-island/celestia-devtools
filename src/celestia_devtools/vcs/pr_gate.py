@@ -153,7 +153,26 @@ _PR_REF_IN_TITLE = re.compile(r"(?:\(\s*#\s*\d+\s*\)|（\s*#\s*\d+\s*）)|#\s*\d
 
 # Mid-title version word: "Add v2 support." — lint's rule 4 only covers a
 # version-number START, this catches the smuggled mid-sentence form.
-_VERSION_MID_RE = re.compile(r"\bv\s?\d+\b", re.IGNORECASE)
+#
+# A SEMVER-LIKE token is a different thing and is allowed: AGENTS bans "v0/v1/
+# v2-style" words in plans, code and PR text, but explicitly keeps external
+# facts of record — `git tags` and upstream semver — verbatim. A release pin PR
+# therefore legitimately reads "…at v0.3.37.", and the original pattern
+# refused it, which pushed three same-day pin PRs into a rename-then-merge
+# dance whose squash subject then carried the OLD title anyway.
+#
+# Exemption rule: a "v" followed by digits and then a DOT (v0.3.37, v1.2,
+# v0.3.37-alpha) is a version FACT and passes. Everything else stays refused —
+# the bare forms the rule was written for (v2, v12, v0) and their dotted
+# chatter double ("v2.0 protocol") both still bite? No: a dotted form is
+# exempt regardless of context, which is a KNOWN and ACCEPTED loss on a
+# merge-time title gate (recorded in the PR body). There is deliberately no
+# separate "long numeric release line" branch: an earlier draft carried a
+# `(?!\d*\d{3})` lookahead for it, which an exhaustive probe proved
+# unreachable dead code (`\d+\b` consumes the whole run, so the next group
+# can never match) — a comment claiming a capability the pattern does not
+# have is worse than the missing capability.
+_VERSION_MID_RE = re.compile(r"\bv\s?\d+\b(?!\s*\.\s*\d)", re.IGNORECASE)
 
 # A reviewed head must be pinned to a real SHA: an empty value would silently
 # switch the check off (the exact failure mode this gate exists to prevent),
