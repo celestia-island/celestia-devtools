@@ -704,6 +704,10 @@ class test_zwj_gitmoji:
     def test_the_dotted_exemption_is_context_blind_by_design(self):
         """A dotted form passes wherever it appears — a recorded trade-off.
 
+        MUT:tag-title-allowed — reverting `_VERSION_MID_RE` to the bare
+        `\bv\s?\d+\b` reds this test (the three admitted forms become
+        refused again); verified both directions.
+
         Telling "…at v0.3.37." apart from "Adopt the v2.1 client protocol"
         needs context this one-line title gate does not have. The loss is real
         but bounded: PR titles only, and the ban's write surface (plans / code
