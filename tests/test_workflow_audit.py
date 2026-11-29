@@ -1378,6 +1378,9 @@ class TestBareFetchHeadWithC:
         # The message must carry the two things a reader needs — why the shape is
         # wrong and how to fix it — and must NOT re-assert a mechanism the
         # probes disproved (a cwd-loss or path-relative story).
+        # MUT:shipped-message-snapshot — replacing the reliability clause with a
+        # cwd-loss story reds the assertion below (verified, then restored with
+        # `git checkout --`).
         # SNAPSHOT, not a blocklist. Three rounds of forbidding phrasings ended
         # the same way: an enumerative pattern catches the sentences someone
         # already thought of and waves the rest through (R8: 3 of 8; R9: 3 of 12
@@ -1390,10 +1393,6 @@ class TestBareFetchHeadWithC:
         # message must edit this constant in the same commit, which is exactly
         # the review moment where a cause story would be caught — by a reader,
         # which is the only judge that can parse a claim.
-        # MUT:shipped-message-snapshot — replacing the reliability clause with a
-        # cwd-loss story reds this assertion (verified, then restored with
-        # `git checkout --`). That is the anchor; the comment above explains why
-        # the anchor is a snapshot rather than a forbidden-phrase list.
         assert hits[0].message == SHIPPED_MESSAGE, (
             "the user-facing finding message changed — re-check every causal "
             "claim in it against the probes documented in workflow_audit.py "
