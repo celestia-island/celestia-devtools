@@ -15,8 +15,8 @@
 # `[rust_layers.<family>]` table): a member deliberately parked on the previous
 # line must be listed there, otherwise the family's `line` is applied to it and
 # the gate reports a "different primitive" that does not exist.
-updated_at = "2026-11-19"
-source = "plana/.github/workflows/publish.yml + crates.io sparse index (index.crates.io); npm dist-tags from registry.npmjs.org (all rows re-read 2026-11-19)"
+updated_at = "2026-11-29"
+source = "plana/.github/workflows/publish.yml + crates.io sparse index (index.crates.io); npm dist-tags from registry.npmjs.org (all rows re-read 2026-11-29)"
 
 [plana_published]
 # member = published minor line (crates.io). A member that is not listed here
@@ -81,8 +81,8 @@ line = "0.8"
 why = "platform: JSON-RPC, RPC server/client, shared types (Layer 1)"
 
 [rust_layers.hikari]
-line = "0.5"
-why = "UI components, Rust track (Layer 2); cargo-v0.5.1 is the published line"
+line = "0.6"
+why = "UI components, Rust track (Layer 2); the whole hikari crates workspace (umbrella + components + i18n + icons + palette) released 0.6.4 together on 2026-11-28 - crates.io max_version re-read per crate 2026-11-29. The lagrange consumer still declaring ^0.3 for i18n/icons/palette is the stale side and is being bumped in the same wave."
 
 [npm_layers."@celestia-island/hikari"]
 line = "0.55"
