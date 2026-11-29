@@ -28,7 +28,7 @@ import pytest
 from celestia_devtools.repo.init import WORKFLOW_COMMIT_LINT, WORKFLOW_COMMIT_LINT_LEGACY
 from celestia_devtools.ci import workflow_audit
 from celestia_devtools.repo.init import TEMPLATE_SOURCES, render_caller
-from celestia_devtools.ci.workflow_audit import (CALLER_LEGAL_KEYS, CANONICAL_CALLER_NAME, FORK_GUARD, RULE_CALLEE_MISSING_TIMEOUT, RULE_INVALID_CALLER_KEY, RULE_SELF_HOSTED_MISSING_TIMEOUT, RULE_SELF_HOSTED_PR_WITHOUT_FORK_GUARD, RULE_CALLER_NOT_CANONICAL, RULE_YAML_DUPLICATE_KEY, RULE_YAML_PARSE_ERROR, RULE_DEVTOOLS_REF_NOT_PINNED, RULE_NAMES, finding_record, _build_parser, audit_text, has_failure, main)
+from celestia_devtools.ci.workflow_audit import (CALLER_LEGAL_KEYS, CANONICAL_CALLER_NAME, FORK_GUARD, RULE_CALLEE_MISSING_TIMEOUT, RULE_INVALID_CALLER_KEY, RULE_SELF_HOSTED_MISSING_TIMEOUT, RULE_SELF_HOSTED_PR_WITHOUT_FORK_GUARD, RULE_CALLER_NOT_CANONICAL, RULE_YAML_DUPLICATE_KEY, RULE_YAML_PARSE_ERROR, RULE_DEVTOOLS_REF_NOT_PINNED, RULE_ORG_CALLER_REF_NOT_FULL_SHA, RULE_NAMES, finding_record, _build_parser, audit_text, has_failure, main)
 import yaml as _yaml
 import os
 from pathlib import Path as _Path
@@ -78,13 +78,13 @@ def _rules(findings):
 
 #: The accident: a caller job plus the key GitHub rejects. This is a faithful
 #: reduction of ``shittim-chest/.github/workflows/ci.yml`` (PR #870 / #872).
-ACCIDENT = "name: CI\n" "on:\n" "  push:\n" "    branches: [master]\n" "jobs:\n" "  verify-versions:\n" "    uses: celestia-island/celestia-devtools/.github/workflows/verify-versions.yml@v2026.10\n" "    timeout-minutes: 90\n"
+ACCIDENT = "name: CI\n" "on:\n" "  push:\n" "    branches: [master]\n" "jobs:\n" "  verify-versions:\n" "    uses: celestia-island/celestia-devtools/.github/workflows/verify-versions.yml@0123456789abcdef0123456789abcdef01234567\n" "    timeout-minutes: 90\n"
 
 #: A caller job carrying **only** the nine legal keys (every one of them, on purpose).
 #: The callee is deliberately *not* the shared lint workflow: rule 5 requires that caller to
 #: live in ``commit-msg-lint.yml``, so using it here would fold two rules into one fixture
 #: (变红时看不出是键集错还是位置错). Rule 5 has its own class below.
-LEGAL_CALLER = "name: CI\n" "on: [push, workflow_dispatch]\n" "jobs:\n" "  verify-versions:\n" "    name: Verify versions\n" "    uses: celestia-island/celestia-devtools/.github/workflows/verify-versions.yml@v2026.10\n" "    with:\n" "      fetch-depth: 0\n" "    secrets: inherit\n" "    strategy:\n" "      fail-fast: false\n" "    needs: [build]\n" "    if: github.event_name == 'pull_request'\n" "    concurrency:\n" "      group: lint-${{ github.ref }}\n" "    permissions:\n" "      contents: read\n"
+LEGAL_CALLER = "name: CI\n" "on: [push, workflow_dispatch]\n" "jobs:\n" "  verify-versions:\n" "    name: Verify versions\n" "    uses: celestia-island/celestia-devtools/.github/workflows/verify-versions.yml@0123456789abcdef0123456789abcdef01234567\n" "    with:\n" "      fetch-depth: 0\n" "    secrets: inherit\n" "    strategy:\n" "      fail-fast: false\n" "    needs: [build]\n" "    if: github.event_name == 'pull_request'\n" "    concurrency:\n" "      group: lint-${{ github.ref }}\n" "    permissions:\n" "      contents: read\n"
 
 #: A reusable-workflow callee whose self-hosted job has no upper bound.
 CALLEE_NO_TIMEOUT = "name: Verify versions\n" "on:\n" "  workflow_call:\n" "    inputs:\n" "      ref:\n" "        type: string\n" "jobs:\n" "  verify-versions:\n" "    runs-on: [self-hosted, linux, x64, local]\n" "    steps:\n" "      - uses: actions/checkout@v7\n" "      - run: cargo run -p verify-versions\n"
@@ -477,7 +477,7 @@ class test_json_contract_and_exit_codes:
         assert summary["failed"] is True
         # 冻结的 JSON 契约：规则键集合 = RULE_NAMES（加规则是一次契约变更，必须同步这里）。
         assert set(summary["rules"]) == set(RULE_NAMES)
-        assert set(summary["rules"]) == {RULE_INVALID_CALLER_KEY, RULE_CALLEE_MISSING_TIMEOUT, RULE_SELF_HOSTED_MISSING_TIMEOUT, RULE_YAML_PARSE_ERROR, RULE_CALLER_NOT_CANONICAL, RULE_YAML_DUPLICATE_KEY, RULE_SELF_HOSTED_PR_WITHOUT_FORK_GUARD, RULE_DEVTOOLS_REF_NOT_PINNED}
+        assert set(summary["rules"]) == {RULE_INVALID_CALLER_KEY, RULE_CALLEE_MISSING_TIMEOUT, RULE_SELF_HOSTED_MISSING_TIMEOUT, RULE_YAML_PARSE_ERROR, RULE_CALLER_NOT_CANONICAL, RULE_YAML_DUPLICATE_KEY, RULE_SELF_HOSTED_PR_WITHOUT_FORK_GUARD, RULE_DEVTOOLS_REF_NOT_PINNED, RULE_ORG_CALLER_REF_NOT_FULL_SHA}
         assert summary["rules"][RULE_INVALID_CALLER_KEY] == 1
 
     def test_stdout_is_pure_json(self, tmp_path, monkeypatch, capsys):
@@ -688,7 +688,7 @@ class test_fork_guard:
 
     def test_caller_job_is_not_reported(self, tmp_path, monkeypatch, capsys):
         """关键防误报：caller 作业的 guard 在 callee 里，报它就是给 34 个仓刷噪音。"""
-        caller = "name: Verify Versions\n" "on:\n" "  pull_request:\n" "    branches: [master]\n" "jobs:\n" "  verify-versions:\n" "    uses: celestia-island/celestia-devtools/.github/workflows/verify-versions.yml@v2026.10\n"
+        caller = "name: Verify Versions\n" "on:\n" "  pull_request:\n" "    branches: [master]\n" "jobs:\n" "  verify-versions:\n" "    uses: celestia-island/celestia-devtools/.github/workflows/verify-versions.yml@0123456789abcdef0123456789abcdef01234567\n"
         _workflow(tmp_path, caller)
         monkeypatch.chdir(tmp_path)
         code, out, _err = _run(["--json"], capsys)
@@ -882,7 +882,7 @@ class test_allow_list:
     def test_module_docstring_rule_count_follows_the_table(self):
         """模块 docstring 里的条数必须等于 ``len(RULE_NAMES)``——它就是漂移的那一处。"""
         doc = workflow_audit.__doc__ or ""
-        number = {3: "three", 4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight"}[len(RULE_NAMES)]
+        number = {3: "three", 4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight", 9: "nine"}[len(RULE_NAMES)]
         assert f"all {number} are" in doc
         assert "one of the four rule names" not in doc
 
@@ -909,13 +909,61 @@ class test_devtools_ref_not_pinned:
         assert report["summary"]["warnings"] == 1
         assert report["summary"]["errors"] == 0
 
-    def test_tag_and_sha_refs_are_clean(self, tmp_path, monkeypatch, capsys):
-        for ref in ("v2026.10", "0123456789abcdef0123456789abcdef01234567"):
+    def test_full_sha_refs_are_clean(self, tmp_path, monkeypatch, capsys):
+        # the tag half of the old test moved to rule 9 (org-caller-ref-not-full-sha):
+        # an org callee's only acceptable ref is a full 40-hex SHA.
+        ref = "0123456789abcdef0123456789abcdef01234567"
+        _workflow(tmp_path, self._caller(ref))
+        monkeypatch.chdir(tmp_path)
+        code, out, _err = _run(["--json"], capsys)
+        assert code == 0
+        assert json.loads(out)["findings"] == []
+
+    def test_abbreviated_sha_is_the_kirino_221_incident(self, tmp_path, monkeypatch, capsys):
+        # GitHub resolves a 12-hex `uses:` ref as a BRANCH name, finds none,
+        # and silently skips the job — the publish line then ships without
+        # ever running the semver gate (kirino #221).
+        _workflow(tmp_path, self._caller("0928033c2462"))
+        monkeypatch.chdir(tmp_path)
+        code, out, _err = _run(["--json"], capsys)
+        assert code == 1
+        report = json.loads(out)
+        assert _rules(report["findings"]) == [RULE_ORG_CALLER_REF_NOT_FULL_SHA]
+        assert report["summary"]["errors"] == 1
+        assert "abbreviated SHA" in report["findings"][0]["message"]
+
+    def test_branch_and_tag_refs_move_under_the_caller(self, tmp_path, monkeypatch, capsys):
+        for ref in ("main", "v1"):
             _workflow(tmp_path, self._caller(ref))
             monkeypatch.chdir(tmp_path)
             code, out, _err = _run(["--json"], capsys)
-            assert code == 0, ref
-            assert json.loads(out)["findings"] == [], ref
+            assert code == 1, ref
+            assert _rules(json.loads(out)["findings"]) == [RULE_ORG_CALLER_REF_NOT_FULL_SHA], ref
+
+    def test_non_org_action_refs_stay_out_of_scope(self, tmp_path, monkeypatch, capsys):
+        # third-party actions keep the upstream-tag convention
+        text = "name: CI\non: [push]\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v7\n      - run: echo hi\n"
+        _workflow(tmp_path, text)
+        monkeypatch.chdir(tmp_path)
+        code, out, _err = _run(["--json"], capsys)
+        assert code == 0
+        assert json.loads(out)["findings"] == []
+
+    def test_devtools_master_is_not_double_reported(self, tmp_path, monkeypatch, capsys):
+        # rule 8 owns the devtools @master shape; rule 9 skips it
+        _workflow(tmp_path, self._caller("master"))
+        monkeypatch.chdir(tmp_path)
+        code, out, _err = _run(["--json"], capsys)
+        assert code == 0
+        assert _rules(json.loads(out)["findings"]) == ["devtools-ref-not-pinned"]
+
+    def test_non_org_callee_with_branch_ref_is_out_of_scope(self, tmp_path, monkeypatch, capsys):
+        text = "name: CI\non: [push]\njobs:\n  build:\n    uses: other-org/tools/.github/workflows/ci.yml@main\n"
+        _workflow(tmp_path, text)
+        monkeypatch.chdir(tmp_path)
+        code, out, _err = _run(["--json"], capsys)
+        assert code == 0
+        assert json.loads(out)["findings"] == []
 
     def test_commented_out_uses_does_not_count(self, tmp_path, monkeypatch, capsys):
         text = "# a README snippet pasted into a header:\n" "#   uses: celestia-island/celestia-devtools/.github/workflows/ci-cache.yml@master\n" "name: CI\n" "on: [push]\n" "jobs:\n" "  build:\n" "    runs-on: ubuntu-latest\n" "    steps:\n" "      - run: echo hi\n"

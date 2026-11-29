@@ -15,8 +15,8 @@ This CLI makes that shape loud.
 only place an upper bound can live is the callee — the reusable workflow named by ``uses:``,
 on its self-hosted job. Rules 2 and 3 therefore fail a self-hosted job that has none.
 
-*Rules* (each finding carries ``path:line`` and a recomputable criterion; all eight are listed
-here — six carry ``error`` severity, and ``self-hosted-pr-without-fork-guard`` and
+*Rules* (each finding carries ``path:line`` and a recomputable criterion; all nine are listed
+here — seven carry ``error`` severity, and ``self-hosted-pr-without-fork-guard`` and
 ``devtools-ref-not-pinned`` are ``warning`` so the fleet can adopt the guard and the ref pin
 repository by repository instead of in one red wave):
 
@@ -69,6 +69,16 @@ repository by repository instead of in one red wave):
     knows stale pins (a caller pinned to an earlier anchor). Warning, not error,
     for as long as the fleet migration runs; a repository that must float records it
     with ``--allow devtools-ref-not-pinned=<glob>``.
+``org-caller-ref-not-full-sha`` (error)
+    a job whose ``uses:`` invokes an **org** reusable workflow at a ref that is not a full
+    40-hex SHA. GitHub resolves an abbreviated SHA as a branch name, finds none, and
+    silently skips the job — kirino #221 shipped a 12-hex pin on the publish line and the
+    crates.io half would have gone out while the semver gate never ran. A branch or tag
+    fails the other way: the callee's semantics move under the caller. Scoped to
+    ``celestia-island/`` callees; third-party actions keep the upstream-tag convention.
+    The devtools callee floating at ``@master`` stays rule 8's finding, and the canonical
+    commit-lint caller stays the byte comparison's — reporting one line under two rules
+    is noise.
 
 *Structure:* the workflow AST is composed with PyYAML (a declared runtime dependency), so
 line numbers come from node marks and validity comes from the composer itself — a file that
@@ -105,6 +115,7 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import os
+import re
 import sys
 import textwrap
 from dataclasses import dataclass
@@ -138,8 +149,9 @@ RULE_CALLER_NOT_CANONICAL = "caller-not-canonical"
 RULE_YAML_DUPLICATE_KEY = "yaml-duplicate-key"
 RULE_SELF_HOSTED_PR_WITHOUT_FORK_GUARD = "self-hosted-pr-without-fork-guard"
 RULE_DEVTOOLS_REF_NOT_PINNED = "devtools-ref-not-pinned"
+RULE_ORG_CALLER_REF_NOT_FULL_SHA = "org-caller-ref-not-full-sha"
 
-RULE_NAMES: Tuple[str, ...] = (RULE_INVALID_CALLER_KEY, RULE_CALLEE_MISSING_TIMEOUT, RULE_SELF_HOSTED_MISSING_TIMEOUT, RULE_YAML_PARSE_ERROR, RULE_CALLER_NOT_CANONICAL, RULE_YAML_DUPLICATE_KEY, RULE_SELF_HOSTED_PR_WITHOUT_FORK_GUARD, RULE_DEVTOOLS_REF_NOT_PINNED)
+RULE_NAMES: Tuple[str, ...] = (RULE_INVALID_CALLER_KEY, RULE_CALLEE_MISSING_TIMEOUT, RULE_SELF_HOSTED_MISSING_TIMEOUT, RULE_YAML_PARSE_ERROR, RULE_CALLER_NOT_CANONICAL, RULE_YAML_DUPLICATE_KEY, RULE_SELF_HOSTED_PR_WITHOUT_FORK_GUARD, RULE_DEVTOOLS_REF_NOT_PINNED, RULE_ORG_CALLER_REF_NOT_FULL_SHA)
 
 #: The file every repository ships for the shared commit-lint caller.
 CANONICAL_CALLER_NAME = "commit-msg-lint.yml"
@@ -153,6 +165,15 @@ SHARED_DEVTOOLS_PREFIX = "celestia-island/celestia-devtools/.github/workflows/"
 
 #: The ref that floats with master — the one ref that is not a pin (rule 8).
 FLOATING_REF = "master"
+
+#: The only ref that pins a reusable-workflow callee's bytes: GitHub resolves a
+#: 12-character abbreviated SHA as a branch name (kirino #221), and a branch or
+#: tag lets the callee's semantics move under the caller.
+FULL_SHA_REF = re.compile(r"^[0-9a-f]{40}$")
+
+#: Prefix identifying any job calling an org-owned reusable workflow (rule 9
+#: scopes to these: third-party actions follow the upstream-tag convention).
+ORG_WORKFLOW_PREFIX = "celestia-island/"
 
 # Two severities: ``error`` for what GitHub silently refuses to run (or what silently stops a
 # required check), ``warning`` for a shape the fleet has to adopt incrementally —
@@ -606,6 +627,55 @@ def _devtools_unpinned_findings(jobs: MappingNode, path: str, lines: Sequence[st
 
     return findings
 
+def _org_callee_ref_findings(jobs: MappingNode, path: str, lines: Sequence[str]) -> List[finding_record]:
+    """Rule 9: an org reusable-workflow callee's ref must be a full 40-hex SHA.
+
+    Only a full 40-hex SHA pins the callee's bytes. GitHub resolves a
+    12-character abbreviated SHA as a **branch name**, does not find one, and
+    silently skips the job — every gate riding on it then never runs while the
+    rest of the workflow goes green (kirino #221: a 12-hex pin on the publish
+    line would have shipped the crates.io half of a release while the npm half
+    went ahead). A branch or tag ref fails differently but just as surely: the
+    callee's semantics move under the caller. Scoped to ``celestia-island/``
+    callees — third-party actions follow the upstream-tag convention and are
+    someone else's supply chain. The devtools callee floating at ``@master``
+    stays rule 8's finding (reporting the same line under two rules is noise);
+    the canonical commit-lint caller file stays the byte comparison's, for the
+    same reason rule 8 excludes it.
+    """
+
+    findings: List[finding_record] = []
+
+    for key_node, body in jobs.value:
+        if not isinstance(body, MappingNode):
+            continue
+
+        uses_key = _mapping_value(body, "uses")
+
+        if not isinstance(uses_key, ScalarNode):
+            continue
+
+        value = uses_key.value or ""
+
+        if not value.startswith(ORG_WORKFLOW_PREFIX) or "/.github/workflows/" not in value:
+            continue
+
+        ref = value.split("@", 1)[1] if "@" in value else ""
+
+        if FULL_SHA_REF.match(ref):
+            continue
+
+        is_devtools_callee = value.startswith(SHARED_DEVTOOLS_PREFIX)
+        if is_devtools_callee and ref == FLOATING_REF:
+            continue  # rule 8 owns this exact shape
+
+        job_id = _scalar_text(key_node) or "<unnamed>"
+        callee = value.split("/.github/workflows/", 1)[1].split("@", 1)[0]
+        message = f"job {job_id!r} invokes the org reusable workflow {callee!r} at @{ref}: only a full 40-hex SHA pins the callee's bytes. GitHub resolves an abbreviated SHA as a branch name, finds none, and silently skips the job (kirino #221: a 12-hex pin would have shipped the crates.io half of a release while npm went ahead); a branch or tag lets the callee's semantics move under this caller. Pin the full 40-hex SHA of the exact commit you audited"
+        findings.append(finding_record(path = path, line = _line_of(uses_key), rule = RULE_ORG_CALLER_REF_NOT_FULL_SHA, severity = SEVERITY_ERROR, message = message, excerpt = _line_excerpt(lines, _line_of(uses_key))))
+
+    return findings
+
 def _mislocated_caller_findings(path: str) -> List[finding_record]:
     """Flag a shared caller that lives in a file other than :data:`CANONICAL_CALLER_NAME`.
 
@@ -700,6 +770,7 @@ def audit_text(text: str, path: str) -> List[finding_record]:
 
     if not is_canonical_lint_file:
         findings.extend(_devtools_unpinned_findings(jobs, path, lines))
+        findings.extend(_org_callee_ref_findings(jobs, path, lines))
 
     for key_node, body in jobs.value:
         job_id = _scalar_text(key_node) or "<unnamed>"
