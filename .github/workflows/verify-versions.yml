@@ -74,7 +74,8 @@ jobs:
               git init -q /tmp/celestia-devtools
               git -C /tmp/celestia-devtools remote add origin https://github.com/celestia-island/celestia-devtools.git
               git -C /tmp/celestia-devtools fetch -q --depth 1 origin "${DEVTOOLS_REF}"
-              git -C /tmp/celestia-devtools checkout -q FETCH_HEAD
+              sha="$(git -C /tmp/celestia-devtools rev-parse FETCH_HEAD)"
+              git -C /tmp/celestia-devtools checkout -q "$sha"
             else
               git clone --depth 1 --branch "${DEVTOOLS_REF:-master}" https://github.com/celestia-island/celestia-devtools.git /tmp/celestia-devtools
             fi

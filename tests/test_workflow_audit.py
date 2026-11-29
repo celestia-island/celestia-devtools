@@ -28,7 +28,7 @@ import pytest
 from celestia_devtools.repo.init import WORKFLOW_COMMIT_LINT, WORKFLOW_COMMIT_LINT_LEGACY
 from celestia_devtools.ci import workflow_audit
 from celestia_devtools.repo.init import TEMPLATE_SOURCES, render_caller
-from celestia_devtools.ci.workflow_audit import (CALLER_LEGAL_KEYS, CANONICAL_CALLER_NAME, FORK_GUARD, RULE_CALLEE_MISSING_TIMEOUT, RULE_INVALID_CALLER_KEY, RULE_SELF_HOSTED_MISSING_TIMEOUT, RULE_SELF_HOSTED_PR_WITHOUT_FORK_GUARD, RULE_CALLER_NOT_CANONICAL, RULE_YAML_DUPLICATE_KEY, RULE_YAML_PARSE_ERROR, RULE_DEVTOOLS_REF_NOT_PINNED, RULE_ORG_CALLER_REF_NOT_FULL_SHA, RULE_NAMES, finding_record, _build_parser, audit_text, has_failure, main)
+from celestia_devtools.ci.workflow_audit import (CALLER_LEGAL_KEYS, CANONICAL_CALLER_NAME, FORK_GUARD, RULE_CALLEE_MISSING_TIMEOUT, RULE_INVALID_CALLER_KEY, RULE_SELF_HOSTED_MISSING_TIMEOUT, RULE_SELF_HOSTED_PR_WITHOUT_FORK_GUARD, RULE_CALLER_NOT_CANONICAL, RULE_YAML_DUPLICATE_KEY, RULE_YAML_PARSE_ERROR, RULE_DEVTOOLS_REF_NOT_PINNED, RULE_ORG_CALLER_REF_NOT_FULL_SHA, RULE_BARE_FETCH_HEAD_WITH_C, RULE_NAMES, finding_record, _build_parser, audit_text, has_failure, main)
 import yaml as _yaml
 import os
 from pathlib import Path as _Path
@@ -477,7 +477,7 @@ class test_json_contract_and_exit_codes:
         assert summary["failed"] is True
         # 冻结的 JSON 契约：规则键集合 = RULE_NAMES（加规则是一次契约变更，必须同步这里）。
         assert set(summary["rules"]) == set(RULE_NAMES)
-        assert set(summary["rules"]) == {RULE_INVALID_CALLER_KEY, RULE_CALLEE_MISSING_TIMEOUT, RULE_SELF_HOSTED_MISSING_TIMEOUT, RULE_YAML_PARSE_ERROR, RULE_CALLER_NOT_CANONICAL, RULE_YAML_DUPLICATE_KEY, RULE_SELF_HOSTED_PR_WITHOUT_FORK_GUARD, RULE_DEVTOOLS_REF_NOT_PINNED, RULE_ORG_CALLER_REF_NOT_FULL_SHA}
+        assert set(summary["rules"]) == {RULE_INVALID_CALLER_KEY, RULE_CALLEE_MISSING_TIMEOUT, RULE_SELF_HOSTED_MISSING_TIMEOUT, RULE_YAML_PARSE_ERROR, RULE_CALLER_NOT_CANONICAL, RULE_YAML_DUPLICATE_KEY, RULE_SELF_HOSTED_PR_WITHOUT_FORK_GUARD, RULE_DEVTOOLS_REF_NOT_PINNED, RULE_ORG_CALLER_REF_NOT_FULL_SHA, RULE_BARE_FETCH_HEAD_WITH_C}
         assert summary["rules"][RULE_INVALID_CALLER_KEY] == 1
 
     def test_stdout_is_pure_json(self, tmp_path, monkeypatch, capsys):
@@ -882,7 +882,7 @@ class test_allow_list:
     def test_module_docstring_rule_count_follows_the_table(self):
         """模块 docstring 里的条数必须等于 ``len(RULE_NAMES)``——它就是漂移的那一处。"""
         doc = workflow_audit.__doc__ or ""
-        number = {3: "three", 4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight", 9: "nine"}[len(RULE_NAMES)]
+        number = {3: "three", 4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight", 9: "nine", 10: "ten"}[len(RULE_NAMES)]
         assert f"all {number} are" in doc
         assert "one of the four rule names" not in doc
 
@@ -1319,3 +1319,60 @@ class test_entry_point_registered:
 
     def test_entry_point_target_is_importable_and_callable(self):
         assert callable(entry)
+
+
+class TestBareFetchHeadWithC:
+    """Rule 8: ``git -C <dir> checkout FETCH_HEAD`` is a path, not a ref.
+
+    The pinned-SHA devtools lane failed with "cannot open '.git/FETCH_HEAD'"
+    because the bare FETCH_HEAD resolved against the caller's cwd. Floating
+    (master) callers never take that branch, so the trap is invisible on the
+    common path and fatal on the strict one — a static rule is the only guard.
+    """
+
+    BAD = (
+        "on:\n  workflow_dispatch:\n"
+        "jobs:\n  lane:\n    runs-on: [self-hosted, linux]\n"
+        "    timeout-minutes: 10\n    steps:\n"
+        "      - run: |\n"
+        "          git -C /tmp/tool fetch -q --depth 1 origin \"$REF\"\n"
+        "          git -C /tmp/tool checkout -q FETCH_HEAD\n"
+    )
+
+    GOOD = (
+        "on:\n  workflow_dispatch:\n"
+        "jobs:\n  lane:\n    runs-on: [self-hosted, linux]\n"
+        "    timeout-minutes: 10\n    steps:\n"
+        "      - run: |\n"
+        "          git -C /tmp/tool fetch -q --depth 1 origin \"$REF\"\n"
+        "          sha=\"$(git -C /tmp/tool rev-parse FETCH_HEAD)\"\n"
+        "          git -C /tmp/tool checkout -q \"$sha\"\n"
+    )
+
+    def test_bare_fetch_head_with_dash_c_is_reported(self):
+        found = workflow_audit.audit_text(self.BAD, "w.yml")
+        hits = [f for f in found if f.rule == workflow_audit.RULE_BARE_FETCH_HEAD_WITH_C]
+        assert len(hits) == 1, found
+        assert hits[0].line == 10, hits[0]
+        assert "cannot open" in hits[0].message and "rev-parse FETCH_HEAD" in hits[0].message
+
+    def test_resolving_the_sha_first_is_clean(self):
+        found = workflow_audit.audit_text(self.GOOD, "w.yml")
+        assert [f for f in found if f.rule == workflow_audit.RULE_BARE_FETCH_HEAD_WITH_C] == []
+
+    def test_mutation_readding_the_bare_form_reds_again(self):
+        # MUT:bare-fetch-head — re-introducing the trap must turn the gate red.
+        mutated = self.GOOD.replace(
+            'sha="$(git -C /tmp/tool rev-parse FETCH_HEAD)"\n', ""
+        ).replace('git -C /tmp/tool checkout -q "$sha"', "git -C /tmp/tool checkout -q FETCH_HEAD")
+        found = workflow_audit.audit_text(mutated, "w.yml")
+        assert [f for f in found if f.rule == workflow_audit.RULE_BARE_FETCH_HEAD_WITH_C], "mutation survived"
+
+    def test_a_bare_fetch_head_without_dash_c_is_not_flagged(self):
+        # The plain form (same cwd as the repo) is legal and must stay green.
+        text = self.BAD.replace("git -C /tmp/tool checkout -q FETCH_HEAD", "git checkout -q FETCH_HEAD")
+        found = workflow_audit.audit_text(text, "w.yml")
+        assert [f for f in found if f.rule == workflow_audit.RULE_BARE_FETCH_HEAD_WITH_C] == []
+
+    def test_rule_name_is_registered(self):
+        assert workflow_audit.RULE_BARE_FETCH_HEAD_WITH_C in workflow_audit.RULE_NAMES

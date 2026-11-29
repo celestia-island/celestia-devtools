@@ -15,8 +15,8 @@ This CLI makes that shape loud.
 only place an upper bound can live is the callee — the reusable workflow named by ``uses:``,
 on its self-hosted job. Rules 2 and 3 therefore fail a self-hosted job that has none.
 
-*Rules* (each finding carries ``path:line`` and a recomputable criterion; all nine are listed
-here — seven carry ``error`` severity, and ``self-hosted-pr-without-fork-guard`` and
+*Rules* (each finding carries ``path:line`` and a recomputable criterion; all ten are listed
+here — eight carry ``error`` severity, and ``self-hosted-pr-without-fork-guard`` and
 ``devtools-ref-not-pinned`` are ``warning`` so the fleet can adopt the guard and the ref pin
 repository by repository instead of in one red wave):
 
@@ -68,6 +68,16 @@ repository by repository instead of in one red wave):
     its canonical filename is classified by the byte comparison instead, which also
     knows stale pins (a caller pinned to an earlier anchor). Warning, not error,
     for as long as the fleet migration runs; a repository that must float records it
+``bare-fetch-head-with-c``
+    a ``git -C <dir> checkout ... FETCH_HEAD`` line. ``FETCH_HEAD`` is spelled without a
+    ref prefix, so git resolves it as a PATH relative to the CALLER's working directory
+    instead of as the ref inside the ``-C`` repository. The pinned-SHA devtools lane died
+    exactly this way (2026-11-30): the clone was fine, the fetch wrote
+    ``<dir>/.git/FETCH_HEAD``, and the checkout looked for ``./.git/FETCH_HEAD``. Only the
+    strict lane is reached by a caller that pins a full 40-hex ref, so the common floating
+    path never exercises it — which is why a static rule is the right guard and a runtime
+    test is not. Resolve first (``sha="$(git -C <dir> rev-parse FETCH_HEAD)"``) and check
+    out ``"$sha"``.
     with ``--allow devtools-ref-not-pinned=<glob>``.
 ``org-caller-ref-not-full-sha`` (error)
     a job whose ``uses:`` invokes an **org** reusable workflow at a ref that is not a full
@@ -155,8 +165,9 @@ RULE_YAML_DUPLICATE_KEY = "yaml-duplicate-key"
 RULE_SELF_HOSTED_PR_WITHOUT_FORK_GUARD = "self-hosted-pr-without-fork-guard"
 RULE_DEVTOOLS_REF_NOT_PINNED = "devtools-ref-not-pinned"
 RULE_ORG_CALLER_REF_NOT_FULL_SHA = "org-caller-ref-not-full-sha"
+RULE_BARE_FETCH_HEAD_WITH_C = "bare-fetch-head-with-c"
 
-RULE_NAMES: Tuple[str, ...] = (RULE_INVALID_CALLER_KEY, RULE_CALLEE_MISSING_TIMEOUT, RULE_SELF_HOSTED_MISSING_TIMEOUT, RULE_YAML_PARSE_ERROR, RULE_CALLER_NOT_CANONICAL, RULE_YAML_DUPLICATE_KEY, RULE_SELF_HOSTED_PR_WITHOUT_FORK_GUARD, RULE_DEVTOOLS_REF_NOT_PINNED, RULE_ORG_CALLER_REF_NOT_FULL_SHA)
+RULE_NAMES: Tuple[str, ...] = (RULE_INVALID_CALLER_KEY, RULE_CALLEE_MISSING_TIMEOUT, RULE_SELF_HOSTED_MISSING_TIMEOUT, RULE_YAML_PARSE_ERROR, RULE_CALLER_NOT_CANONICAL, RULE_YAML_DUPLICATE_KEY, RULE_SELF_HOSTED_PR_WITHOUT_FORK_GUARD, RULE_DEVTOOLS_REF_NOT_PINNED, RULE_ORG_CALLER_REF_NOT_FULL_SHA, RULE_BARE_FETCH_HEAD_WITH_C)
 
 #: The file every repository ships for the shared commit-lint caller.
 CANONICAL_CALLER_NAME = "commit-msg-lint.yml"
@@ -732,6 +743,39 @@ def _duplicate_key_findings(root: Node, path: str, lines: Sequence[str]) -> List
 
     return findings
 
+_BARE_FETCH_HEAD_RE = re.compile(r"git\s+-C\s+\S+\s+checkout\s+(-q\s+)?FETCH_HEAD\b")
+
+
+def _bare_fetch_head_findings(text: str, path: str) -> List[finding_record]:
+    """``git -C <dir> checkout FETCH_HEAD`` never resolves the fetched commit.
+
+    ``FETCH_HEAD`` is spelled without a ref prefix, so git resolves it as a PATH
+    relative to the CALLER's cwd — not as the ref inside the ``-C`` repository.
+    The pinned-SHA devtools lane died this way (2026-11-30): the clone was fine,
+    the fetch wrote ``<dir>/.git/FETCH_HEAD``, and the checkout looked for
+    ``./.git/FETCH_HEAD`` and failed with "cannot open '.git/FETCH_HEAD'". The
+    lane is reached only when a caller pins a full SHA, so a floating ``master``
+    caller never sees it — which is exactly why a static rule is the right
+    guard: the failure is invisible to the common path and fatal on the strict
+    one. Resolve the ref first (``rev-parse FETCH_HEAD``) and check out the SHA.
+    """
+
+    findings: List[finding_record] = []
+    for match in _BARE_FETCH_HEAD_RE.finditer(text):
+        line = text.count("\n", 0, match.start()) + 1
+        findings.append(
+            finding_record(
+                path = path,
+                line = line,
+                rule = RULE_BARE_FETCH_HEAD_WITH_C,
+                severity = SEVERITY_ERROR,
+                message = "`git -C <dir> checkout FETCH_HEAD` resolves FETCH_HEAD as a path in the CURRENT directory, not the -C repository, so a pinned-SHA lane dies with \"cannot open '.git/FETCH_HEAD'\"; resolve it first: sha=\"$(git -C <dir> rev-parse FETCH_HEAD)\" then `git -C <dir> checkout -q \"$sha\"`",
+                excerpt = _line_excerpt(text.split("\n"), line),
+            )
+        )
+    return findings
+
+
 def audit_text(text: str, path: str) -> List[finding_record]:
     """Audit one workflow's text; *path* is the already-resolved display path."""
 
@@ -739,12 +783,13 @@ def audit_text(text: str, path: str) -> List[finding_record]:
         root = yaml.compose(text, Loader = yaml.SafeLoader)
     except yaml.YAMLError as exc:
         # 规则 4 的意义就在这一条 except：解析失败必须变成 finding，绝不能 continue 跳过。
-        return [_parse_error_finding(exc, text, path)]
+        return list(_bare_fetch_head_findings(text, path)) + [_parse_error_finding(exc, text, path)]
 
     lines = text.split("\n")
+    findings_text_level: List[finding_record] = list(_bare_fetch_head_findings(text, path))
     # 规则 6 在整棵树上走：重复键可以出现在任何层级（作业里、step 的 env 里），而且
     # 就算没有 jobs 可查（其他规则都会早退），这个文件对 GitHub 仍然是非法的。
-    findings: List[finding_record] = list(_duplicate_key_findings(root, path, lines))
+    findings: List[finding_record] = findings_text_level + list(_duplicate_key_findings(root, path, lines))
 
     if not isinstance(root, MappingNode):
         # 空文档（compose 返回 None）或非映射根：没有 jobs 可查，也没有解析错误。
