@@ -1376,3 +1376,32 @@ class TestBareFetchHeadWithC:
 
     def test_rule_name_is_registered(self):
         assert workflow_audit.RULE_BARE_FETCH_HEAD_WITH_C in workflow_audit.RULE_NAMES
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "git -C /x checkout -q FETCH_HEAD",
+            "git -C /x checkout FETCH_HEAD",
+            "git -C=/x checkout -q FETCH_HEAD",          # equals form
+            "git -C /x checkout -q -f FETCH_HEAD",       # extra flag
+            "git -C /x checkout --detach FETCH_HEAD",    # long flag
+            "git -C /x checkout -qf FETCH_HEAD",         # bundled flags
+            "git -C /x checkout -q FETCH_HEAD~1",        # ref suffix, still bare
+            'git -C "$CLONE" checkout -q FETCH_HEAD',    # quoted dir
+        ],
+    )
+    def test_every_bare_form_is_reported(self, line):
+        found = workflow_audit.audit_text(f"jobs:\n  j:\n    steps:\n      - run: {line}\n", "w.yml")
+        assert [f for f in found if f.rule == workflow_audit.RULE_BARE_FETCH_HEAD_WITH_C], line
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "git checkout FETCH_HEAD",                    # no -C: same repo, legal
+            "cd /x && git checkout -q FETCH_HEAD",        # cd form, legal
+            'sha="$(git -C /x rev-parse FETCH_HEAD)"',    # the fix itself
+        ],
+    )
+    def test_legal_shapes_stay_green(self, line):
+        found = workflow_audit.audit_text(f"jobs:\n  j:\n    steps:\n      - run: {line}\n", "w.yml")
+        assert [f for f in found if f.rule == workflow_audit.RULE_BARE_FETCH_HEAD_WITH_C] == [], line

@@ -69,16 +69,27 @@ repository by repository instead of in one red wave):
     knows stale pins (a caller pinned to an earlier anchor). Warning, not error,
     for as long as the fleet migration runs; a repository that must float records it
 ``bare-fetch-head-with-c``
-    a ``git -C <dir> checkout ... FETCH_HEAD`` line. ``FETCH_HEAD`` is spelled without a
-    ref prefix, so git resolves it as a PATH relative to the CALLER's working directory
-    instead of as the ref inside the ``-C`` repository. The pinned-SHA devtools lane died
-    exactly this way (2026-11-30): the clone was fine, the fetch wrote
-    ``<dir>/.git/FETCH_HEAD``, and the checkout looked for ``./.git/FETCH_HEAD``. Only the
-    strict lane is reached by a caller that pins a full 40-hex ref, so the common floating
-    path never exercises it — which is why a static rule is the right guard and a runtime
-    test is not. Resolve first (``sha="$(git -C <dir> rev-parse FETCH_HEAD)"``) and check
-    out ``"$sha"``.
-    with ``--allow devtools-ref-not-pinned=<glob>``.
+    a ``git -C <dir> checkout ... FETCH_HEAD`` line. Two problems, one line:
+
+    *It is unverified.* The observed failure (hikari ``Release Lane Audit``,
+    2026-11-30) pairs ``cannot open '.git/FETCH_HEAD'`` with ``fatal: Unable to
+    read current working directory``, and it strikes a DIFFERENT lane on each
+    run (npm failed once, crates failed the next time, the other lane fine
+    both times) — the signature of an environment failure while the caller's
+    cwd is gone (that step runs ``rm -rf /tmp/celestia-devtools`` first), not
+    of a deterministic ref/path mistake. ``FETCH_HEAD`` is a repo-local ref
+    here; a same-host probe with a decoy ``.git/FETCH_HEAD`` and a deleted cwd
+    could not reproduce a path-resolution failure at all.
+
+    *But the bare form is still the wrong shape.* Checking out a SHA that was
+    resolved explicitly is unambiguous in every environment, survives a cwd
+    that vanished underneath the step, and states which commit the lane
+    intends to run. The fix is correct-by-construction even though the
+    mechanism it was first blamed on does not hold up.
+
+    Resolve first — ``sha="$(git -C <dir> rev-parse FETCH_HEAD)"`` — then
+    ``git -C <dir> checkout -q "$sha"``.
+--allow devtools-ref-not-pinned=<glob>``.
 ``org-caller-ref-not-full-sha`` (error)
     a job whose ``uses:`` invokes an **org** reusable workflow at a ref that is not a full
     40-hex SHA. GitHub resolves an abbreviated SHA as a branch name, finds none, and
@@ -743,7 +754,11 @@ def _duplicate_key_findings(root: Node, path: str, lines: Sequence[str]) -> List
 
     return findings
 
-_BARE_FETCH_HEAD_RE = re.compile(r"git\s+-C\s+\S+\s+checkout\s+(-q\s+)?FETCH_HEAD\b")
+_BARE_FETCH_HEAD_RE = re.compile(
+    # -C<space>dir or -C=<dir>; any checkout flags (bundled or separate); a
+    # FETCH_HEAD suffix (FETCH_HEAD~1 / ^, still a bare ref rather than a SHA).
+    r"git\s+-C\s*=?\s*\S+\s+checkout\s+(?:-[A-Za-z-]+\s+)*FETCH_HEAD(?:[~^][^\s]*)?\b"
+)
 
 
 def _bare_fetch_head_findings(text: str, path: str) -> List[finding_record]:
@@ -769,7 +784,7 @@ def _bare_fetch_head_findings(text: str, path: str) -> List[finding_record]:
                 line = line,
                 rule = RULE_BARE_FETCH_HEAD_WITH_C,
                 severity = SEVERITY_ERROR,
-                message = "`git -C <dir> checkout FETCH_HEAD` resolves FETCH_HEAD as a path in the CURRENT directory, not the -C repository, so a pinned-SHA lane dies with \"cannot open '.git/FETCH_HEAD'\"; resolve it first: sha=\"$(git -C <dir> rev-parse FETCH_HEAD)\" then `git -C <dir> checkout -q \"$sha\"`",
+                message = "`git -C <dir> checkout FETCH_HEAD` names a ref rather than a resolved commit, so the line fails whenever the checkout cannot read the ref or the step's cwd has gone (observed on hikari's Release Lane Audit: \"cannot open '.git/FETCH_HEAD'\" next to \"Unable to read current working directory\", hitting a different lane each run); resolve it first: sha=\"$(git -C <dir> rev-parse FETCH_HEAD)\" then `git -C <dir> checkout -q \"$sha\"`",
                 excerpt = _line_excerpt(text.split("\n"), line),
             )
         )

@@ -91,6 +91,11 @@ jobs:
               git init -q /tmp/celestia-devtools
               git -C /tmp/celestia-devtools remote add origin https://github.com/celestia-island/celestia-devtools.git
               git -C /tmp/celestia-devtools fetch -q --depth 1 origin "${DEVTOOLS_REF}"
+              # Resolve to a SHA instead of checking FETCH_HEAD out directly: the bare
+              # ref fails whenever this step cannot read it or its cwd has gone (the
+              # mirrored lane died with "cannot open '.git/FETCH_HEAD'" beside
+              # "Unable to read current working directory", and it hit a different
+              # lane on each run). An explicit SHA is unambiguous either way.
               sha="$(git -C /tmp/celestia-devtools rev-parse FETCH_HEAD)"
               git -C /tmp/celestia-devtools checkout -q "$sha"
             else
