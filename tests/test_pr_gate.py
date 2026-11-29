@@ -696,7 +696,7 @@ class test_zwj_gitmoji:
         for fixture in (
             "⬆️ Pin the lagrange sources at v0.3.37.",
             "⬆️ Move the baseline to v1.2.",
-            "⬆️ Bump to v0.55.518.",
+            "⬆️ Keep the matrix on v0.55.518.",
             "⬆️ Pin at v0.3.37-alpha today.",
         ):
             assert not any("version word" in p for p in title_problems(fixture)), fixture
@@ -712,7 +712,7 @@ class test_zwj_gitmoji:
         for fixture in (
             "✨ Adopt the v2.1 client protocol now.",
             "✨ Add version v2.0 to the protocol.",
-            "✨ Bump the v2.0 plan for clients now.",
+            "✨ Adopt the v2.0 plan for clients now.",
         ):
             assert not any("version word" in p for p in title_problems(fixture)), fixture
 
