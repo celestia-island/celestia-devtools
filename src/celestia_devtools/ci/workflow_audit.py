@@ -68,6 +68,7 @@ repository by repository instead of in one red wave):
     its canonical filename is classified by the byte comparison instead, which also
     knows stale pins (a caller pinned to an earlier anchor). Warning, not error,
     for as long as the fleet migration runs; a repository that must float records it
+    with ``--allow devtools-ref-not-pinned=<glob>``.
 ``bare-fetch-head-with-c``
     a ``git -C <dir> checkout ... FETCH_HEAD`` line. Two problems, one line:
 
@@ -89,7 +90,6 @@ repository by repository instead of in one red wave):
 
     Resolve first — ``sha="$(git -C <dir> rev-parse FETCH_HEAD)"`` — then
     ``git -C <dir> checkout -q "$sha"``.
---allow devtools-ref-not-pinned=<glob>``.
 ``org-caller-ref-not-full-sha`` (error)
     a job whose ``uses:`` invokes an **org** reusable workflow at a ref that is not a full
     40-hex SHA. GitHub resolves an abbreviated SHA as a branch name, finds none, and
@@ -762,17 +762,20 @@ _BARE_FETCH_HEAD_RE = re.compile(
 
 
 def _bare_fetch_head_findings(text: str, path: str) -> List[finding_record]:
-    """``git -C <dir> checkout FETCH_HEAD`` never resolves the fetched commit.
+    """``git -C <dir> checkout FETCH_HEAD`` names a ref, not a resolved commit.
 
-    ``FETCH_HEAD`` is spelled without a ref prefix, so git resolves it as a PATH
-    relative to the CALLER's cwd — not as the ref inside the ``-C`` repository.
-    The pinned-SHA devtools lane died this way (2026-11-30): the clone was fine,
-    the fetch wrote ``<dir>/.git/FETCH_HEAD``, and the checkout looked for
-    ``./.git/FETCH_HEAD`` and failed with "cannot open '.git/FETCH_HEAD'". The
-    lane is reached only when a caller pins a full SHA, so a floating ``master``
-    caller never sees it — which is exactly why a static rule is the right
-    guard: the failure is invisible to the common path and fatal on the strict
-    one. Resolve the ref first (``rev-parse FETCH_HEAD``) and check out the SHA.
+    The observed failure (hikari ``Release Lane Audit``, 2026-11-30) pairs
+    ``cannot open '.git/FETCH_HEAD'`` with ``fatal: Unable to read current
+    working directory``, and it takes a DIFFERENT lane on each run — an
+    environment failure while the step's cwd was gone, not a deterministic
+    ref/path mistake (a same-host probe, including a decoy ``.git/FETCH_HEAD``
+    and a deleted cwd, could not reproduce one).
+
+    The bare form is reported anyway because it is the wrong shape regardless:
+    an explicitly resolved SHA is unambiguous in every environment, survives a
+    cwd that vanished underneath the step, and states which commit the lane
+    intends to run. Resolve first (``rev-parse FETCH_HEAD``) and check the SHA
+    out.
     """
 
     findings: List[finding_record] = []
