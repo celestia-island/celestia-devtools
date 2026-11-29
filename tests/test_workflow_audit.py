@@ -1322,12 +1322,19 @@ class test_entry_point_registered:
 
 
 class TestBareFetchHeadWithC:
-    """Rule 8: ``git -C <dir> checkout FETCH_HEAD`` is a path, not a ref.
+    """Rule 8: ``git -C <dir> checkout FETCH_HEAD`` names a ref, not a commit.
 
-    The pinned-SHA devtools lane failed with "cannot open '.git/FETCH_HEAD'"
-    because the bare FETCH_HEAD resolved against the caller's cwd. Floating
-    (master) callers never take that branch, so the trap is invisible on the
-    common path and fatal on the strict one — a static rule is the only guard.
+    The observed failure (hikari ``Release Lane Audit``, 2026-11-30) pairs
+    ``cannot open '.git/FETCH_HEAD'`` with ``Unable to read current working
+    directory``, and it takes a DIFFERENT lane on each run — an environment
+    failure while the step's cwd was gone, not a deterministic ref/path
+    mistake (a same-host probe, including a decoy ``.git/FETCH_HEAD`` and a
+    deleted cwd, could not reproduce one).
+
+    The bare form is reported anyway because it is the wrong shape
+    regardless: an explicitly resolved SHA is unambiguous in every
+    environment, survives a cwd that vanished underneath the step, and states
+    which commit the lane intends to run.
     """
 
     BAD = (
