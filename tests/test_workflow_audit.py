@@ -24,6 +24,8 @@ finding carries a repository-relative ``path:line``.
 """
 
 import json
+import re
+
 import pytest
 from celestia_devtools.repo.init import WORKFLOW_COMMIT_LINT, WORKFLOW_COMMIT_LINT_LEGACY
 from celestia_devtools.ci import workflow_audit
@@ -1321,6 +1323,24 @@ class test_entry_point_registered:
         assert callable(entry)
 
 
+# Every mechanism the probes DISPROVED, matched by claim rather than by one
+# phrasing: a cwd being absent (any verb/tense) or a cwd-relative resolution.
+# Kept as a pattern because an exact-substring list silently misses paraphrase
+# (R8 measured 5 of 8 rephrasings slipping through the first version).
+_DISPROVED_CLAIM = re.compile(
+    # a cwd / working directory described as absent, in any phrasing
+    r"\b(?:cwd|working directory)\b[^.\n]{0,40}\b(?:is|was|has|had|went|gone|vanished|missing|absent|disappear\w*)\b"
+    # ...or the absence qualifier placed BEFORE the noun ("a vanished working directory")
+    r"|\b(?:gone|vanished|missing|absent|deleted)\b[^.\n]{0,20}\b(?:cwd|working directory)\b"
+    # a cwd-relative resolution story
+    r"|relative to the caller"
+    r"|resolved? (?:it )?(?:as|against|relative to) (?:the )?(?:caller|cwd|current)"
+    # the other disproved half of the original incident reading
+    r"|cannot read the ref",
+    re.IGNORECASE,
+)
+
+
 class TestBareFetchHeadWithC:
     """Rule 8: ``git -C <dir> checkout FETCH_HEAD`` names a ref, not a commit.
 
@@ -1365,8 +1385,38 @@ class TestBareFetchHeadWithC:
         # probes disproved (a cwd-loss or path-relative story).
         assert "rev-parse FETCH_HEAD" in hits[0].message
         assert "re-reads it at run time" in hits[0].message
-        for disproved in ("cwd has gone", "cwd was gone", "relative to the caller"):
-            assert disproved not in hits[0].message, hits[0].message
+        assert not _DISPROVED_CLAIM.search(hits[0].message), hits[0].message
+
+    @pytest.mark.parametrize(
+        "rephrasing",
+        [
+            "so the line fails whenever the step's cwd has gone",
+            "so the line fails whenever the cwd is gone",
+            "so the line fails whenever its cwd went away",
+            "so the line fails whenever the step's cwd has vanished",
+            "so the line fails on a vanished working directory",
+            "so the line fails because the checkout cannot read the ref",
+            "so the line fails: FETCH_HEAD is resolved against the caller's cwd",
+            "so the line fails relative to the caller's directory",
+        ],
+    )
+    def test_the_message_blocklist_catches_rephrasings(self, rephrasing):
+        """The guard has to survive paraphrase, not just the spelling in hand.
+
+        R8 measured the first version of this assertion: an exact-substring
+        blocklist caught 3 of 8 ad-hoc rephrasings and waved the other five
+        through, so "the message carries no disproved claim" was true only for
+        the sentences someone happened to enumerate. The pattern below matches
+        the CLAIM (a cwd being absent, or a cwd-relative resolution) rather
+        than one phrasing of it.
+        """
+        assert _DISPROVED_CLAIM.search(rephrasing), rephrasing
+        # ...and it must not fire on the sentences the rule is allowed to use.
+        for allowed in (
+            "so the checkout re-reads it at run time in a lane whose environment has already been unreliable",
+            "an explicitly resolved SHA does, in every environment",
+        ):
+            assert not _DISPROVED_CLAIM.search(allowed), allowed
 
     def test_resolving_the_sha_first_is_clean(self):
         found = workflow_audit.audit_text(self.GOOD, "w.yml")
