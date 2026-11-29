@@ -112,7 +112,13 @@ jobs:
               git init -q /tmp/celestia-devtools-fv
               git -C /tmp/celestia-devtools-fv remote add origin https://github.com/celestia-island/celestia-devtools.git
               git -C /tmp/celestia-devtools-fv fetch -q --depth 1 origin "${DEVTOOLS_REF}"
-              git -C /tmp/celestia-devtools-fv checkout -q FETCH_HEAD
+              # Resolve to a SHA instead of checking FETCH_HEAD out directly. The bare
+              # form re-reads a ref at checkout time in a lane whose environment has
+              # already been unreliable (the mirrored lane failed on a DIFFERENT job
+              # each run), and it does not state which commit is meant. An explicitly
+              # resolved SHA does, in every environment.
+              sha="$(git -C /tmp/celestia-devtools-fv rev-parse FETCH_HEAD)"
+              git -C /tmp/celestia-devtools-fv checkout -q "$sha"
             else
               git clone --depth 1 --branch "${DEVTOOLS_REF:-master}" https://github.com/celestia-island/celestia-devtools.git /tmp/celestia-devtools-fv
             fi

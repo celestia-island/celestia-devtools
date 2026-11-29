@@ -15,8 +15,8 @@ This CLI makes that shape loud.
 only place an upper bound can live is the callee — the reusable workflow named by ``uses:``,
 on its self-hosted job. Rules 2 and 3 therefore fail a self-hosted job that has none.
 
-*Rules* (each finding carries ``path:line`` and a recomputable criterion; all nine are listed
-here — seven carry ``error`` severity, and ``self-hosted-pr-without-fork-guard`` and
+*Rules* (each finding carries ``path:line`` and a recomputable criterion; all ten are listed
+here — eight carry ``error`` severity, and ``self-hosted-pr-without-fork-guard`` and
 ``devtools-ref-not-pinned`` are ``warning`` so the fleet can adopt the guard and the ref pin
 repository by repository instead of in one red wave):
 
@@ -69,6 +69,32 @@ repository by repository instead of in one red wave):
     knows stale pins (a caller pinned to an earlier anchor). Warning, not error,
     for as long as the fleet migration runs; a repository that must float records it
     with ``--allow devtools-ref-not-pinned=<glob>``.
+``bare-fetch-head-with-c``
+    a ``git -C <dir> checkout ... FETCH_HEAD`` line. Two problems, one line:
+
+    *It is unverified.* The observed failure (hikari ``Release Lane Audit``,
+    2026-11-30) pairs ``cannot open '.git/FETCH_HEAD'`` with ``fatal: Unable to
+    read current working directory``, and it strikes a DIFFERENT lane on each
+    run (npm failed once, crates failed the next time, the other lane fine
+    both times). What the regression says is that the lane's environment went
+    wrong; what it does not say is why. Both mechanisms this repo has proposed
+    are DISPROVED by experiment: ``FETCH_HEAD`` is a repo-local ref, so it is
+    not resolved against the caller's cwd; and deleting the cwd underneath the
+    checkout does not make the bare form fail either (it exits 0). Of the two
+    error strings in the log, only ``fatal: cannot change to '<dir>'`` was
+    reproduced here — by removing the ``-C`` target, which fails the resolved
+    form identically. The rule therefore rests on SHAPE, not on a causal
+    story: see below.
+
+    *But the bare form is still the wrong shape.* Checking out a SHA that was
+    resolved explicitly is unambiguous in every environment and states which
+    commit the lane intends to run, instead of leaving the ref to be re-read
+    at checkout time in a lane whose environment has already proven flaky.
+    The fix is correct-by-construction even though the mechanism it was first
+    blamed on does not hold up.
+
+    Resolve first — ``sha="$(git -C <dir> rev-parse FETCH_HEAD)"`` — then
+    ``git -C <dir> checkout -q "$sha"``.
 ``org-caller-ref-not-full-sha`` (error)
     a job whose ``uses:`` invokes an **org** reusable workflow at a ref that is not a full
     40-hex SHA. GitHub resolves an abbreviated SHA as a branch name, finds none, and
@@ -155,8 +181,9 @@ RULE_YAML_DUPLICATE_KEY = "yaml-duplicate-key"
 RULE_SELF_HOSTED_PR_WITHOUT_FORK_GUARD = "self-hosted-pr-without-fork-guard"
 RULE_DEVTOOLS_REF_NOT_PINNED = "devtools-ref-not-pinned"
 RULE_ORG_CALLER_REF_NOT_FULL_SHA = "org-caller-ref-not-full-sha"
+RULE_BARE_FETCH_HEAD_WITH_C = "bare-fetch-head-with-c"
 
-RULE_NAMES: Tuple[str, ...] = (RULE_INVALID_CALLER_KEY, RULE_CALLEE_MISSING_TIMEOUT, RULE_SELF_HOSTED_MISSING_TIMEOUT, RULE_YAML_PARSE_ERROR, RULE_CALLER_NOT_CANONICAL, RULE_YAML_DUPLICATE_KEY, RULE_SELF_HOSTED_PR_WITHOUT_FORK_GUARD, RULE_DEVTOOLS_REF_NOT_PINNED, RULE_ORG_CALLER_REF_NOT_FULL_SHA)
+RULE_NAMES: Tuple[str, ...] = (RULE_INVALID_CALLER_KEY, RULE_CALLEE_MISSING_TIMEOUT, RULE_SELF_HOSTED_MISSING_TIMEOUT, RULE_YAML_PARSE_ERROR, RULE_CALLER_NOT_CANONICAL, RULE_YAML_DUPLICATE_KEY, RULE_SELF_HOSTED_PR_WITHOUT_FORK_GUARD, RULE_DEVTOOLS_REF_NOT_PINNED, RULE_ORG_CALLER_REF_NOT_FULL_SHA, RULE_BARE_FETCH_HEAD_WITH_C)
 
 #: The file every repository ships for the shared commit-lint caller.
 CANONICAL_CALLER_NAME = "commit-msg-lint.yml"
@@ -732,6 +759,47 @@ def _duplicate_key_findings(root: Node, path: str, lines: Sequence[str]) -> List
 
     return findings
 
+_BARE_FETCH_HEAD_RE = re.compile(
+    # -C<space>dir or -C=<dir>; any checkout flags (bundled or separate); a
+    # FETCH_HEAD suffix (FETCH_HEAD~1 / ^, still a bare ref rather than a SHA).
+    r"git\s+-C\s*=?\s*\S+\s+checkout\s+(?:-[A-Za-z-]+\s+)*FETCH_HEAD(?:[~^][^\s]*)?\b"
+)
+
+
+def _bare_fetch_head_findings(text: str, path: str) -> List[finding_record]:
+    """``git -C <dir> checkout FETCH_HEAD`` names a ref, not a resolved commit.
+
+    The observed failure (hikari ``Release Lane Audit``, 2026-11-30) pairs
+    ``cannot open '.git/FETCH_HEAD'`` with ``fatal: Unable to read current
+    working directory``, and it takes a DIFFERENT lane on each run. That says
+    the lane's environment went wrong; it does not say why. Both proposed
+    mechanisms are DISPROVED by experiment: ``FETCH_HEAD`` is a repo-local ref
+    (not resolved against the caller's cwd), and deleting the cwd underneath
+    the checkout does not break the bare form either.
+
+    The bare form is reported anyway because it is the wrong shape regardless:
+    it asks the environment to re-read a ref at checkout time, in a lane whose
+    environment has already proven unreliable, and it does not state which
+    commit is meant. Resolve first (``rev-parse FETCH_HEAD``) and check the SHA
+    out.
+    """
+
+    findings: List[finding_record] = []
+    for match in _BARE_FETCH_HEAD_RE.finditer(text):
+        line = text.count("\n", 0, match.start()) + 1
+        findings.append(
+            finding_record(
+                path = path,
+                line = line,
+                rule = RULE_BARE_FETCH_HEAD_WITH_C,
+                severity = SEVERITY_ERROR,
+                message = "`git -C <dir> checkout FETCH_HEAD` names a ref rather than a resolved commit, so the checkout re-reads it at run time in a lane whose environment has already been unreliable (hikari's Release Lane Audit, 2026-11-30: a different lane failed on each run) and the line does not state which commit is meant; resolve it first: sha=\"$(git -C <dir> rev-parse FETCH_HEAD)\" then `git -C <dir> checkout -q \"$sha\"`",
+                excerpt = _line_excerpt(text.split("\n"), line),
+            )
+        )
+    return findings
+
+
 def audit_text(text: str, path: str) -> List[finding_record]:
     """Audit one workflow's text; *path* is the already-resolved display path."""
 
@@ -739,12 +807,13 @@ def audit_text(text: str, path: str) -> List[finding_record]:
         root = yaml.compose(text, Loader = yaml.SafeLoader)
     except yaml.YAMLError as exc:
         # 规则 4 的意义就在这一条 except：解析失败必须变成 finding，绝不能 continue 跳过。
-        return [_parse_error_finding(exc, text, path)]
+        return list(_bare_fetch_head_findings(text, path)) + [_parse_error_finding(exc, text, path)]
 
     lines = text.split("\n")
+    findings_text_level: List[finding_record] = list(_bare_fetch_head_findings(text, path))
     # 规则 6 在整棵树上走：重复键可以出现在任何层级（作业里、step 的 env 里），而且
     # 就算没有 jobs 可查（其他规则都会早退），这个文件对 GitHub 仍然是非法的。
-    findings: List[finding_record] = list(_duplicate_key_findings(root, path, lines))
+    findings: List[finding_record] = findings_text_level + list(_duplicate_key_findings(root, path, lines))
 
     if not isinstance(root, MappingNode):
         # 空文档（compose 返回 None）或非映射根：没有 jobs 可查，也没有解析错误。

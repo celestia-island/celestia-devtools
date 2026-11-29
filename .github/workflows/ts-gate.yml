@@ -168,7 +168,13 @@ jobs:
               git init -q "$CLONE"
               git -C "$CLONE" remote add origin https://github.com/celestia-island/celestia-devtools.git
               git -C "$CLONE" fetch -q --depth 1 origin "${DEVTOOLS_REF}"
-              git -C "$CLONE" checkout -q FETCH_HEAD
+              # Resolve to a SHA instead of checking FETCH_HEAD out directly. The bare
+              # form re-reads a ref at checkout time in a lane whose environment has
+              # already been unreliable (the mirrored lane failed on a DIFFERENT job
+              # each run), and it does not state which commit is meant. An explicitly
+              # resolved SHA does, in every environment.
+              sha="$(git -C "$CLONE" rev-parse FETCH_HEAD)"
+              git -C "$CLONE" checkout -q "$sha"
             else
               git clone --depth 1 --branch "${DEVTOOLS_REF:-master}" https://github.com/celestia-island/celestia-devtools.git "$CLONE"
             fi
