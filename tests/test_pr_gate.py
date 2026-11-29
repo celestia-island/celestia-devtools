@@ -712,6 +712,8 @@ class test_zwj_gitmoji:
         needs context this one-line title gate does not have. The loss is real
         but bounded: PR titles only, and the ban's write surface (plans / code
         / receipts) is untouched by this gate.
+        comment-gate-ok: the trade-off is pinned by the three fixtures below, and
+        MUT:tag-title-allowed (above) is the mutation that reds this test.
         """
         for fixture in (
             "✨ Adopt the v2.1 client protocol now.",
