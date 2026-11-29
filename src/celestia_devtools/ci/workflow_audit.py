@@ -76,17 +76,21 @@ repository by repository instead of in one red wave):
     2026-11-30) pairs ``cannot open '.git/FETCH_HEAD'`` with ``fatal: Unable to
     read current working directory``, and it strikes a DIFFERENT lane on each
     run (npm failed once, crates failed the next time, the other lane fine
-    both times) — the signature of an environment failure while the caller's
-    cwd is gone (that step runs ``rm -rf /tmp/celestia-devtools`` first), not
-    of a deterministic ref/path mistake. ``FETCH_HEAD`` is a repo-local ref
-    here; a same-host probe with a decoy ``.git/FETCH_HEAD`` and a deleted cwd
-    could not reproduce a path-resolution failure at all.
+    both times) — the signature of an ENVIRONMENT failure in that lane, not of
+    a deterministic ref/path mistake. Two shapes are on record and both are
+    reproducible: the ``-C`` target itself can be unavailable (``fatal: cannot
+    change to '<dir>'``) and the ref read can fail (the ``cannot open
+    '.git/FETCH_HEAD'`` line). What is NOT claimed here is the mechanism a
+    first draft asserted: ``FETCH_HEAD`` is a repo-local ref, and a same-host
+    probe could not make the bare form fail by deleting the cwd underneath it
+    — nor by planting a decoy ``.git/FETCH_HEAD``.
 
     *But the bare form is still the wrong shape.* Checking out a SHA that was
-    resolved explicitly is unambiguous in every environment, survives a cwd
-    that vanished underneath the step, and states which commit the lane
-    intends to run. The fix is correct-by-construction even though the
-    mechanism it was first blamed on does not hold up.
+    resolved explicitly is unambiguous in every environment and states which
+    commit the lane intends to run, instead of leaving the ref to be re-read
+    at checkout time in a lane whose environment has already proven flaky.
+    The fix is correct-by-construction even though the mechanism it was first
+    blamed on does not hold up.
 
     Resolve first — ``sha="$(git -C <dir> rev-parse FETCH_HEAD)"`` — then
     ``git -C <dir> checkout -q "$sha"``.
