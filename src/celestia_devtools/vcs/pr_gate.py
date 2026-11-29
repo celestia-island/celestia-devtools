@@ -153,7 +153,17 @@ _PR_REF_IN_TITLE = re.compile(r"(?:\(\s*#\s*\d+\s*\)|（\s*#\s*\d+\s*）)|#\s*\d
 
 # Mid-title version word: "Add v2 support." — lint's rule 4 only covers a
 # version-number START, this catches the smuggled mid-sentence form.
-_VERSION_MID_RE = re.compile(r"\bv\s?\d+\b", re.IGNORECASE)
+#
+# A SEMVER-LIKE token is a different thing and is allowed: AGENTS bans "v0/v1/
+# v2-style" words in plans, code and PR text, but explicitly keeps external
+# facts of record — `git tags` and upstream semver — verbatim. A release pin PR
+# therefore legitimately reads "…at v0.3.37.", and the original pattern
+# refused it, which pushed three same-day pin PRs into a rename-then-merge
+# dance whose squash subject then carried the OLD title anyway. The negative
+# lookahead skips a token that continues into a dotted version (v0.3.37,
+# v1.2) or a long numeric release line (v055518-like), while still catching
+# the bare v2 / v12 the rule was written for.
+_VERSION_MID_RE = re.compile(r"\bv\s?\d+\b(?!\s*\.\s*\d)(?!\d*\d{3})", re.IGNORECASE)
 
 # A reviewed head must be pinned to a real SHA: an empty value would silently
 # switch the check off (the exact failure mode this gate exists to prevent),

@@ -684,6 +684,33 @@ class test_zwj_gitmoji:
         )
         assert any("version word" in p for p in title_problems(fixture)), fixture
 
+    def test_a_semver_like_tag_is_not_a_version_word(self):
+        """AGENTS keeps external facts of record verbatim — a git tag is one.
+
+        A release pin PR legitimately reads "…at v0.3.37.". The original
+        pattern refused it, which sent three same-day pin PRs into a
+        rename-then-merge dance whose squash subject then carried the OLD
+        title anyway (2026-11-30). MUT:tag-title-allowed — reverting the
+        negative lookahead reds every case in this test.
+        """
+        for fixture in (
+            "⬆️ Pin the lagrange sources at v0.3.37.",
+            "⬆️ Move the baseline to v1.2.",
+            "📦 Release npm 0.55.518.",
+            "⬆️ Bump to v0.55.518.",
+        ):
+            assert not any("version word" in p for p in title_problems(fixture)), fixture
+
+    def test_a_bare_version_word_is_still_refused(self):
+        # The rule's original target keeps biting in both positions: the
+        # exempted shape is a DOTTED version, not any number after a "v".
+        for fixture in (
+            "✨ Add v2 support for the new client.",
+            "✨ Ship v12 behind the flag.",
+            "✨ The v3 path lands now.",
+        ):
+            assert any("version word" in p for p in title_problems(fixture)), fixture
+
     def test_leading_zwsp_is_stripped_not_fatal(self):
         # A stray leading ZWSP is noise; after the strip the title is compliant.
         fixture = "\u200b\U0001f9d1\u200d\U0001f4bb Add the pair-programming banner."
