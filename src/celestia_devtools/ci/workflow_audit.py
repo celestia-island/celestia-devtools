@@ -78,7 +78,12 @@ repository by repository instead of in one red wave):
     ``celestia-island/`` callees; third-party actions keep the upstream-tag convention.
     The devtools callee floating at ``@master`` stays rule 8's finding, and the canonical
     commit-lint caller stays the byte comparison's — reporting one line under two rules
-    is noise.
+    is noise. That canonical exclusion is a **warning by design**, and this rule
+    deliberately does not re-grade it: the caller is generator-owned
+    (``init --with-workflows --force`` regenerates it from a pinned template), and the
+    byte comparison classifies an off-template ref — a 12-hex kirino-#221 pin included —
+    as ``stale`` → ``devtools-ref-not-pinned`` warning. A pinning test holds that
+    classification open so neither side can change silently.
 
 *Structure:* the workflow AST is composed with PyYAML (a declared runtime dependency), so
 line numbers come from node marks and validity comes from the composer itself — a file that

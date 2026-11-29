@@ -932,6 +932,22 @@ class test_devtools_ref_not_pinned:
         assert report["summary"]["errors"] == 1
         assert "abbreviated SHA" in report["findings"][0]["message"]
 
+    def test_overlong_and_decorated_refs_fail_the_anchor(self, tmp_path, monkeypatch, capsys):
+        # MUT:M1 — dropping the ^/$ anchors on the 40-hex pattern leaves the
+        # whole suite green while the rule catches nothing: it then accepts a
+        # 41-hex ref (a 40-hex prefix plus trailing junk is not a resolvable
+        # commit). This test catches that — it asserts a non-full-SHA
+        # overlong ref is refused, so the anchoring cannot be dropped
+        # silently. comment-gate-ok: the mutation above is exactly what the
+        # two asserted ref shapes exist to catch.
+        for ref in ("0123456789abcdef0123456789abcdef0123456700",
+                    "0123456789abcdef0123456789abcdef01234567x"):
+            _workflow(tmp_path, self._caller(ref))
+            monkeypatch.chdir(tmp_path)
+            code, out, _err = _run(["--json"], capsys)
+            assert code == 1, ref
+            assert _rules(json.loads(out)["findings"]) == [RULE_ORG_CALLER_REF_NOT_FULL_SHA], ref
+
     def test_branch_and_tag_refs_move_under_the_caller(self, tmp_path, monkeypatch, capsys):
         for ref in ("main", "v1"):
             _workflow(tmp_path, self._caller(ref))
@@ -956,6 +972,25 @@ class test_devtools_ref_not_pinned:
         code, out, _err = _run(["--json"], capsys)
         assert code == 0
         assert _rules(json.loads(out)["findings"]) == ["devtools-ref-not-pinned"]
+
+    def test_canonical_caller_ref_is_the_byte_comparisons_warning_by_design(self, tmp_path, monkeypatch, capsys):
+        # Rule 9 skips the canonical commit-lint caller file: it is
+        # generator-owned, and the byte comparison classifies any
+        # off-template ref — a 12-hex kirino-#221 pin included — as
+        # ``stale`` -> ``devtools-ref-not-pinned`` WARNING. This test pins
+        # that classification so a future change (rule 9 re-grading the
+        # file, or the comparison going silent) cannot happen silently.
+        from celestia_devtools.repo.init import render_caller, TEMPLATE_SOURCES
+
+        text = render_caller(TEMPLATE_SOURCES["commit-msg-lint.yml"], "0928033c2462")
+        _workflow(tmp_path, text, filename="commit-msg-lint.yml")
+        monkeypatch.chdir(tmp_path)
+        code, out, _err = _run(["--json"], capsys)
+        assert code == 0
+        report = json.loads(out)
+        assert _rules(report["findings"]) == ["devtools-ref-not-pinned"]
+        assert report["summary"]["warnings"] == 1
+        assert report["summary"]["errors"] == 0
 
     def test_non_org_callee_with_branch_ref_is_out_of_scope(self, tmp_path, monkeypatch, capsys):
         text = "name: CI\non: [push]\njobs:\n  build:\n    uses: other-org/tools/.github/workflows/ci.yml@main\n"
