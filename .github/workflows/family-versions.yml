@@ -82,13 +82,14 @@ jobs:
           STRICT: ${{ inputs.strict && '--strict' || '' }}
           DEVTOOLS_REF: ${{ inputs.devtools-ref }}
         run: |
+          DT_HELP="$(celestia-devtools --help 2>/dev/null || true)"
           set -euo pipefail
-          if [ "${DEVTOOLS_REF:-master}" = "master" ] && command -v celestia-devtools >/dev/null 2>&1 && celestia-devtools --help 2>/dev/null | grep -qw family-versions; then
+          if [ "${DEVTOOLS_REF:-master}" = "master" ] && command -v celestia-devtools >/dev/null 2>&1 && grep -qw family-versions <<<"$DT_HELP"; then
             echo "devtools-ref is the master default; using preinstalled celestia-devtools: $(command -v celestia-devtools) version $(celestia-devtools --version)"
             # Package-surface rules first, STRICT (see the file header): they
             # still print when the family gate below is red. Guarded because a
             # stale preinstall may predate the command.
-            if celestia-devtools --help 2>/dev/null | grep -qw package-rules; then
+            if grep -qw package-rules <<<"$DT_HELP"; then
               rc=0
               celestia-devtools package-rules --strict "$GITHUB_WORKSPACE" || rc=$?
               # 2 = nothing scanned / unparsable manifest: surface it, but do

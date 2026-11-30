@@ -120,6 +120,7 @@ jobs:
           CRATE_TAG_PREFIX: ${{ inputs.crate-tag-prefix }}
           IGNORE_BELOW: ${{ inputs.ignore-below }}
         run: |
+          DT_HELP="$(celestia-devtools --help 2>/dev/null || true)"
           set -eu
           args=(--repo "$GITHUB_WORKSPACE" --tag-prefix "$TAG_PREFIX" --crate-tag-prefix "$CRATE_TAG_PREFIX")
           if [ -n "${IGNORE_BELOW:-}" ]; then args+=(--ignore-below "$IGNORE_BELOW"); fi
@@ -130,7 +131,7 @@ jobs:
               args+=(--crates "$crate")
             done
           fi
-          if [ "${DEVTOOLS_REF:-master}" = "master" ] && command -v celestia-devtools >/dev/null 2>&1 && celestia-devtools --help 2>/dev/null | grep -qw release-audit; then
+          if [ "${DEVTOOLS_REF:-master}" = "master" ] && command -v celestia-devtools >/dev/null 2>&1 && grep -qw release-audit <<<"$DT_HELP"; then
             echo "devtools-ref is the master default; using preinstalled celestia-devtools: $(command -v celestia-devtools) version $(celestia-devtools --version)"
             celestia-devtools release-audit "${args[@]}"
           else

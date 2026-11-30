@@ -59,7 +59,11 @@ EXPECTED = {
 _OLD_SHAPE = re.compile(r"celestia-devtools\s+\S+\s+--help\s*>\s*/dev/null")
 
 # The new shape: help-TEXT membership per probed subcommand.
-_NEW_SHAPE = re.compile(r"celestia-devtools --help 2>/dev/null \| grep -qw ([a-z0-9-]+)")
+#: The probe shape: capture the help ONCE into a variable, then grep it via a
+#: herestring. NO PIPE — a piped probe under `set -o pipefail` is a SIGPIPE
+#: false-negative generator (the help exceeds the 8 KiB pipe buffer, so
+#: `grep -q` closes early and the writer's EPIPE reddens the whole pipeline).
+_NEW_SHAPE = re.compile(r"grep -qw (?:-- )?'?(-{0,2}[a-z0-9-]+)'? <<<\"\$DT_(?:RL_)?HELP\"")
 
 
 def _read(name: str) -> str:
@@ -76,7 +80,7 @@ def test_no_exit_code_probe_survives_in_probed_workflows():
 def test_every_probed_subcommand_is_pinned_by_help_text_membership():
     for name in PROBED:
         text = _read(name)
-        probed = set(_NEW_SHAPE.findall(text))
+        probed = {m.lstrip("-") for m in _NEW_SHAPE.findall(text)}
         assert probed, f"{name}: no help-text membership probe found"
         assert probed == EXPECTED[name], (
             f"{name}: probes {sorted(probed)}, expected {sorted(EXPECTED[name])} "
@@ -90,9 +94,13 @@ def test_flag_probed_lanes_check_the_flag_they_pass():
     # probe must grep --help for the flag the lane actually passes.
     for name, flag in FLAG_PROBED.items():
         text = _read(name)
-        assert re.search(rf"grep -qw {re.escape(flag)}", text), (
-            f"{name}: does not probe the --{flag} flag it passes"
-        )
+        # Must sit IN the lane condition (immediately before `; then`), not
+        # merely somewhere in the file — a comment mentioning the grep used to
+        # satisfy this test while the real probe had been reverted to a bare
+        # `command -v`.
+        assert re.search(
+            rf"grep -qw -- '--{re.escape(flag)}' <<<\"\$DT_RL_HELP\"\s*; then", text
+        ), f"{name}: the --{flag} probe is not in the lane condition"
 
 
 def test_no_lane_trusts_a_bare_command_v():
@@ -101,7 +109,7 @@ def test_no_lane_trusts_a_bare_command_v():
     # `command -v` is only legitimate directly after an install this lane just
     # performed (there the binary is provably fresh), so the check keys on
     # whether the same condition also installed something.
-    lane = re.compile(r"command -v celestia-devtools >/dev/null 2>&1; then")
+    lane = re.compile(r"command -v celestia-(?:devtools|rules-lint) >/dev/null 2>&1; then")
     for path in sorted(WORKFLOWS.glob("*.yml")):
         text = path.read_text(encoding="utf-8")
         for match in lane.finditer(text):
@@ -124,9 +132,23 @@ def test_bootstrap_fallback_chain_still_present():
     # rules-lint install into a fresh venv instead (they need PyYAML), which
     # cannot serve a stale binary by construction. For the lanes that DO use
     # the clone fallback, pin its presence so a probe rewrite cannot drop it.
-    clone_lanes = [n for n in PROBED if "git clone --depth 1" in _read(n)]
-    assert clone_lanes, "no workflow carries the clone bootstrap at all"
-    for name in clone_lanes:
+    # Explicit whitelist. Deriving the list from the same predicate and then
+    # asserting the predicate is a tautology: it cannot fail, so it pinned
+    # nothing (R4 measured that changing a lane's clone to a bare `git clone`
+    # left the suite green). These are the lanes whose bootstrap ends in the
+    # pip-less full clone; style-lint and rules-lint install into a fresh venv
+    # instead, which cannot serve a stale binary by construction.
+    CLONE_LANES = (
+        "depspec-lint.yml",
+        "family-versions.yml",
+        "release-audit.yml",
+        "ts-gate.yml",
+        "type-escapes.yml",
+        "verify-versions.yml",
+        "commit-msg-lint.yml",
+        "pr-title-check.yml",
+    )
+    for name in CLONE_LANES:
         assert "git clone --depth 1" in _read(name), f"{name}: clone lane missing"
 
 
@@ -146,4 +168,7 @@ def test_family_versions_probes_both_of_its_subcommands():
     # family-versions probes its own command AND package-rules (its lane runs
     # both); every probed subcommand must be help-text-pinned.
     text = _read("family-versions.yml")
-    assert set(_NEW_SHAPE.findall(text)) == {"family-versions", "package-rules"}
+    assert {m.lstrip("-") for m in _NEW_SHAPE.findall(text)} == {
+        "family-versions",
+        "package-rules",
+    }

@@ -79,6 +79,7 @@ jobs:
         env:
           DEVTOOLS_REF: ${{ inputs.devtools-ref }}
         run: |
+          DT_HELP="$(celestia-devtools --help 2>/dev/null || true)"
           # The preinstalled binary may predate a freshly added command (the H14
           # stale-snapshot shape): probe it, and fall through to the master
           # install when it cannot run this gate, so trunk never reads red
@@ -89,7 +90,7 @@ jobs:
           # diverge. The bootstrap below force-reinstalls when the probe
           # fails, so a stale user install (same PKG-INFO version, missing a
           # newly added subcommand) is replaced instead of silently kept.
-          if [ "${DEVTOOLS_REF:-master}" = "master" ] && command -v celestia-devtools >/dev/null 2>&1 && celestia-devtools --help 2>/dev/null | grep -qw depspec-lint; then
+          if [ "${DEVTOOLS_REF:-master}" = "master" ] && command -v celestia-devtools >/dev/null 2>&1 && grep -qw depspec-lint <<<"$DT_HELP"; then
             echo "devtools-ref is the master default; using preinstalled celestia-devtools"
             echo "DT_CMD=celestia-devtools" >> "$GITHUB_ENV"
             exit 0

@@ -83,7 +83,8 @@ jobs:
           # Probe the FLAG this lane actually passes, not just existence: a stale
           # console script is on PATH but may predate --disable, and that fails
           # at run time exactly like L14366 (unknown option).
-          if [ "${DEVTOOLS_REF:-master}" = "master" ] && command -v celestia-rules-lint >/dev/null 2>&1 && celestia-rules-lint --help 2>/dev/null | grep -qw disable; then
+          DT_RL_HELP="$(celestia-rules-lint --help 2>/dev/null || true)"
+          if [ "${DEVTOOLS_REF:-master}" = "master" ] && command -v celestia-rules-lint >/dev/null 2>&1 && grep -qw -- '--disable' <<<"$DT_RL_HELP"; then
             echo "devtools-ref is the master default; using preinstalled celestia-rules-lint: $(command -v celestia-rules-lint)"
             echo "RULES_LINT=celestia-rules-lint" >> "$GITHUB_ENV"
             exit 0

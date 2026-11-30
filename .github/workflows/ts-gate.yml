@@ -153,11 +153,12 @@ jobs:
           # to sit on THIS step: it is the one that clones the CLI.
           GIT_CONFIG_COUNT: "0"
         run: |
+          DT_HELP="$(celestia-devtools --help 2>/dev/null || true)"
           SHIM="${RUNNER_TEMP:-/tmp}/celestia-devtools.sh"
           # The probe checks BOTH commands: an installed CLI older than
           # `ts-policy` would pass a type-escapes-only probe and then hard-fail
           # every caller on an unknown argument.
-          if [ "${DEVTOOLS_REF:-master}" = "master" ] && command -v celestia-devtools >/dev/null 2>&1 && celestia-devtools --help 2>/dev/null | grep -qw type-escapes && celestia-devtools --help 2>/dev/null | grep -qw ts-policy; then
+          if [ "${DEVTOOLS_REF:-master}" = "master" ] && command -v celestia-devtools >/dev/null 2>&1 && grep -qw type-escapes <<<"$DT_HELP" && grep -qw ts-policy <<<"$DT_HELP"; then
             echo "devtools-ref is the master default; using preinstalled $(command -v celestia-devtools) version $(celestia-devtools --version)"
             printf '%s\n' '#!/bin/sh' 'exec celestia-devtools "$@"' > "$SHIM"
           else

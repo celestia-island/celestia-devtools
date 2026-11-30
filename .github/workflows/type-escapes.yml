@@ -61,6 +61,7 @@ jobs:
           FAIL_ON_DTS: ${{ inputs.fail-on-dts }}
           BASELINE: ${{ inputs.baseline }}
         run: |
+          DT_HELP="$(celestia-devtools --help 2>/dev/null || true)"
           set -- ${SCAN_PATHS:-.}
           # Value-gated, not set-gated: `${FAIL_ON_DTS:+--fail-on-dts}`
           # also fired on the literal string "false", making the flag the
@@ -81,7 +82,7 @@ jobs:
             fi
             dts_flag+=(--baseline "${BASELINE}")
           fi
-          if [ "${DEVTOOLS_REF:-master}" = "master" ] && command -v celestia-devtools >/dev/null 2>&1 && celestia-devtools --help 2>/dev/null | grep -qw type-escapes; then
+          if [ "${DEVTOOLS_REF:-master}" = "master" ] && command -v celestia-devtools >/dev/null 2>&1 && grep -qw type-escapes <<<"$DT_HELP"; then
             echo "devtools-ref is the master default; using preinstalled celestia-devtools: $(command -v celestia-devtools) version $(celestia-devtools --version)"
             celestia-devtools type-escapes "${dts_flag[@]}" "$@"
           else
