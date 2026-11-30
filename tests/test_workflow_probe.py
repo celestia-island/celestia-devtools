@@ -59,9 +59,20 @@ EXPECTED = {
 #: The exit-code probe, in every redirection spelling it has appeared in
 #: (`> /dev/null`, `>/dev/null 2>&1`, `2>/dev/null`). Keying on one spelling
 #: let the regression re-enter through another.
-_OLD_SHAPE = re.compile(r"celestia-devtools\s+\S+\s+--help\s*(?:2>\s*/dev/null\s*)?>\s*/dev/null")
+_OLD_SHAPE = re.compile(
+    r"celestia[-_]devtools\s+\S+\s+--help\s*(?:[12]?>\s*/dev/null(?:\s*2>&1)?)?"
+)
 
 # The new shape: help-TEXT membership per probed subcommand.
+#: A PIPED probe: `celestia-devtools --help | grep -qw X`. Under `set -o
+#: pipefail` this is a SIGPIPE false-negative generator (the help exceeds the
+#: 8 KiB pipe buffer, so `grep -q` closes early and the writer's EPIPE reddens
+#: the whole pipeline). Refused outright.
+#: `(?<!\|)\|(?!\|)` — a single pipe, not the `||` of `|| true`.
+_PIPE_SHAPE = re.compile(
+    r"celestia[-_]devtools\s+--help\s*(?:2>/dev/null)?\s*(?<!\|)\|(?!\|)"
+)
+
 #: The probe shape: capture the help ONCE into a variable, then grep it via a
 #: herestring. NO PIPE — a piped probe under `set -o pipefail` is a SIGPIPE
 #: false-negative generator (the help exceeds the 8 KiB pipe buffer, so
@@ -179,3 +190,24 @@ def test_pip_lane_force_reinstalls_past_same_version_skips():
 
 # family-versions' two-subcommand set is pinned by EXPECTED above; a separate
 # test re-asserting the same set added no discriminating power.
+
+
+def test_no_piped_probe_survives():
+    # R4's S1(a): a piped probe is a SIGPIPE false-negative under pipefail.
+    # This test existed only in the PR body until the R6 review measured its
+    # absence; it is the pin that makes "zero pipes" mechanical.
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        text = path.read_text(encoding="utf-8")
+        hits = [line for line in text.splitlines() if _PIPE_SHAPE.search(line)]
+        assert not hits, f"{path.name}: piped probe (SIGPIPE risk): {hits}"
+
+
+def test_family_versions_clone_lane_probes_capability():
+    # The clone fallback's package-rules guard was an exit-code probe; R5
+    # changed the shape but left nothing pinning it, so it could silently
+    # revert. Pin the help-text form there too.
+    text = _read("family-versions.yml")
+    assert "_FV_HELP=" in text, "family-versions: clone lane lost its help capture"
+    assert 'grep -qw package-rules <<<"$_FV_HELP"' in text, (
+        "family-versions: clone-lane probe is not capability-based"
+    )

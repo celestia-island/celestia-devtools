@@ -72,8 +72,16 @@ def _run_routing(tmp_path: Path, filename: str, env_extra: dict[str, str]) -> tu
     """
     stubs = tmp_path / "stubs"
     stubs.mkdir()
-    _write_stub(stubs, "celestia-devtools", 'echo "STUB-PREINSTALLED-USED $*"\nexit 0')
-    _write_stub(stubs, "celestia-rules-lint", 'echo "STUB-PREINSTALLED-USED $*"\nexit 0')
+    # The stubs must answer `--help` with a COMMAND LIST: every lane probes the
+    # help text for the subcommand it is about to run (the L14366 fix), so a
+    # stub that echoes only its argv makes every lane look incapable and the
+    # master-default fast path silently falls through to the clone/pip lane.
+    # `$*` is echoed too, so the "was it used" assertion keeps working.
+    _help = ' '.join(("commit-msg-lint", "depspec-lint", "family-versions", "package-rules",
+                      "release-audit", "type-escapes", "ts-policy", "verify-versions",
+                      "py-style", "cpp-style", "--disable"))
+    _write_stub(stubs, "celestia-devtools", f'if [ "$1" = "--help" ]; then\n  echo "{_help}"\nelse\n  echo "STUB-PREINSTALLED-USED $*"\nfi\nexit 0')
+    _write_stub(stubs, "celestia-rules-lint", f'if [ "$1" = "--help" ]; then\n  echo "{_help}"\nelse\n  echo "STUB-PREINSTALLED-USED $*"\nfi\nexit 0')
     _write_stub(stubs, "git", 'echo "STUB-CLONE $*"\nexit 0')
     _write_stub(stubs, "rm", 'echo "STUB-RM $*"\nexit 0')
     _write_stub(stubs, "pip", 'echo "STUB-PIP $*"\nexit 0')
