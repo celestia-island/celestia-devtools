@@ -128,6 +128,8 @@ CORPUS.append(("hardware shape", BASE + rec(c3 = 3) + " hardware=Node_CI", False
 CORPUS.append(("rounds=0", BASE + rec(r = 0, c = 0, c3 = 0), False))
 CORPUS.append(("rounds over cap", BASE + rec(r = 7, c = 3, c3 = 3), False))
 CORPUS.append(("clean > rounds", BASE + rec(r = 3, c = 4, c3 = 3), False))
+# ONLY the clean leg fires: 5 > rounds 4, while 4 >= max(4, c3+1) and no other leg moves.
+CORPUS.append(("clean > rounds alone", BASE + rec(r = 4, c = 5, c3 = 3), False))
 CORPUS.append(("hardcap=yes but rounds<6", BASE + rec(r = 5, c = 3, hc = "yes", c3 = 3), False))
 CORPUS.append(("post-cap>0 without hardcap", BASE + rec(c3 = 3).replace("post-cap=0", "post-cap=1"), False))
 CORPUS.append(("actual < rounds (with other legs)", BASE + rec(c3 = 3, actual = 3), False))
