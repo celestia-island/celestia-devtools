@@ -17,6 +17,14 @@ must agree: ``check_payloads(...) == []`` exactly when ``body_problems(...) == [
 The vocabulary is pinned separately so a field added to one side and not the
 other is NAMED rather than merely counted as one disagreeing body.
 
+The claim is scoped to the corpus on purpose. The two parsers DO disagree by
+design on one class of body — a real prose record with a fenced ``verify:``
+sample beside it: the authority ignores the fence, the merge chain refuses the
+body ("a verify record hides inside a fenced block"; pinned on the mirror's own
+side in test_pr_gate.py). The mirror may be stricter, never looser, so that
+asymmetry is declared below (``STRICTER_ON_MIRROR``) and asserted in its one
+allowed direction rather than papered over by a corpus that never meets it.
+
 Scope. Waiver tokens (``comment-gate-waiver:`` and friends) are validated by the
 mirror only — the comment / artifact / body gates have no workspace counterpart —
 so the corpus carries none. Everything else the authority judges about a record
@@ -59,7 +67,7 @@ spec.loader.exec_module(authority)
 
 def authority_verdict(body: str) -> bool:
     # True when the authority finds the body compliant (no Finding).
-    items = [{"number": 1, "url": "https://example.invalid/pr/1", "merged_at": "2026-11-30T00:00:00Z", "body": body}]
+    items = [{"number": 1, "url": "https://example.invalid/pr/1", "mergedAt": "2026-11-30T00:00:00Z", "body": body}]
     return authority.check_payloads(items) == []
 
 def mirror_verdict(body: str) -> bool:
@@ -163,6 +171,15 @@ CORPUS.append(("empty body", "", False))
 #: refuse on both sides — a different reason is not a different verdict).
 ACTUAL_FLIPS = {"actual over cap under hardcap", "actual == rounds", "actual == clean+1", "actual == c3+1", "actual == cap without hardcap", "actual == cap+1 under hardcap"}
 
+#: The one systematic asymmetry, declared: a prose record WITH a fenced ``verify:``
+#: sample. The authority ignores the fence (a code sample beside a real record);
+#: the merge chain refuses the body — a record hiding in a fence is a template
+#: smell it will not judge around. The mirror may be stricter, never looser, so
+#: these bodies are asserted in that direction only and kept OUT of the parity
+#: corpus (where they would read as a drift).
+FENCED_SAMPLE = "```\nverify: rounds=1 clean=1\n```\n"
+STRICTER_ON_MIRROR = [("prose record + fenced sample after it", BASE + rec(c3 = 3) + "\n\n" + FENCED_SAMPLE), ("prose record + fenced sample before it", BASE + FENCED_SAMPLE + "\n" + rec(c3 = 3)), ("prose record + unclosed fence swallowing a line", BASE + rec(c3 = 3) + "\n\n```\nverify: rounds=1 clean=1")]
+
 class test_vocabulary:
     # The three field tables and the shared constants must be the same objects.
     def test_required(self):
@@ -242,3 +259,15 @@ class test_planted_drift_is_caught:
         exec(compile(src, pr_gate_module.__file__, "exec"), ns)
         monkeypatch.setattr(pr_gate_module, "body_problems", ns["body_problems"])
         assert disagreements() == ["c3=2"]
+
+class test_mirror_is_never_looser:
+    # The declared asymmetry, pinned in its allowed direction: authority accepts,
+    # mirror refuses, and the refusal names the fence. If the authority ever
+    # starts refusing these too, the asymmetry closes and this test says so.
+    @pytest.mark.parametrize("name,body", STRICTER_ON_MIRROR, ids = [c[0] for c in STRICTER_ON_MIRROR])
+    def test_the_mirror_refuses_what_the_authority_ignores(self, name, body):
+        assert authority_verdict(body) is True, name
+        problems = pr_gate_module.body_problems(body)
+        # Two refusals, one family: a closed fence "hides" a record, an unclosed one
+        # "never closes"; both are the mirror refusing what the authority ignores.
+        assert problems and any(("fenced" in p) or ("never closes" in p) for p in problems), (name, problems)
