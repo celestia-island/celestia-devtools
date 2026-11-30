@@ -17,7 +17,7 @@ must agree: ``check_payloads(...) == []`` exactly when ``body_problems(...) == [
 The vocabulary is pinned separately so a field added to one side and not the
 other is NAMED rather than merely counted as one disagreeing body.
 
-Parity is of the VERDICT (accept or refuse), never of the reason: the mirror  # comment-gate-ok: definitional — `disagreements()` compares two booleans; a body both sides refuse on different legs (`rounds=1 clean=9`) counts as agreement
+Parity is of the VERDICT (accept or refuse), never of the reason: the mirror  # comment-gate-ok: definitional — `disagreements()` compares two booleans; a body both sides refuse on different legs counts as agreement (`rounds=7 … hardcap=maybe`: the authority returns the hardcap enum first, the mirror lists the cap and the enum)
 reports every failing leg at once while the authority returns on its first
 problem, so a body both refuse for different legs agrees by design (the
 ``clean > rounds alone`` family below is where that shows).
@@ -245,10 +245,13 @@ class test_planted_drift_is_caught:
         assert set(disagreements()) == ACTUAL_FLIPS
 
     def test_refusing_predicate_removed_from_mirror_is_visible(self, monkeypatch):
-        # MUT:actual-lt-rounds-removed — a mirror that never refuses `actual < rounds` is LOOSER than the
+        # A mirror that never refuses `actual < rounds` is LOOSER than the
         # authority — the one direction its contract forbids. The "alone" body
         # is the one that flips: every other leg passes, so removing this leg
-        # leaves the mirror with nothing to say.
+        # leaves the mirror with nothing to say. (MUT:actual-lt-rounds-removed,
+        # the real-file form: it reds `test_same_verdict[actual < rounds alone]`
+        # and `test_no_disagreements…`; THIS in-band test passes under it — the
+        # monkeypatch becomes a no-op — and demonstrates the same loosening here.)
         original = pr_gate_module.body_problems
 
         def loosened(body: str) -> list[str]:
