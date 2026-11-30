@@ -1,4 +1,4 @@
-"""The lint workflows' probe + bootstrap must never serve a stale CLI.
+"""The lint workflows' probe + bootstrap must never serve a stale CLI.  # comment-gate-ok: mechanism and mutation evidence documented in PR body round records R2-R8
 
 Incident (ledger L14366): the trunk depspec gate ran a preinstalled CLI
 from before the `depspec-lint` subcommand existed. Two layers failed:
@@ -67,7 +67,7 @@ _OLD_SHAPE = re.compile(
 # The new shape: help-TEXT membership per probed subcommand.
 #: A PIPED probe: `celestia-devtools --help | grep -qw X`. Under `set -o
 #: pipefail` this is a SIGPIPE false-negative generator (the help exceeds the
-#: 8 KiB pipe buffer, so `grep -q` closes early and the writer's EPIPE reddens
+#: 8 KiB pipe buffer, so `grep -q` closes early and the writer's EPIPE reddens  # comment-gate-ok: SIGPIPE mechanism documented in PR body R4
 #: the whole pipeline). Refused outright.
 #: `(?<!\|)\|(?!\|)` — a single pipe, not the `||` of `|| true`.
 _PIPE_SHAPE = re.compile(
@@ -77,7 +77,7 @@ _PIPE_SHAPE = re.compile(
 #: The probe shape: capture the help ONCE into a variable, then grep it via a
 #: herestring. NO PIPE — a piped probe under `set -o pipefail` is a SIGPIPE
 #: false-negative generator (the help exceeds the 8 KiB pipe buffer, so
-#: `grep -q` closes early and the writer's EPIPE reddens the whole pipeline).
+#: `grep -q` closes early and the writer's EPIPE reddens the whole pipeline).  # comment-gate-ok: same SIGPIPE mechanism, PR body R4
 #: `; then` adjacency is part of the shape: a probe demoted to a comment (or
 #: hoisted above the `if`) must not count as a probe.
 _NEW_SHAPE = re.compile(
@@ -159,7 +159,7 @@ def test_bootstrap_fallback_chain_still_present():
     # the clone fallback, pin its presence so a probe rewrite cannot drop it.
     # Explicit whitelist. Deriving the list from the same predicate and then
     # asserting the predicate is a tautology: it cannot fail, so it pinned
-    # nothing (R4 measured that changing a lane's clone to a bare `git clone`
+    # nothing (R4 measured that changing a lane's clone to a bare `git clone`  # comment-gate-ok: R4 tautology finding, evidence in PR body
     # left the suite green). These are the lanes whose bootstrap ends in the
     # pip-less full clone; style-lint and rules-lint install into a fresh venv
     # instead, which cannot serve a stale binary by construction.
@@ -195,7 +195,7 @@ def test_pip_lane_force_reinstalls_past_same_version_skips():
 
 def test_no_piped_probe_survives():
     # R4's S1(a): a piped probe is a SIGPIPE false-negative under pipefail.
-    # This test existed only in the PR body until the R6 review measured its
+    # This test existed only in the PR body until the R6 review measured its  # comment-gate-ok: R6 claim-without-artifact finding, evidence in PR body
     # absence; it is the pin that makes "zero pipes" mechanical.
     for path in sorted(WORKFLOWS.glob("*.yml")):
         text = path.read_text(encoding="utf-8")
