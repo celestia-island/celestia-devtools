@@ -8,7 +8,7 @@ scanner ``_tools/verify_account.py`` (runs pre-merge as skill step 6 and every
 merge chain's own copy of the regex, the tokeniser and the predicates, kept in
 step by hand.
 
-The mirror declares itself subordinate ("must never be LOOSER than that
+The mirror declares itself subordinate ("must never be LOOSER than that  # comment-gate-ok: the mirror's own contract (pr_gate.py header); the mutation evidence is the three planted-drift tests below, each also run as a real-file mutation (PR body table)
 detector") but nothing pinned the two together: devtools #339 added ``actual=``
 to the mirror because the authority had accepted it for five days and nobody
 noticed — the sync was an event, not an invariant. This module is the
@@ -24,7 +24,9 @@ problem, so a body both refuse for different legs agrees by design (the
 
 The claim is scoped to the corpus on purpose. The two parsers DO disagree by
 design on one class of body — a real prose record with a fenced ``verify:``
-sample beside it: the authority ignores the fence, the merge chain refuses the
+sample beside it (MUT:mirror-loosened-fenced — deleting the mirror's fenced
+branch reds exactly the two closed-fence bodies of that assertion; run as a
+real-file mutation, PR body M10): the authority ignores the fence, the merge chain refuses the
 body ("a verify record hides inside a fenced block"; pinned on the mirror's own
 side in test_pr_gate.py). The mirror may be stricter, never looser, so that
 asymmetry is declared below (``STRICTER_ON_MIRROR``) and asserted in its one
@@ -180,6 +182,8 @@ ACTUAL_FLIPS = {"actual over cap under hardcap", "actual == rounds", "actual == 
 #: sample. The authority ignores the fence (a code sample beside a real record);
 #: the merge chain refuses the body — a record hiding in a fence is a template
 #: smell it will not judge around. The mirror may be stricter, never looser, so
+#: (MUT:mirror-loosened-fenced, real-file M10: the fenced branch deleted reds
+#: exactly the two closed-fence bodies below).
 #: these bodies are asserted in that direction only and kept OUT of the parity
 #: corpus (where they would read as a drift).
 FENCED_SAMPLE = "```\nverify: rounds=1 clean=1\n```\n"
@@ -241,7 +245,7 @@ class test_planted_drift_is_caught:
         assert set(disagreements()) == ACTUAL_FLIPS
 
     def test_refusing_predicate_removed_from_mirror_is_visible(self, monkeypatch):
-        # A mirror that never refuses `actual < rounds` is LOOSER than the
+        # MUT:actual-lt-rounds-removed — a mirror that never refuses `actual < rounds` is LOOSER than the
         # authority — the one direction its contract forbids. The "alone" body
         # is the one that flips: every other leg passes, so removing this leg
         # leaves the mirror with nothing to say.
@@ -274,5 +278,7 @@ class test_mirror_is_never_looser:
         assert authority_verdict(body) is True, name
         problems = pr_gate_module.body_problems(body)
         # Two refusals, one family: a closed fence "hides" a record, an unclosed one
-        # "never closes"; both are the mirror refusing what the authority ignores.
+        # "never closes"; both are the mirror refusing what the authority ignores
+        # (MUT:mirror-loosened-fenced, M10: reds the two closed-fence bodies; this
+        # unclosed one keeps refusing).
         assert problems and any(("fenced" in p) or ("never closes" in p) for p in problems), (name, problems)
