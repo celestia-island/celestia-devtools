@@ -148,6 +148,22 @@ class test_body:
         # doc-lint structural shape is the common no-streak record.
         assert body_problems("verify: doc_lint=0 rounds=1 clean=1 gates=1 s0=0 s1=0 s2=0 s3=0 hardcap=no") == []
 
+    def test_actual_at_rounds_boundary_accepted(self):
+        # Boundary pin (R3 mutation M3 survived: the below-rounds fixture sat
+        # far from the edge, so `<` vs `<=` was unpinned). actual == rounds
+        # must be ACCEPTED under `<`; a `<=` mutation refuses it.
+        assert body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=3 actual=4") == []
+
+    def test_actual_at_clean_plus_one_boundary_accepted(self):
+        # Boundary pin for the clean+1 predicate (R3 mutation M4): actual ==
+        # clean+1 is exactly the floor the authority allows.
+        assert body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=3 actual=4") == []
+
+    def test_actual_at_cap_boundary_accepted_without_hardcap(self):
+        # Boundary pin for the over-cap predicate (R3 mutation M6): actual ==
+        # 6 with hardcap=no is exactly the ceiling the authority allows.
+        assert body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=3 actual=6") == []
+
     def test_actual_below_c3_plus_one_rejected(self):
         # c3=5 > actual=4 while rounds/clean still fit: ONLY the c3 predicate fires.
         problems = body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=5 actual=4")
