@@ -42,7 +42,14 @@ CRATES_IO_VERSION_URL = "https://crates.io/api/v1/crates/{crate_name}/versions"
 FAIL_FAST_PATTERNS: List[str] = ["license-file", "does not appear to exist", "No such file or directory", "network error", "timed out", "401 Unauthorized", "403 Forbidden", "is already uploaded"]
 
 def _cargo_metadata() -> dict:
-    result = subprocess.run(["cargo", "metadata", "--no-deps", "--format-version", "1"], capture_output = True, text = True)
+    # `--no-deps` is deliberately absent: the publisher needs each package's
+    # dependency edges to compute a topological publish order. With
+    # `--no-deps` the graph is edge-free and the umbrella can sort before the
+    # crate it depends on — plana 0.9.2's publish run shipped the umbrella
+    # first, its verify step resolved the old plana-config from the registry,
+    # and the wave failed on `cannot find deployment in plana_config`
+    # (ledger L14369).
+    result = subprocess.run(["cargo", "metadata", "--format-version", "1"], capture_output = True, text = True)
 
     if result.returncode != 0:
         print("error: cargo metadata failed", file = sys.stderr)
