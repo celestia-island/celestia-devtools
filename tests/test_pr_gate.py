@@ -126,6 +126,31 @@ class test_body:
     def test_unknown_field_rejected(self):
         assert body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 hardcap=no gatez=1 c3=3")
 
+    def test_actual_over_cap_accepted_under_hardcap(self):
+        # akivili #123's real shape: 8 rounds really run, capped bookkeeping.
+        assert body_problems("verify: rounds=6 clean=3 S0=0 S1=0 S2=1 S3=3 gates=3 hardcap=yes budget=exhausted@3 post-cap=0 c3=3 actual=8") == []
+
+    def test_actual_below_rounds_rejected(self):
+        problems = body_problems("verify: rounds=6 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=yes budget=exhausted@3 post-cap=0 c3=3 actual=5")
+        assert any("actual=5 < rounds=6" in p for p in problems), problems
+
+    def test_actual_below_clean_plus_one_rejected(self):
+        problems = body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=3 actual=3")
+        assert any("actual=3 < clean+1=4" in p for p in problems), problems
+
+    def test_actual_below_c3_plus_one_rejected(self):
+        # c3=5 > actual=4 while rounds/clean still fit: ONLY the c3 predicate fires.
+        problems = body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=5 actual=4")
+        assert any("actual=4 < c3+1=6" in p for p in problems), problems
+
+    def test_actual_over_cap_rejected_without_hardcap(self):
+        problems = body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=3 actual=7")
+        assert any("exceeds the hard cap 6 with hardcap=no" in p for p in problems), problems
+
+    def test_actual_non_integer_rejected(self):
+        problems = body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=3 actual=many")
+        assert any("actual='many' is not a non-negative integer" in p for p in problems), problems
+
     def test_duplicate_field_rejected(self):
         assert body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 hardcap=no c3=3 c3=3")
 
