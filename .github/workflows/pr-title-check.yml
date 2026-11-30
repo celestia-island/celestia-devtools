@@ -127,7 +127,7 @@ jobs:
             # that leaves ~/.local/bin off PATH cannot silently degrade to the
             # slower clone fallback.
             export PATH="$HOME/.local/bin:$PATH"
-            if GIT_CONFIG_COUNT=0 $PIP_BIN install --user --break-system-packages \
+            if GIT_CONFIG_COUNT=0 $PIP_BIN install --user --force-reinstall --break-system-packages \
                 "git+https://github.com/celestia-island/celestia-devtools.git@${DEVTOOLS_REF:-master}" \
               && command -v celestia-devtools >/dev/null 2>&1; then
               echo "$HOME/.local/bin" >> "$GITHUB_PATH"

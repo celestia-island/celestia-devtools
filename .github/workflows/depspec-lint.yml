@@ -83,12 +83,12 @@ jobs:
           # stale-snapshot shape): probe it, and fall through to the master
           # install when it cannot run this gate, so trunk never reads red
           # "unknown command" as a tree problem.
-          # Probe the COMMAND LIST in the help text, not the exit code: a
-          # stale preinstalled CLI prints its global help and exits 0 even
-          # for a command it does not know (node-ci LINT_RUNNER ran 0.14.2
-          # for weeks with this exact shape). `--help | grep -qw` fails on
-          # any CLI whose help does not list the subcommand, so the
-          # bootstrap below installs fresh master instead.
+          # Probe the COMMAND LIST in the help text, not the exit code:
+          # membership is deterministic because the help is generated from
+          # the same COMMANDS registry the dispatcher reads — the two cannot
+          # diverge. The bootstrap below force-reinstalls when the probe
+          # fails, so a stale user install (same PKG-INFO version, missing a
+          # newly added subcommand) is replaced instead of silently kept.
           if [ "${DEVTOOLS_REF:-master}" = "master" ] && command -v celestia-devtools >/dev/null 2>&1 && celestia-devtools --help 2>/dev/null | grep -qw depspec-lint; then
             echo "devtools-ref is the master default; using preinstalled celestia-devtools"
             echo "DT_CMD=celestia-devtools" >> "$GITHUB_ENV"
@@ -104,7 +104,7 @@ jobs:
           fi
           if [ -n "$PIP_BIN" ]; then
             export PATH="$HOME/.local/bin:$PATH"
-            if GIT_CONFIG_COUNT=0 $PIP_BIN install --user --break-system-packages \
+            if GIT_CONFIG_COUNT=0 $PIP_BIN install --user --force-reinstall --break-system-packages \
                 "git+https://github.com/celestia-island/celestia-devtools.git@${DEVTOOLS_REF:-master}" \
               && command -v celestia-devtools >/dev/null 2>&1; then
               echo "$HOME/.local/bin" >> "$GITHUB_PATH"

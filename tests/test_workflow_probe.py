@@ -1,12 +1,17 @@
-"""The lint workflows' preinstalled-CLI probe must check the help TEXT.
+"""The lint workflows' probe + bootstrap must never serve a stale CLI.
 
-`celestia-devtools <cmd> --help >/dev/null` is exit-code-shaped probing: a
-stale preinstalled CLI prints its GLOBAL help and exits 0 even for a command
-it does not know, so the probe passes, the gate runs the stale binary, and
-trunk reads red "unknown command '<cmd>'" for weeks (the node-ci LINT_RUNNER
-ran 0.14.2 for weeks with exactly this shape; akivili-side ledger L14366).
-The fixed probes grep the help TEXT for the subcommand, which a stale CLI
-cannot satisfy, so the bootstrap installs fresh master instead.
+Incident (ledger L14366): the trunk depspec gate ran a preinstalled CLI
+from before the `depspec-lint` subcommand existed. Two layers failed:
+(1) the exit-code probe could not distinguish a CLI that lacks the
+subcommand from one that has it - the lane's decision rested on fragile
+per-version `--help` behavior; (2) the bootstrap's pip lane SKIPPED the
+reinstall because the installed PKG-INFO version matched (0.14.2 ==
+0.14.2, no bump since the September install), silently keeping the stale
+binary. The membership probe fixes layer 1 deterministically - the help
+text is generated from the same COMMANDS registry the dispatcher reads,
+so "listed in help" implies "dispatchable"; the force-reinstall flag
+fixes layer 2 - a same-version install is replaced, not skipped. This
+module pins both.
 """
 
 import pathlib
@@ -61,6 +66,18 @@ def test_bootstrap_fallback_chain_still_present():
         # pip-less clone that always carries fresh master) must run — pin its
         # presence so a probe rewrite cannot drop the fallback with it.
         assert "git clone --depth 1" in text, f"{name}: clone lane missing"
+
+
+def test_pip_lane_force_reinstalls_past_same_version_skips():
+    # Layer-2 fix (ledger L14366 root cause): the pip lane used to satisfy
+    # on an installed PKG-INFO version match and silently keep a stale
+    # binary. Every workflow carrying the PIP_BIN lane must force the
+    # reinstall.
+    for name in ("depspec-lint.yml", "commit-msg-lint.yml", "pr-title-check.yml"):
+        text = _read(name)
+        assert "--force-reinstall" in text, (
+            f"{name}: pip lane can skip a same-version reinstall"
+        )
 
 
 def test_family_versions_probes_both_of_its_subcommands():
