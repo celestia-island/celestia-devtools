@@ -24,7 +24,6 @@ finding carries a repository-relative ``path:line``.
 """
 
 import json
-import re
 
 import pytest
 from celestia_devtools.repo.init import WORKFLOW_COMMIT_LINT, WORKFLOW_COMMIT_LINT_LEGACY

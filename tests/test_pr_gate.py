@@ -769,7 +769,7 @@ class test_zwj_gitmoji:
             assert not any("version word" in p for p in title_problems(fixture)), fixture
 
     def test_the_dotted_exemption_is_context_blind_by_design(self):
-        """A dotted form passes wherever it appears — a recorded trade-off.
+        r"""A dotted form passes wherever it appears — a recorded trade-off.
 
         MUT:tag-title-allowed — reverting `_VERSION_MID_RE` to the bare
         `\bv\s?\d+\b` reds this test (the three admitted forms become
