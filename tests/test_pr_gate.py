@@ -135,8 +135,18 @@ class test_body:
         assert any("actual=5 < rounds=6" in p for p in problems), problems
 
     def test_actual_below_clean_plus_one_rejected(self):
-        problems = body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=3 actual=3")
-        assert any("actual=3 < clean+1=4" in p for p in problems), problems
+        # Isolated exactly the way the authority's selftest isolates it
+        # (rounds=2 clean=2 actual=2, no c3): every other predicate holds,
+        # so clean+1 is the ONLY firing refusal — one problem, not a family.
+        problems = body_problems("verify: rounds=2 clean=2 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 actual=2")
+        assert len(problems) == 1, problems
+        assert "actual=2 < clean+1=3" in problems[0], problems
+
+    def test_actual_absent_record_stays_accepted(self):
+        # Absence neutrality (the R2 review's missing negative control): a
+        # record without `actual` must not enter the block at all — the
+        # doc-lint structural shape is the common no-streak record.
+        assert body_problems("verify: doc_lint=0 rounds=1 clean=1 gates=1 s0=0 s1=0 s2=0 s3=0 hardcap=no") == []
 
     def test_actual_below_c3_plus_one_rejected(self):
         # c3=5 > actual=4 while rounds/clean still fit: ONLY the c3 predicate fires.

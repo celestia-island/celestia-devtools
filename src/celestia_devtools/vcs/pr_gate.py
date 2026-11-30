@@ -796,7 +796,14 @@ def body_problems(body: str) -> list[str]:
     # the merge chain without silently dropping the field.  Same predicates
     # as the authority — keep the two in step when the format evolves.
     if "actual" in fields:
-        actual = numbers.get("actual", 0)
+        # The counter loop has already validated and populated this key (an
+        # unparsable actual returned before reaching here), so direct
+        # indexing is total — and deliberately NOT `.get(..., 0)`: the
+        # authority's absence semantics are "absent means the record's own
+        # rounds", never zero, and encoding a zero default here would make
+        # the block's arithmetic silently wrong if the guard above were
+        # ever refactored away.
+        actual = numbers["actual"]
         if actual < rounds:
             problems.append(f"verify record actual={actual} < rounds={rounds} (actual is the total really run; it cannot be smaller)")
         if actual < clean + 1:
