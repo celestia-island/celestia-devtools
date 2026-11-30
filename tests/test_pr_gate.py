@@ -126,6 +126,73 @@ class test_body:
     def test_unknown_field_rejected(self):
         assert body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 hardcap=no gatez=1 c3=3")
 
+    def test_actual_over_cap_accepted_under_hardcap(self):
+        # akivili #123's real shape: 8 rounds really run, capped bookkeeping.
+        assert body_problems("verify: rounds=6 clean=3 S0=0 S1=0 S2=1 S3=3 gates=3 hardcap=yes budget=exhausted@3 post-cap=0 c3=3 actual=8") == []
+
+    def test_actual_below_rounds_rejected(self):
+        problems = body_problems("verify: rounds=6 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=yes budget=exhausted@3 post-cap=0 c3=3 actual=5")
+        assert any("actual=5 < rounds=6" in p for p in problems), problems
+
+    def test_actual_below_clean_plus_one_rejected(self):
+        # Isolated exactly the way the authority's selftest isolates it
+        # (rounds=2 clean=2 actual=2, no c3): every other predicate holds,
+        # so clean+1 is the ONLY firing refusal — one problem, not a family.
+        problems = body_problems("verify: rounds=2 clean=2 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 actual=2")
+        assert len(problems) == 1, problems
+        assert "actual=2 < clean+1=3" in problems[0], problems
+
+    def test_actual_absent_record_stays_accepted(self):
+        # Absence neutrality (the R2 review's missing negative control): a
+        # record without `actual` must not enter the block at all — the
+        # doc-lint structural shape is the common no-streak record.
+        assert body_problems("verify: doc_lint=0 rounds=1 clean=1 gates=1 s0=0 s1=0 s2=0 s3=0 hardcap=no") == []
+
+    def test_actual_at_rounds_boundary_accepted(self):
+        # Boundary pin for the rounds predicate alone: actual == rounds sits
+        # on the `<` edge — a `<=` mutation reds this test (mutate:rounds-le)
+        # while the other three predicates hold strictly below their edges —
+        # clean+1=3 < 5, c3+1=4 < 5, cap 5 <= 6 with hardcap=no.
+        assert body_problems("verify: rounds=5 clean=2 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=3 actual=5") == []
+
+    def test_actual_at_clean_plus_one_boundary_accepted(self):
+        # Boundary pin for the clean+1 predicate alone: no `c3` (so the c3+1
+        # predicate is guarded off), rounds=2 < actual=3, cap 3 <= 6 — actual
+        # == clean+1 is exactly the floor, and a `<=` mutation reds this test
+        # (mutate:clean-plus-one-le).
+        assert body_problems("verify: rounds=2 clean=2 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 actual=3") == []
+
+    def test_actual_at_cap_boundary_accepted_without_hardcap(self):
+        # Boundary pin for the over-cap predicate alone: actual == 6 with
+        # hardcap=no is exactly the ceiling — a `>=` mutation reds this test
+        # (mutate:cap-ge) — while rounds/clean+1/c3+1 all hold strictly
+        # below their edges.
+        assert body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=3 actual=6") == []
+
+    def test_actual_is_wired_into_both_field_collections(self):
+        # The predicates read `numbers["actual"]`, which only exists because
+        # _COUNTER_FIELDS admits the key (integer shape check + population),
+        # and the field is only admitted because _KNOWN_FIELDS lists it. The
+        # akivili #123 defect was exactly a set mismatch between the two
+        # implementations — pin this field's presence in BOTH collections:
+        # removing either half reds this test (mutate:known-fields /
+        # mutate:counter-fields).
+        assert "actual" in pr_gate_module._KNOWN_FIELDS
+        assert "actual" in pr_gate_module._COUNTER_FIELDS
+
+    def test_actual_below_c3_plus_one_rejected(self):
+        # c3=5 > actual=4 while rounds/clean still fit: ONLY the c3 predicate fires.
+        problems = body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=5 actual=4")
+        assert any("actual=4 < c3+1=6" in p for p in problems), problems
+
+    def test_actual_over_cap_rejected_without_hardcap(self):
+        problems = body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=3 actual=7")
+        assert any("exceeds the hard cap 6 with hardcap=no" in p for p in problems), problems
+
+    def test_actual_non_integer_rejected(self):
+        problems = body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=3 actual=many")
+        assert any("actual='many' is not a non-negative integer" in p for p in problems), problems
+
     def test_duplicate_field_rejected(self):
         assert body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 hardcap=no c3=3 c3=3")
 
