@@ -150,21 +150,23 @@ class test_body:
 
     def test_actual_at_rounds_boundary_accepted(self):
         # Boundary pin for the rounds predicate alone: actual == rounds sits
-        # on the `<` edge (a `<=` mutation refuses this record) while the
-        # other three predicates hold strictly below their edges — clean+1=3
-        # < 5, c3+1=4 < 5, cap 5 <= 6 with hardcap=no.
+        # on the `<` edge — a `<=` mutation reds this test (mutate:rounds-le)
+        # while the other three predicates hold strictly below their edges —
+        # clean+1=3 < 5, c3+1=4 < 5, cap 5 <= 6 with hardcap=no.
         assert body_problems("verify: rounds=5 clean=2 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=3 actual=5") == []
 
     def test_actual_at_clean_plus_one_boundary_accepted(self):
         # Boundary pin for the clean+1 predicate alone: no `c3` (so the c3+1
         # predicate is guarded off), rounds=2 < actual=3, cap 3 <= 6 — actual
-        # == clean+1 is exactly the floor, and a `<=` mutation refuses it.
+        # == clean+1 is exactly the floor, and a `<=` mutation reds this test
+        # (mutate:clean-plus-one-le).
         assert body_problems("verify: rounds=2 clean=2 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 actual=3") == []
 
     def test_actual_at_cap_boundary_accepted_without_hardcap(self):
         # Boundary pin for the over-cap predicate alone: actual == 6 with
-        # hardcap=no is exactly the ceiling (a `>=` mutation refuses it),
-        # while rounds/clean+1/c3+1 all hold strictly below their edges.
+        # hardcap=no is exactly the ceiling — a `>=` mutation reds this test
+        # (mutate:cap-ge) — while rounds/clean+1/c3+1 all hold strictly
+        # below their edges.
         assert body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=3 actual=6") == []
 
     def test_actual_is_wired_into_both_field_collections(self):
@@ -172,9 +174,9 @@ class test_body:
         # _COUNTER_FIELDS admits the key (integer shape check + population),
         # and the field is only admitted because _KNOWN_FIELDS lists it. The
         # akivili #123 defect was exactly a set mismatch between the two
-        # implementations — pin this field's presence in BOTH collections so
-        # removing either half of the wiring turns this test red instead of
-        # changing the gate's behavior silently.
+        # implementations — pin this field's presence in BOTH collections:
+        # removing either half reds this test (mutate:known-fields /
+        # mutate:counter-fields).
         assert "actual" in pr_gate_module._KNOWN_FIELDS
         assert "actual" in pr_gate_module._COUNTER_FIELDS
 
