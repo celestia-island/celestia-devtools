@@ -149,20 +149,34 @@ class test_body:
         assert body_problems("verify: doc_lint=0 rounds=1 clean=1 gates=1 s0=0 s1=0 s2=0 s3=0 hardcap=no") == []
 
     def test_actual_at_rounds_boundary_accepted(self):
-        # Boundary pin (R3 mutation M3 survived: the below-rounds fixture sat
-        # far from the edge, so `<` vs `<=` was unpinned). actual == rounds
-        # must be ACCEPTED under `<`; a `<=` mutation refuses it.
-        assert body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=3 actual=4") == []
+        # Boundary pin for the rounds predicate alone: actual == rounds sits
+        # on the `<` edge (a `<=` mutation refuses this record) while the
+        # other three predicates hold strictly below their edges — clean+1=3
+        # < 5, c3+1=4 < 5, cap 5 <= 6 with hardcap=no.
+        assert body_problems("verify: rounds=5 clean=2 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=3 actual=5") == []
 
     def test_actual_at_clean_plus_one_boundary_accepted(self):
-        # Boundary pin for the clean+1 predicate (R3 mutation M4): actual ==
-        # clean+1 is exactly the floor the authority allows.
-        assert body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=3 actual=4") == []
+        # Boundary pin for the clean+1 predicate alone: no `c3` (so the c3+1
+        # predicate is guarded off), rounds=2 < actual=3, cap 3 <= 6 — actual
+        # == clean+1 is exactly the floor, and a `<=` mutation refuses it.
+        assert body_problems("verify: rounds=2 clean=2 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 actual=3") == []
 
     def test_actual_at_cap_boundary_accepted_without_hardcap(self):
-        # Boundary pin for the over-cap predicate (R3 mutation M6): actual ==
-        # 6 with hardcap=no is exactly the ceiling the authority allows.
+        # Boundary pin for the over-cap predicate alone: actual == 6 with
+        # hardcap=no is exactly the ceiling (a `>=` mutation refuses it),
+        # while rounds/clean+1/c3+1 all hold strictly below their edges.
         assert body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=3 actual=6") == []
+
+    def test_actual_is_wired_into_both_field_collections(self):
+        # The predicates read `numbers["actual"]`, which only exists because
+        # _COUNTER_FIELDS admits the key (integer shape check + population),
+        # and the field is only admitted because _KNOWN_FIELDS lists it. The
+        # akivili #123 defect was exactly a set mismatch between the two
+        # implementations — pin this field's presence in BOTH collections so
+        # removing either half of the wiring turns this test red instead of
+        # changing the gate's behavior silently.
+        assert "actual" in pr_gate_module._KNOWN_FIELDS
+        assert "actual" in pr_gate_module._COUNTER_FIELDS
 
     def test_actual_below_c3_plus_one_rejected(self):
         # c3=5 > actual=4 while rounds/clean still fit: ONLY the c3 predicate fires.
