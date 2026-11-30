@@ -17,7 +17,7 @@ must agree: ``check_payloads(...) == []`` exactly when ``body_problems(...) == [
 The vocabulary is pinned separately so a field added to one side and not the
 other is NAMED rather than merely counted as one disagreeing body.
 
-Parity is of the VERDICT (accept or refuse), never of the reason: the mirror
+Parity is of the VERDICT (accept or refuse), never of the reason: the mirror  # comment-gate-ok: definitional — `disagreements()` compares two booleans; a body both sides refuse on different legs (`rounds=1 clean=9`) counts as agreement
 reports every failing leg at once while the authority returns on its first
 problem, so a body both refuse for different legs agrees by design (the
 ``clean > rounds alone`` family below is where that shows).
