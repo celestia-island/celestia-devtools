@@ -234,7 +234,8 @@ jobs:
         env:
           DEVTOOLS_REF: ${{ inputs.devtools-ref }}
         run: |
-          if [ "${DEVTOOLS_REF:-master}" = "master" ] && command -v celestia-devtools >/dev/null 2>&1; then
+          DT_HELP="$(celestia-devtools --help 2>/dev/null || true)"
+          if [ "${DEVTOOLS_REF:-master}" = "master" ] && command -v celestia-devtools >/dev/null 2>&1 && grep -qw commit-msg-lint <<<"$DT_HELP"; then
             echo "devtools-ref is the master default; using preinstalled celestia-devtools: $(command -v celestia-devtools)"
             echo "DT_CMD=celestia-devtools" >> "$GITHUB_ENV"
             exit 0
@@ -254,7 +255,7 @@ jobs:
             # image that leaves ~/.local/bin off PATH cannot silently degrade
             # to the slower clone fallback.
             export PATH="$HOME/.local/bin:$PATH"
-            if GIT_CONFIG_COUNT=0 $PIP_BIN install --user --break-system-packages \
+            if GIT_CONFIG_COUNT=0 $PIP_BIN install --user --force-reinstall --break-system-packages \
                 "git+https://github.com/celestia-island/celestia-devtools.git@${DEVTOOLS_REF:-master}" \
               && command -v celestia-devtools >/dev/null 2>&1; then
               echo "$HOME/.local/bin" >> "$GITHUB_PATH"
