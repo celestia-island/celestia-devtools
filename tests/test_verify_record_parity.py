@@ -17,6 +17,11 @@ must agree: ``check_payloads(...) == []`` exactly when ``body_problems(...) == [
 The vocabulary is pinned separately so a field added to one side and not the
 other is NAMED rather than merely counted as one disagreeing body.
 
+Parity is of the VERDICT (accept or refuse), never of the reason: the mirror
+reports every failing leg at once while the authority returns on its first
+problem, so a body both refuse for different legs agrees by design (the
+``clean > rounds alone`` family below is where that shows).
+
 The claim is scoped to the corpus on purpose. The two parsers DO disagree by
 design on one class of body — a real prose record with a fenced ``verify:``
 sample beside it: the authority ignores the fence, the merge chain refuses the
