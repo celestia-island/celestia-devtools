@@ -85,8 +85,9 @@ jobs:
           # install when it cannot run this gate, so trunk never reads red
           # "unknown command" as a tree problem.
           # Probe the COMMAND LIST in the help text, not the exit code:
-          # membership is deterministic because the help is generated from
-          # the same COMMANDS registry the dispatcher reads — the two cannot
+          # membership is deterministic because the help is hand-maintained
+          # but test-pinned to COMMANDS (test_cli.py), so the two cannot
+          # drift silently — the two cannot
           # diverge. The bootstrap below force-reinstalls when the probe
           # fails, so a stale user install (same PKG-INFO version, missing a
           # newly added subcommand) is replaced instead of silently kept.

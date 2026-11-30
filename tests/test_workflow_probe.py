@@ -8,10 +8,11 @@ per-version `--help` behavior; (2) the bootstrap's pip lane SKIPPED the
 reinstall because the installed PKG-INFO version matched (0.14.2 ==
 0.14.2, no bump since the September install), silently keeping the stale
 binary. The membership probe fixes layer 1 deterministically - the help
-text is generated from the same COMMANDS registry the dispatcher reads,
-so "listed in help" implies "dispatchable"; the force-reinstall flag
-fixes layer 2 - a same-version install is replaced, not skipped. This
-module pins both.
+text is hand-maintained but test-pinned bidirectionally to the COMMANDS
+registry (tests/test_cli.py::test_help_covers_the_registry asserts both
+directions), so "listed in help" implies "dispatchable"; the
+force-reinstall flag fixes layer 2 - a same-version install is replaced,
+not skipped. This module pins both.
 """
 
 import pathlib
