@@ -157,7 +157,7 @@ jobs:
           # The probe checks BOTH commands: an installed CLI older than
           # `ts-policy` would pass a type-escapes-only probe and then hard-fail
           # every caller on an unknown argument.
-          if [ "${DEVTOOLS_REF:-master}" = "master" ] && command -v celestia-devtools >/dev/null 2>&1 && celestia-devtools type-escapes --help >/dev/null 2>&1 && celestia-devtools ts-policy --help >/dev/null 2>&1; then
+          if [ "${DEVTOOLS_REF:-master}" = "master" ] && command -v celestia-devtools >/dev/null 2>&1 && celestia-devtools --help 2>/dev/null | grep -qw type-escapes && celestia-devtools --help 2>/dev/null | grep -qw ts-policy; then
             echo "devtools-ref is the master default; using preinstalled $(command -v celestia-devtools) version $(celestia-devtools --version)"
             printf '%s\n' '#!/bin/sh' 'exec celestia-devtools "$@"' > "$SHIM"
           else
