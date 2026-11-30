@@ -56,14 +56,21 @@ EXPECTED = {
 
 # The old shape: `<cmd> --help >/dev/null 2>&1` as an exit-code probe. Any hit
 # here means the stale-CLI trap regressed into one of the workflows.
-_OLD_SHAPE = re.compile(r"celestia-devtools\s+\S+\s+--help\s*>\s*/dev/null")
+#: The exit-code probe, in every redirection spelling it has appeared in
+#: (`> /dev/null`, `>/dev/null 2>&1`, `2>/dev/null`). Keying on one spelling
+#: let the regression re-enter through another.
+_OLD_SHAPE = re.compile(r"celestia-devtools\s+\S+\s+--help\s*(?:2>\s*/dev/null\s*)?>\s*/dev/null")
 
 # The new shape: help-TEXT membership per probed subcommand.
 #: The probe shape: capture the help ONCE into a variable, then grep it via a
 #: herestring. NO PIPE — a piped probe under `set -o pipefail` is a SIGPIPE
 #: false-negative generator (the help exceeds the 8 KiB pipe buffer, so
 #: `grep -q` closes early and the writer's EPIPE reddens the whole pipeline).
-_NEW_SHAPE = re.compile(r"grep -qw (?:-- )?'?(-{0,2}[a-z0-9-]+)'? <<<\"\$DT_(?:RL_)?HELP\"")
+#: `; then` adjacency is part of the shape: a probe demoted to a comment (or
+#: hoisted above the `if`) must not count as a probe.
+_NEW_SHAPE = re.compile(
+    r"grep -qw (?:-- )?'?(-{0,2}[a-z0-9-]+)'? <<<\"\$DT_(?:RL_)?HELP\"\s*(?:; then|&&)"
+)
 
 
 def _read(name: str) -> str:
@@ -116,7 +123,13 @@ def test_no_lane_trusts_a_bare_command_v():
             # The condition may continue over several `\` lines; look back far
             # enough to see the install it belongs to.
             window = "\n".join(text[: match.start()].split("\n")[-6:])
-            installed = ("pip install" in window) or ("install --user" in window) or ("/pip" in window)
+            installed = (
+                "pip install" in window
+                or "PIP_BIN install" in window
+                or "install --user" in window
+                or "_pip" in window
+                or "/pip " in window
+            )
             assert installed, (
                 f"{path.name}: trusts `command -v celestia-devtools` alone "
                 f"(no probe, no install in the same condition): "
@@ -164,11 +177,5 @@ def test_pip_lane_force_reinstalls_past_same_version_skips():
         )
 
 
-def test_family_versions_probes_both_of_its_subcommands():
-    # family-versions probes its own command AND package-rules (its lane runs
-    # both); every probed subcommand must be help-text-pinned.
-    text = _read("family-versions.yml")
-    assert {m.lstrip("-") for m in _NEW_SHAPE.findall(text)} == {
-        "family-versions",
-        "package-rules",
-    }
+# family-versions' two-subcommand set is pinned by EXPECTED above; a separate
+# test re-asserting the same set added no discriminating power.

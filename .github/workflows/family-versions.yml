@@ -127,7 +127,11 @@ jobs:
             # Package-surface rules first, STRICT (see the file header).
             # The guard keeps pre-#263 pins green: an older devtools ref has no
             # package-rules command, and a re-pin is what upgrades it.
-            if PYTHONPATH=src python3 -m celestia_devtools package-rules --help >/dev/null 2>&1; then
+            # Help-TEXT membership, same shape as the preinstall probe above:
+            # an exit-code probe cannot tell a pinned ref that HAS the command
+            # from one that merely answers --help.
+            _FV_HELP="$(PYTHONPATH=src python3 -m celestia_devtools --help 2>/dev/null || true)"
+            if grep -qw package-rules <<<"$_FV_HELP"; then
               rc=0
               PYTHONPATH=src python3 -m celestia_devtools package-rules --strict "$GITHUB_WORKSPACE" || rc=$?
               [ "$rc" -eq 2 ] && echo "package-rules could not scan the tree (exit 2)"
