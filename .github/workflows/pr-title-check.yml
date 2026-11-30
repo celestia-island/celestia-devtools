@@ -107,7 +107,7 @@ jobs:
         env:
           DEVTOOLS_REF: ${{ inputs.devtools-ref }}
         run: |
-          if [ "${DEVTOOLS_REF:-master}" = "master" ] && command -v celestia-devtools >/dev/null 2>&1; then
+          if [ "${DEVTOOLS_REF:-master}" = "master" ] && command -v celestia-devtools >/dev/null 2>&1 && celestia-devtools --help 2>/dev/null | grep -qw commit-msg-lint; then
             echo "devtools-ref is the master default; using preinstalled celestia-devtools: $(command -v celestia-devtools)"
             echo "DT_CMD=celestia-devtools" >> "$GITHUB_ENV"
             exit 0

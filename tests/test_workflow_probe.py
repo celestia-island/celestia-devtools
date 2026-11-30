@@ -28,7 +28,31 @@ PROBED = (
     "ts-gate.yml",
     "type-escapes.yml",
     "verify-versions.yml",
+    "style-lint.yml",
+    "commit-msg-lint.yml",
+    "pr-title-check.yml",
 )
+
+#: `rules-lint` uses the standalone `celestia-rules-lint` console script, not a
+#: `celestia-devtools <cmd>` subcommand, so it is probed on the FLAG it passes
+#: rather than on the help's command list. Kept separate so the subcommand
+#: expectations above stay exact.
+FLAG_PROBED = {"rules-lint.yml": "disable"}
+
+#: The EXACT set of probed subcommands per workflow. Pinning the set (not just
+#: "non-empty") is what stops a probed subcommand from silently vanishing --
+#: the vacuous-guard shape this module exists to remove.
+EXPECTED = {
+    "depspec-lint.yml": {"depspec-lint"},
+    "family-versions.yml": {"family-versions", "package-rules"},
+    "release-audit.yml": {"release-audit"},
+    "ts-gate.yml": {"type-escapes", "ts-policy"},
+    "type-escapes.yml": {"type-escapes"},
+    "verify-versions.yml": {"verify-versions"},
+    "style-lint.yml": {"py-style", "cpp-style"},
+    "commit-msg-lint.yml": {"commit-msg-lint"},
+    "pr-title-check.yml": {"commit-msg-lint"},
+}
 
 # The old shape: `<cmd> --help >/dev/null 2>&1` as an exit-code probe. Any hit
 # here means the stale-CLI trap regressed into one of the workflows.
@@ -54,18 +78,56 @@ def test_every_probed_subcommand_is_pinned_by_help_text_membership():
         text = _read(name)
         probed = set(_NEW_SHAPE.findall(text))
         assert probed, f"{name}: no help-text membership probe found"
+        assert probed == EXPECTED[name], (
+            f"{name}: probes {sorted(probed)}, expected {sorted(EXPECTED[name])} "
+            "(a probed subcommand vanished or a new one arrived unpinned)"
+        )
+
+
+def test_flag_probed_lanes_check_the_flag_they_pass():
+    # rules-lint runs a standalone console script; existence on PATH is not
+    # enough (a stale script predates the flag and fails at run time), so the
+    # probe must grep --help for the flag the lane actually passes.
+    for name, flag in FLAG_PROBED.items():
+        text = _read(name)
+        assert re.search(rf"grep -qw {re.escape(flag)}", text), (
+            f"{name}: does not probe the --{flag} flag it passes"
+        )
+
+
+def test_no_lane_trusts_a_bare_command_v():
+    # Every workflow that consumes a PREINSTALLED devtools binary must probe a
+    # capability, not merely its existence — L14366's whole lesson. A bare
+    # `command -v` is only legitimate directly after an install this lane just
+    # performed (there the binary is provably fresh), so the check keys on
+    # whether the same condition also installed something.
+    lane = re.compile(r"command -v celestia-devtools >/dev/null 2>&1; then")
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        text = path.read_text(encoding="utf-8")
+        for match in lane.finditer(text):
+            # The condition may continue over several `\` lines; look back far
+            # enough to see the install it belongs to.
+            window = "\n".join(text[: match.start()].split("\n")[-6:])
+            installed = ("pip install" in window) or ("install --user" in window) or ("/pip" in window)
+            assert installed, (
+                f"{path.name}: trusts `command -v celestia-devtools` alone "
+                f"(no probe, no install in the same condition): "
+                f"{window.strip().splitlines()[-1].strip()[:120]}"
+            )
 
 
 def test_bootstrap_fallback_chain_still_present():
     # The probe only chooses the preinstalled CLI; the bootstrap that installs
     # fresh master must still exist behind it (PIP_BIN pip lane + pip-less
     # git clone).
-    for name in PROBED:
-        text = _read(name)
-        # The probe only decides whether the bootstrap's final fallback (the
-        # pip-less clone that always carries fresh master) must run — pin its
-        # presence so a probe rewrite cannot drop the fallback with it.
-        assert "git clone --depth 1" in text, f"{name}: clone lane missing"
+    # Not every probed lane uses the clone bootstrap: style-lint and
+    # rules-lint install into a fresh venv instead (they need PyYAML), which
+    # cannot serve a stale binary by construction. For the lanes that DO use
+    # the clone fallback, pin its presence so a probe rewrite cannot drop it.
+    clone_lanes = [n for n in PROBED if "git clone --depth 1" in _read(n)]
+    assert clone_lanes, "no workflow carries the clone bootstrap at all"
+    for name in clone_lanes:
+        assert "git clone --depth 1" in _read(name), f"{name}: clone lane missing"
 
 
 def test_pip_lane_force_reinstalls_past_same_version_skips():

@@ -87,7 +87,7 @@ jobs:
         # exact CLI that must judge the tree; a preinstalled CLI is only trusted
         # for the master default and always on the install path otherwise.
         run: |
-          if [ "${DEVTOOLS_REF:-master}" = "master" ] && command -v celestia-devtools >/dev/null 2>&1; then
+          if [ "${DEVTOOLS_REF:-master}" = "master" ] && command -v celestia-devtools >/dev/null 2>&1 && celestia-devtools --help 2>/dev/null | grep -qw py-style && celestia-devtools --help 2>/dev/null | grep -qw cpp-style; then
             echo "devtools-ref is the master default; using preinstalled celestia-devtools: $(command -v celestia-devtools) version $(celestia-devtools --version)"
             echo "STYLE_LINT=$(command -v celestia-devtools)" >> "$GITHUB_ENV"
             exit 0
