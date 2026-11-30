@@ -281,8 +281,8 @@ def title_problems(title: str, *, allow_cjk: bool = False) -> list[str]:
 _REQUIRED_FIELDS = ("rounds", "clean", "s0", "s1", "s2", "s3", "hardcap")
 _RECORD_RE = re.compile(r"^[ \t>#*_+.\-`]*(?:\d+[.)][ \t]+)?[*_ \t#>.`-]*(?:verify|合计)[ \t*_`]*\**[ \t]*[:：][ \t\u3000]*" r"(?=\W*[A-Za-z][\w-]*\s*=)(\S.*?)[ \t]*$", re.IGNORECASE | re.MULTILINE)
 _TOKEN_RE = re.compile(r"([A-Za-z][A-Za-z0-9_-]*)[ \t]*=[ \t]*([^\s`*（(，,；;。+]+)")
-_KNOWN_FIELDS = {"rounds", "clean", "s0", "s1", "s2", "s3", "hardcap", "gates", "post-cap", "c3", "doc-lint", "budget", "hardware", "gates-behavior", "gates-static"}
-_COUNTER_FIELDS = ("rounds", "clean", "s0", "s1", "s2", "s3", "gates", "post-cap", "c3", "doc-lint")
+_KNOWN_FIELDS = {"rounds", "clean", "s0", "s1", "s2", "s3", "hardcap", "gates", "post-cap", "c3", "doc-lint", "budget", "hardware", "gates-behavior", "gates-static", "actual"}
+_COUNTER_FIELDS = ("rounds", "clean", "s0", "s1", "s2", "s3", "gates", "post-cap", "c3", "doc-lint", "actual")
 _HARD_ROUND_CAP = 6
 _HARDCAP_VALUES = {"yes", "no"}
 _BUDGET_VALUES = {"ok", "exhausted@3"}
@@ -787,6 +787,24 @@ def body_problems(body: str) -> list[str]:
 
     if (numbers.get("post-cap", 0) > 0) and (fields["hardcap"] != "yes"):
         problems.append("verify record post-cap>0 requires hardcap=yes (post-cap only follows the cap)")
+
+    # `actual=<n>` — the total rounds actually run when they exceeded the
+    # capped bookkeeping (2026-11-24 debt-13 ruling).  The authority
+    # (`_tools/verify_account.py`) has accepted it since then; this mirror
+    # refused it as an unknown field, so an honest hardcap record like
+    # akivili #123's (`rounds=6 … c3=3` after 8 real rounds) could not pass
+    # the merge chain without silently dropping the field.  Same predicates
+    # as the authority — keep the two in step when the format evolves.
+    if "actual" in fields:
+        actual = numbers.get("actual", 0)
+        if actual < rounds:
+            problems.append(f"verify record actual={actual} < rounds={rounds} (actual is the total really run; it cannot be smaller)")
+        if actual < clean + 1:
+            problems.append(f"verify record actual={actual} < clean+1={clean + 1} ({clean} clean rounds cannot fit in fewer)")
+        if ("c3" in fields) and (actual < numbers["c3"] + 1):
+            problems.append(f"verify record actual={actual} < c3+1={numbers['c3'] + 1} (the streak must fit in the rounds really run)")
+        if (actual > _HARD_ROUND_CAP) and (fields["hardcap"] != "yes"):
+            problems.append(f"verify record actual={actual} exceeds the hard cap {_HARD_ROUND_CAP} with hardcap=no (over-cap actual is exactly what hardcap=yes bookkeeps)")
 
     if ("hardware" in fields) and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", fields["hardware"]):
         problems.append(f"verify record hardware={fields['hardware']!r} is not a registry hw-id")
