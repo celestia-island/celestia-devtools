@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 import os
+import shutil
 import stat
 import subprocess
 from pathlib import Path
@@ -182,61 +183,144 @@ class test_stage_registry_contract:
             else:
                 assert callable(fn), name
 
+class _nginx_failing_recorder(_recorder):
+    """Records every command; `nginx -s reload` returns non-zero."""
+
+    def __call__(self, cmd, **kw):
+        self.calls.append(list(cmd))
+        rc = 1 if cmd[:2] == ["nginx", "-s"] else 0
+        return subprocess.CompletedProcess(cmd, rc, "", "nginx: [emerg] something")
+
 class test_stage_front_guard:
     """The front stage renders a bare `location /` block. A conf that already
-    exists and differs from it is hand-managed (payment routes, auth_request,
-    extra locations) and must survive a re-run untouched — the 2026-12-01
-    lesson, where a deploy helper rewrote a vhost it did not own."""
+    exists and differs from it may be hand-managed (payment routes,
+    auth_request, extra locations) and must survive a re-run untouched — the
+    2026-12-01 lesson, where a deploy helper rewrote a vhost it did not own.
 
-    def _ctx(self, tmp_path, monkeypatch):
+    Comparison is byte-exact on purpose: read_text would normalise CRLF and
+    raise on a non-UTF-8 comment. "Close enough" is how a clobber starts.
+    """
+
+    def _ctx(self, tmp_path, monkeypatch, rec = None):
         prof = _profile(tmp_path)  # front enabled, domain acme.example
-        rec = _recorder()
+        rec = rec or _recorder()
         monkeypatch.setattr(stages_more, "_which", lambda name, ctx: True)  # acme.sh "present"
         return _ctx(prof, rec, assume_root = True), rec
 
-    def test_absent_conf_is_written_and_reloaded(self, tmp_path, monkeypatch):
+    def _conf_d(self, tmp_path, monkeypatch, content: bytes | None = None) -> Path:
         conf_d = tmp_path / "conf.d"
+        conf_d.mkdir()
+        if content is not None:
+            (conf_d / "chest.conf").write_bytes(content)
         monkeypatch.setattr(stages_more, "NGINX_CONF_D", conf_d)
+        return conf_d / "chest.conf"
+
+    def test_absent_conf_is_written_and_reloaded(self, tmp_path, monkeypatch):
+        (tmp_path / "conf.d").mkdir()
+        monkeypatch.setattr(stages_more, "NGINX_CONF_D", tmp_path / "conf.d")
         ctx, rec = self._ctx(tmp_path, monkeypatch)
 
         result = stages_more.stage_front(ctx)
 
         assert result.status == bootstrap.OK and result.changed
-        assert (conf_d / "chest.conf").read_text(encoding = "utf-8") == stages_more._render_nginx(ctx.profile)
+        assert (tmp_path / "conf.d" / "chest.conf").read_bytes() == stages_more._render_nginx(ctx.profile).encode("utf-8")
         assert ["nginx", "-s", "reload"] in rec.calls
 
     def test_identical_conf_is_left_alone_but_still_reloaded(self, tmp_path, monkeypatch):
-        conf_d = tmp_path / "conf.d"
-        conf_d.mkdir()
-        target = conf_d / "chest.conf"
-        target.write_text(stages_more._render_nginx(_profile(tmp_path)), encoding = "utf-8")
+        render = stages_more._render_nginx(_profile(tmp_path)).encode("utf-8")
+        target = self._conf_d(tmp_path, monkeypatch, render)
         os.utime(target, (0, 0))  # a rewrite would stamp "now"
-        monkeypatch.setattr(stages_more, "NGINX_CONF_D", conf_d)
         ctx, rec = self._ctx(tmp_path, monkeypatch)
 
         result = stages_more.stage_front(ctx)
 
         assert result.status == bootstrap.OK and not result.changed
         assert target.stat().st_mtime == 0  # untouched
-        assert ["nginx", "-s", "reload"] in rec.calls  # a fresh cert still loads
+        assert ["nginx", "-s", "reload"] in rec.calls  # out-of-band changes still load
 
     def test_differing_conf_is_refused_not_clobbered(self, tmp_path, monkeypatch):
         """The incident shape: a vhost with a hand-added payment location must
-        come out byte-identical, and nothing may be reloaded over it."""
-        conf_d = tmp_path / "conf.d"
-        conf_d.mkdir()
-        target = conf_d / "chest.conf"
+        come out byte-identical, nothing reloaded, and the result not claim a change."""
         hand_managed = stages_more._render_nginx(_profile(tmp_path)).replace(
             "  location / {",
             "  location /api/epay/ {\n    proxy_pass http://127.0.0.1:3011;\n  }\n\n  location / {",
-        )
-        target.write_text(hand_managed, encoding = "utf-8")
-        monkeypatch.setattr(stages_more, "NGINX_CONF_D", conf_d)
+        ).encode("utf-8")
+        target = self._conf_d(tmp_path, monkeypatch, hand_managed)
         ctx, rec = self._ctx(tmp_path, monkeypatch)
 
         result = stages_more.stage_front(ctx)
 
-        assert result.status == bootstrap.FAILED
+        assert result.status == bootstrap.FAILED and not result.changed
         assert "refusing to overwrite" in result.detail and str(target) in result.detail
-        assert target.read_text(encoding = "utf-8") == hand_managed  # payment route intact
-        assert ["nginx", "-s", "reload"] not in rec.calls  # no reload over a refused write
+        # The message must not assert the file IS hand-managed: a port-only
+        # change from an earlier run reads the same, and following "move it
+        # aside" on a real hand-managed vhost is the incident all over again.
+        assert "if it came from an earlier deploy" in result.detail.lower()
+        assert target.read_bytes() == hand_managed  # payment route intact
+        assert ["nginx", "-s", "reload"] not in rec.calls
+
+    def test_near_identical_conf_is_still_refused(self, tmp_path, monkeypatch):
+        """Trailing newline, BOM, CRLF, and a non-UTF-8 comment are all 'not ours'."""
+        render = stages_more._render_nginx(_profile(tmp_path)).encode("utf-8")
+        variants = {
+            "trailing-newline": render + b"\n",
+            "bom": b"\xef\xbb\xbf" + render,
+            "crlf": render.replace(b"\n", b"\r\n"),
+            # a hand-edited vhost with a GBK comment: read_text would traceback here
+            "gbk-comment": render.replace(b"server {", b"server { # \xd6\xa7\xb8\xb6\xc2\xb7\xd3\xc9\n"),
+        }
+        for label, content in variants.items():
+            shutil.rmtree(tmp_path / "conf.d", ignore_errors = True)
+            target = self._conf_d(tmp_path, monkeypatch, content)
+            ctx, rec = self._ctx(tmp_path, monkeypatch)
+
+            result = stages_more.stage_front(ctx)
+
+            assert result.status == bootstrap.FAILED, label
+            assert target.read_bytes() == content, label
+            assert ["nginx", "-s", "reload"] not in rec.calls, label
+
+    def test_unreadable_target_reports_failed_instead_of_traceback(self, tmp_path, monkeypatch):
+        conf_d = tmp_path / "conf.d"
+        conf_d.mkdir()
+        (conf_d / "chest.conf").mkdir()  # a directory where the conf should be
+        monkeypatch.setattr(stages_more, "NGINX_CONF_D", conf_d)
+        ctx, rec = self._ctx(tmp_path, monkeypatch)
+
+        result = stages_more.stage_front(ctx)  # must not raise
+
+        assert result.status == bootstrap.FAILED
+        assert "cannot read/write" in result.detail and str(conf_d / "chest.conf") in result.detail
+        assert ["nginx", "-s", "reload"] not in rec.calls
+
+    def test_reload_failure_surfaces_as_failed(self, tmp_path, monkeypatch):
+        render = stages_more._render_nginx(_profile(tmp_path)).encode("utf-8")
+        self._conf_d(tmp_path, monkeypatch, render)
+        rec = _nginx_failing_recorder()
+        ctx, _ = self._ctx(tmp_path, monkeypatch, rec)
+
+        result = stages_more.stage_front(ctx)
+
+        assert result.status == bootstrap.FAILED and "reload failed" in result.detail
+
+    def test_dry_run_predicts_the_refusal(self, tmp_path, monkeypatch):
+        render = stages_more._render_nginx(_profile(tmp_path)).encode("utf-8") + b"\n"
+        self._conf_d(tmp_path, monkeypatch, render)
+        ctx, rec = self._ctx(tmp_path, monkeypatch)
+        ctx.dry_run = True
+
+        result = stages_more.stage_front(ctx)
+
+        assert result.status == bootstrap.FAILED and "would refuse" in " ".join(ctx.actions)
+        assert rec.calls == []  # dry-run executed nothing
+
+    def test_dry_run_with_no_conf_still_plans_the_write(self, tmp_path, monkeypatch):
+        (tmp_path / "conf.d").mkdir()
+        monkeypatch.setattr(stages_more, "NGINX_CONF_D", tmp_path / "conf.d")
+        ctx, rec = self._ctx(tmp_path, monkeypatch)
+        ctx.dry_run = True
+
+        result = stages_more.stage_front(ctx)
+
+        assert result.status == bootstrap.OK and any("would write" in a for a in ctx.actions)
+        assert rec.calls == []

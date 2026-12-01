@@ -247,33 +247,59 @@ def stage_front(ctx: "bootstrap.stage_context") -> stage_result:
         return stage_result("front", SKIPPED, "acme.sh missing — front stage skips (documented); " "run doctor for the hint")
 
     conf = _render_nginx(prof)
+    conf_path = NGINX_CONF_D / "{}.conf".format(prof.host.face)
+    conf_bytes = conf.encode("utf-8")
+    refuse = ("refusing to overwrite {}: it exists and differs from the rendered block. "
+              "If it came from an earlier deploy with no hand edits, move it aside and re-run; "
+              "otherwise reconcile by hand — overwriting would drop hand-managed locations "
+              "(auth_request, payment routes) without a word".format(conf_path))
 
     if ctx.dry_run:
+        # Predict the real outcome, not a wish: a differing conf would be refused.
+        try:
+            would_refuse = conf_path.exists() and conf_path.read_bytes() != conf_bytes
+        except OSError:
+            would_refuse = True
+
+        if would_refuse:
+            ctx.actions.append("would refuse: " + refuse)
+            return stage_result("front", FAILED, "dry-run: " + refuse)
+
         ctx.actions.append("would write nginx conf + issue HTTP-01 cert")
         return stage_result("front", OK, "dry-run: front planned")
 
-    conf_path = NGINX_CONF_D / "{}.conf".format(prof.host.face)
     wrote = False
 
-    if conf_path.exists():
-        existing = conf_path.read_text(encoding = "utf-8")
+    try:
+        if conf_path.exists():
+            # Byte-identical or refused — never "close enough". read_text would
+            # normalise CRLF and choke on a non-UTF-8 comment with a traceback;
+            # bytes compare exactly and a GBK hand-edited vhost simply differs.
+            if conf_path.read_bytes() != conf_bytes:
+                # Refuse to clobber. The rendered block is a bare `location /`;
+                # a file that differs from it may carry hand-managed directives
+                # that a whole-file write would drop silently — the shape of the
+                # 2026-12-01 incident, where a deploy helper rewrote a vhost it
+                # did not own and every top-up 404'd. The render carries no
+                # ownership marker, so a port-only change from an earlier run
+                # reads the same as a hand edit; the message says both paths.
+                return stage_result("front", FAILED, refuse)
+        else:
+            conf_path.parent.mkdir(parents = True, exist_ok = True)
+            # Create-only: a file that appears between exists() and open() is
+            # never clobbered (FileExistsError → the refuse branch below).
+            with open(conf_path, "x", encoding = "utf-8") as fh:
+                fh.write(conf)
+            wrote = True
+    except FileExistsError:
+        return stage_result("front", FAILED, refuse)
+    except OSError as exc:
+        # A directory at the path, an unreadable file, an unsearchable parent:
+        # a stage reports, it does not traceback (str(exc) carries no content).
+        return stage_result("front", FAILED, "cannot read/write {}: {}".format(conf_path, exc))
 
-        if existing != conf:
-            # Refuse to clobber. The rendered block is a bare `location /`; a
-            # file that differs from it carries hand-managed directives
-            # (auth_request, payment routes, extra locations) that a whole-file
-            # write would drop without a word — the shape of the 2026-12-01
-            # incident, where a deploy helper rewrote a vhost it did not own
-            # and every top-up 404'd. Reconcile by hand, or move the old file
-            # aside and re-run; never overwrite blind.
-            return stage_result("front", FAILED, "refusing to overwrite {}: it exists and differs from the rendered block (hand-managed locations would be lost); reconcile by hand or move it aside first".format(conf_path))
-    else:
-        conf_path.parent.mkdir(parents = True, exist_ok = True)
-        conf_path.write_text(conf, encoding = "utf-8")
-        wrote = True
-
-    # Reload runs even on a byte-identical conf: a freshly issued cert still
-    # needs to be picked up.
+    # Reload runs even on an identical conf so out-of-band changes (a renewed
+    # certificate, an edited include) are picked up — the pre-change behavior.
     reload = ctx.run(["nginx", "-s", "reload"], timeout = 60)
 
     if getattr(reload, "returncode", 0) != 0:
