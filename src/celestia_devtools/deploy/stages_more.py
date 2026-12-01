@@ -31,6 +31,7 @@ import platform
 from celestia_devtools.deploy.lifecycle import _install
 import urllib.request
 import shutil
+import stat
 from celestia_devtools.deploy import ops
 
 OK, SKIPPED, PENDING, FAILED = (bootstrap.OK, bootstrap.SKIPPED, bootstrap.PENDING, bootstrap.FAILED)
@@ -237,6 +238,71 @@ def _nonce_from(body: str) -> str:
 # here as a module constant: production uses the real path, tests monkeypatch it.
 NGINX_CONF_D = Path("/etc/nginx/conf.d")
 
+# The refusal names both ways a conf can differ from the render, and the way out
+# of the exit-1 treadmill (a hand-managed front must be able to leave this
+# stage's management). `front.enabled = false` AND clearing `front.domain`:
+# either alone is rejected by the profile validator / re-derived by the wizard.
+_FRONT_REFUSE = "refusing to overwrite {path}: it exists and differs from the rendered block. If it came from an earlier deploy with no hand edits, move it aside and re-run. Otherwise this front is hand-managed: reconcile by hand, or stop managing it by setting `front.enabled = false` and clearing `front.domain` in the profile (this stage keeps refusing while the file differs). Overwriting would drop hand-managed locations without a word"
+_FRONT_NOT_REGULAR = "refusing to touch {path}: not a regular file (fifo/device/socket) — reading it could block; reconcile by hand"
+
+def _front_probe_absent(conf_path: Path) -> tuple[str, str]:
+    """The path is absent (lstat raised FileNotFoundError): can we create it?"""
+    parent = conf_path.parent
+
+    try:
+        parent_ok = (not parent.exists()) or parent.is_dir()
+    except OSError as exc:
+        return ("error", "cannot inspect {}: {}".format(parent, exc))
+
+    if not parent_ok:
+        return ("error", "conf.d is not a directory: {}".format(parent))
+
+    return ("write", "")
+
+def _front_probe(conf_path: Path, conf_bytes: bytes) -> tuple[str, str]:
+    """Decide what the front stage would do with `conf_path`, without doing it.
+
+    Returns ``("write" | "reload" | "refuse" | "error", detail)``. One decision
+    function serves both the dry-run and the real run, so the plan and the act
+    cannot drift; only the TOCTOU window remains, and the real run closes it
+    with O_EXCL. ``os.lstat`` is used on purpose — ``Path.exists`` and
+    ``os.path.lexists`` swallow the errors an unsearchable parent raises, and a
+    plan that says "would write" where the real run cannot even look is a lie.
+    Non-regular files are refused WITHOUT being read: a fifo here would block
+    the stage forever.
+    """
+
+    try:
+        os.lstat(conf_path)
+    except (FileNotFoundError, NotADirectoryError):
+        # absent, or conf.d is a regular file so nothing can live under it
+        return _front_probe_absent(conf_path)
+    except OSError as exc:
+        return ("error", "cannot read/write {}: {}".format(conf_path, exc))
+
+    try:
+        st = os.stat(conf_path)
+    except FileNotFoundError:
+        return ("refuse", _FRONT_REFUSE.format(path = conf_path))  # dangling symlink: someone else owns this path
+    except OSError as exc:
+        return ("error", "cannot read/write {}: {}".format(conf_path, exc))
+
+    if stat.S_ISDIR(st.st_mode):
+        return ("error", "cannot read/write {}: is a directory".format(conf_path))
+
+    if not stat.S_ISREG(st.st_mode):
+        return ("refuse", _FRONT_NOT_REGULAR.format(path = conf_path))
+
+    try:
+        same = conf_path.read_bytes() == conf_bytes
+    except OSError as exc:
+        return ("error", "cannot read/write {}: {}".format(conf_path, exc))
+
+    if same:
+        return ("reload", "")
+
+    return ("refuse", _FRONT_REFUSE.format(path = conf_path))
+
 def stage_front(ctx: "bootstrap.stage_context") -> stage_result:
     prof = ctx.profile
 
@@ -249,77 +315,64 @@ def stage_front(ctx: "bootstrap.stage_context") -> stage_result:
     conf = _render_nginx(prof)
     conf_path = NGINX_CONF_D / "{}.conf".format(prof.host.face)
     conf_bytes = conf.encode("utf-8")
-    refuse = ("refusing to overwrite {}: it exists and differs from the rendered block. "
-              "If it came from an earlier deploy with no hand edits, move it aside and re-run. "
-              "Otherwise this front is hand-managed: reconcile by hand, and clear `front.domain` "
-              "in the profile so this stage stops managing it (it keeps refusing while the file "
-              "differs). Overwriting would drop hand-managed locations without a word".format(conf_path))
 
     if ctx.dry_run:
-        # Predict this stage's real outcome so a plan is not a wish. Prediction
-        # uses lexists: a dangling symlink reads as "would write" to exists()
-        # but the real run refuses it (O_EXCL on the link → EEXIST).
-        # (Scope note: via the CLI a dry-run currently stops earlier, at
-        # `install`, because `stage_artifact` records nothing in dry-run — a
-        # pre-existing gap, filed separately.)
-        try:
-            if os.path.lexists(conf_path):
-                would_refuse = not conf_path.exists() or conf_path.read_bytes() != conf_bytes
-            else:
-                would_refuse = conf_path.parent.exists() and not conf_path.parent.is_dir()
-        except OSError:
-            would_refuse = True
+        # The plan is the probe's verdict, not a wish. (Scope note: via the CLI a
+        # dry-run currently stops earlier, at `install`, because `stage_artifact`
+        # records nothing in dry-run — a pre-existing gap, filed separately.)
+        action, detail = _front_probe(conf_path, conf_bytes)
 
-        if would_refuse:
-            ctx.actions.append("would refuse: " + refuse)
-            return stage_result("front", FAILED, "dry-run: " + refuse)
+        if action == "write":
+            ctx.actions.append("would write nginx conf")
+            return stage_result("front", OK, "dry-run: front planned")
 
-        ctx.actions.append("would write nginx conf")
-        return stage_result("front", OK, "dry-run: front planned")
+        if action == "reload":
+            ctx.actions.append("would reload nginx (conf unchanged)")
+            return stage_result("front", OK, "dry-run: conf already in place")
 
-    # mkdir gets its own handler: with conf.d present as a regular file it raises
-    # FileExistsError, which inside the try below would masquerade as "conf exists".
-    try:
-        conf_path.parent.mkdir(parents = True, exist_ok = True)
-    except OSError as exc:
-        return stage_result("front", FAILED, "cannot create {}: {}".format(conf_path.parent, exc))
+        ctx.actions.append("would refuse: " + detail)
+        return stage_result("front", FAILED, "dry-run: " + detail)
+
+    action, detail = _front_probe(conf_path, conf_bytes)
+
+    if action in ("refuse", "error"):
+        return stage_result("front", FAILED, detail)
 
     wrote = False
 
-    try:
-        if conf_path.exists():
-            # Byte-identical or refused — never "close enough". read_text would
-            # normalise CRLF and choke on a non-UTF-8 comment with a traceback;
-            # bytes compare exactly and a GBK hand-edited vhost simply differs.
-            if conf_path.read_bytes() != conf_bytes:
-                # Refuse to clobber. The rendered block is a bare `location /`;
-                # a file that differs from it may carry hand-managed directives
-                # that a whole-file write would drop silently — the shape of the
-                # 2026-12-01 incident, where a deploy helper rewrote a vhost it
-                # did not own and every top-up 404'd. The render carries no
-                # ownership marker, so a port-only change from an earlier run
-                # reads the same as a hand edit; the message names both paths.
-                return stage_result("front", FAILED, refuse)
-        else:
-            # Create-only, binary: O_EXCL makes a file that appeared between
-            # exists() and open() — or a dangling symlink — fail instead of
-            # being written through; "xb" keeps write and compare one object.
+    if action == "write":
+        # mkdir gets its own handler: with conf.d present as a regular file it raises
+        # FileExistsError, which inside the try below would masquerade as "conf exists".
+        try:
+            conf_path.parent.mkdir(parents = True, exist_ok = True)
+        except OSError as exc:
+            return stage_result("front", FAILED, "cannot create {}: {}".format(conf_path.parent, exc))
+
+        try:
+            # Create-only, binary: O_EXCL makes a file that appeared between the
+            # probe and open() fail instead of being written through; "xb" keeps
+            # write and compare one object (no newline translation, no codec).
             with open(conf_path, "xb") as fh:
                 fh.write(conf_bytes)
+
             wrote = True
-    except FileExistsError:
-        return stage_result("front", FAILED, refuse)
-    except OSError as exc:
-        # A directory at the path, an unreadable file, an unsearchable parent:
-        # a stage reports, it does not traceback (str(exc) carries no content).
-        return stage_result("front", FAILED, "cannot read/write {}: {}".format(conf_path, exc))
+        except FileExistsError:
+            # Lost the race: a byte-identical twin is fine to keep and reload.
+            action, detail = _front_probe(conf_path, conf_bytes)
+
+            if action != "reload":
+                return stage_result("front", FAILED, detail or _FRONT_REFUSE.format(path = conf_path))
+        except OSError as exc:
+            # A directory at the path, an unreadable file, an unsearchable parent:
+            # a stage reports, it does not traceback (str(exc) carries no content).
+            return stage_result("front", FAILED, "cannot read/write {}: {}".format(conf_path, exc))
 
     # Reload runs even on an identical conf so out-of-band changes (a renewed
     # certificate, an edited include) are picked up — the pre-change behavior.
     reload = ctx.run(["nginx", "-s", "reload"], timeout = 60)
 
     if getattr(reload, "returncode", 0) != 0:
-        return stage_result("front", FAILED, "nginx reload failed")
+        return stage_result("front", FAILED, "nginx reload failed", changed = wrote)
 
     return stage_result("front", OK, "nginx conf at {}".format(conf_path), changed = wrote)
 
