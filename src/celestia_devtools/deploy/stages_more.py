@@ -244,17 +244,33 @@ NGINX_CONF_D = Path("/etc/nginx/conf.d")
 # either alone is rejected by the profile validator / re-derived by the wizard.
 _FRONT_REFUSE = "refusing to overwrite {path}: it exists and differs from the rendered block. If it came from an earlier deploy with no hand edits, move it aside and re-run. Otherwise this front is hand-managed: reconcile by hand, or stop managing it by setting `front.enabled = false` and clearing `front.domain` in the profile (this stage keeps refusing while the file differs). Overwriting would drop hand-managed locations without a word"
 _FRONT_NOT_REGULAR = "refusing to touch {path}: not a regular file (fifo/device/socket) — reading it could block; reconcile by hand"
+_FRONT_DANGLING = "refusing to touch {path}: it is a dangling symlink (its target is missing) — nothing was compared; reconcile by hand or remove the link"
+_FRONT_VANISHED = "refusing to write {path}: it changed under us during the run (appeared, then was not byte-identical or vanished) — re-run after inspecting it"
 
 def _front_probe_absent(conf_path: Path) -> tuple[str, str]:
-    """The path is absent (lstat raised FileNotFoundError): can we create it?"""
+    """The path is absent (lstat raised FileNotFoundError): can we create it?
+
+    The parent is judged with ``os.lstat``/``os.stat`` on purpose. ``Path.exists``
+    FOLLOWS a symlink, so a dangling ``conf.d`` link reads as "absent" and the
+    plan promises a write the real run cannot perform; and pathlib's exists()
+    swallows PermissionError on 3.12+ while raising on 3.11 — ``os`` calls
+    behave the same on every floor.
+    """
     parent = conf_path.parent
 
     try:
-        parent_ok = (not parent.exists()) or parent.is_dir()
+        os.lstat(parent)
+    except FileNotFoundError:
+        return ("write", "")  # conf.d itself absent: mkdir(parents=True) will create it
     except OSError as exc:
         return ("error", "cannot inspect {}: {}".format(parent, exc))
 
-    if not parent_ok:
+    try:
+        st = os.stat(parent)  # follows the link: a dangling conf.d symlink raises here
+    except FileNotFoundError:
+        return ("error", "conf.d is a dangling symlink: {}".format(parent))
+
+    if not stat.S_ISDIR(st.st_mode):
         return ("error", "conf.d is not a directory: {}".format(parent))
 
     return ("write", "")
@@ -264,8 +280,11 @@ def _front_probe(conf_path: Path, conf_bytes: bytes) -> tuple[str, str]:
 
     Returns ``("write" | "reload" | "refuse" | "error", detail)``. One decision
     function serves both the dry-run and the real run, so the plan and the act
-    cannot drift; only the TOCTOU window remains, and the real run closes it
-    with O_EXCL. ``os.lstat`` is used on purpose — ``Path.exists`` and
+    share one verdict for every state that can be inspected WITHOUT writing.
+    What a dry-run cannot know — a write the filesystem will refuse (a read-only
+    conf.d under an unprivileged plan, EROFS) — is reported by the real run as
+    "cannot read/write"; and the TOCTOU window is closed by the real run's
+    O_EXCL. ``os.lstat`` is used on purpose — ``Path.exists`` and
     ``os.path.lexists`` swallow the errors an unsearchable parent raises, and a
     plan that says "would write" where the real run cannot even look is a lie.
     Non-regular files are refused WITHOUT being read: a fifo here would block
@@ -283,7 +302,7 @@ def _front_probe(conf_path: Path, conf_bytes: bytes) -> tuple[str, str]:
     try:
         st = os.stat(conf_path)
     except FileNotFoundError:
-        return ("refuse", _FRONT_REFUSE.format(path = conf_path))  # dangling symlink: someone else owns this path
+        return ("refuse", _FRONT_DANGLING.format(path = conf_path))  # the link exists, its target does not: nothing was compared
     except OSError as exc:
         return ("error", "cannot read/write {}: {}".format(conf_path, exc))
 
@@ -341,8 +360,9 @@ def stage_front(ctx: "bootstrap.stage_context") -> stage_result:
     wrote = False
 
     if action == "write":
-        # mkdir gets its own handler: with conf.d present as a regular file it raises
-        # FileExistsError, which inside the try below would masquerade as "conf exists".
+        # mkdir gets its own handler so its failures are named for what they are
+        # (conf.d present as a file or a dangling symlink → EEXIST here), not
+        # misreported by the open() try below as a conf that "exists".
         try:
             conf_path.parent.mkdir(parents = True, exist_ok = True)
         except OSError as exc:
@@ -361,7 +381,7 @@ def stage_front(ctx: "bootstrap.stage_context") -> stage_result:
             action, detail = _front_probe(conf_path, conf_bytes)
 
             if action != "reload":
-                return stage_result("front", FAILED, detail or _FRONT_REFUSE.format(path = conf_path))
+                return stage_result("front", FAILED, detail or _FRONT_VANISHED.format(path = conf_path))
         except OSError as exc:
             # A directory at the path, an unreadable file, an unsearchable parent:
             # a stage reports, it does not traceback (str(exc) carries no content).

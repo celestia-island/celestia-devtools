@@ -195,6 +195,9 @@ class _nginx_failing_recorder(_recorder):
 def _render(profile: deploy_profile) -> bytes:
     return stages_more._render_nginx(profile).encode("utf-8")
 
+def _raise_on_alarm(signum, frame):
+    raise TimeoutError("stage_front blocked — a non-regular file was read")
+
 def _hand_managed(profile: deploy_profile) -> bytes:
     text = stages_more._render_nginx(profile)
     text = text.replace("  location / {", "  location /api/epay/ {\n    proxy_pass http://127.0.0.1:3011;\n  }\n\n  location / {")
@@ -329,12 +332,14 @@ class test_stage_front_guard:
         os.mkfifo(conf_d / "chest.conf")
         monkeypatch.setattr(stages_more, "NGINX_CONF_D", conf_d)
         ctx, rec = self._ctx(tmp_path, monkeypatch)
-        signal.alarm(5)  # a hang fails the test instead of the run
+        previous = signal.signal(signal.SIGALRM, _raise_on_alarm)  # a hang fails THIS test, not the whole run
+        signal.alarm(5)
 
         try:
             result = stages_more.stage_front(ctx)
         finally:
             signal.alarm(0)
+            signal.signal(signal.SIGALRM, previous)
 
         assert result.status == bootstrap.FAILED
         assert "not a regular file" in result.detail
@@ -430,39 +435,77 @@ class test_stage_front_guard:
                 conf_d.write_text("not a directory")
             elif state == "unsearchable":
                 os.chmod(conf_d, 0o000)  # a plan that says "would write" here is a lie: the real run cannot even look
+            elif state == "conf.d-dangling":
+                conf_d.rmdir()
+                os.symlink(tmp_path / "elsewhere" / "conf.d", conf_d)  # Path.exists() follows this and says "absent"
 
             monkeypatch.setattr(stages_more, "NGINX_CONF_D", conf_d)
             return target
 
-        states = ["identical", "differing", "directory", "dangling", "conf.d-is-file"]
+        states = ["identical", "differing", "directory", "dangling", "conf.d-is-file", "conf.d-dangling"]
 
         if os.geteuid() != 0:
             states.append("unsearchable")  # root reads straight through 0o000, so that verdict would genuinely differ
 
-        for state in states:
-            seed(state)
-            dry, _ = self._dry(tmp_path, monkeypatch)
-            planned = stages_more.stage_front(dry).status
-            seed(state)
-            real, _ = self._ctx(tmp_path, monkeypatch)
-            actual = stages_more.stage_front(real).status
-            assert planned == actual, state
+        try:
+            for state in states:
+                seed(state)
+                dry, _ = self._dry(tmp_path, monkeypatch)
+                planned = stages_more.stage_front(dry).status
+                seed(state)
+                real, _ = self._ctx(tmp_path, monkeypatch)
+                actual = stages_more.stage_front(real).status
+                assert planned == actual, state
+        finally:
+            conf_d = tmp_path / "conf.d"
 
-        os.chmod(tmp_path / "conf.d", 0o755)  # let pytest's tmp cleanup into the last-seeded directory
+            if conf_d.is_symlink():
+                conf_d.unlink()
+            elif conf_d.is_dir():
+                os.chmod(conf_d, 0o755)  # let pytest's tmp cleanup into the last-seeded directory
+
+    def _lie_once(self, monkeypatch):
+        """The TOCTOU window: the FIRST probe says "write"; every later probe
+        (the re-probe inside `except FileExistsError`) is the real one."""
+        real = stages_more._front_probe
+        calls = []
+
+        def lying_once(path, conf_bytes):
+            calls.append(1)
+            return ("write", "") if len(calls) == 1 else real(path, conf_bytes)
+
+        monkeypatch.setattr(stages_more, "_front_probe", lying_once)
+        return calls
 
     def test_race_file_appearing_between_probe_and_open_is_not_clobbered(self, tmp_path, monkeypatch):
-        """O_EXCL is the enforcement point: the probe said absent, the file is
-        there anyway — the create must refuse, never overwrite."""
+        """O_EXCL is the enforcement point: the probe said absent, a DIFFERING
+        file is there anyway — the re-probe must refuse, never overwrite."""
         hand = _hand_managed(_profile(tmp_path))
         target = self._conf_d(tmp_path, monkeypatch, hand)
-        monkeypatch.setattr(stages_more, "_front_probe", lambda p, b: ("write", ""))  # the TOCTOU window
+        calls = self._lie_once(monkeypatch)
         ctx, rec = self._ctx(tmp_path, monkeypatch)
         result = stages_more.stage_front(ctx)
+        assert len(calls) == 2  # the lost race WAS re-probed
         assert result.status == bootstrap.FAILED
         assert "refusing to overwrite" in result.detail
         assert not result.changed
         assert target.read_bytes() == hand
         assert ["nginx", "-s", "reload"] not in rec.calls
+
+    def test_race_with_a_byte_identical_twin_keeps_it_and_reloads(self, tmp_path, monkeypatch):
+        """The other half of the lost race: the file that appeared IS ours —
+        keep it, do not claim a write, still reload."""
+        twin = _render(_profile(tmp_path))
+        target = self._conf_d(tmp_path, monkeypatch, twin)
+        os.utime(target, (0, 0))
+        calls = self._lie_once(monkeypatch)
+        ctx, rec = self._ctx(tmp_path, monkeypatch)
+        result = stages_more.stage_front(ctx)
+        assert len(calls) == 2
+        assert result.status == bootstrap.OK
+        assert not result.changed
+        assert target.stat().st_mtime == 0  # untouched
+        assert ["nginx", "-s", "reload"] in rec.calls
 
     def test_dangling_symlink_is_refused_and_not_followed(self, tmp_path, monkeypatch):
         conf_d = tmp_path / "conf.d"
@@ -473,7 +516,8 @@ class test_stage_front_guard:
         ctx, rec = self._ctx(tmp_path, monkeypatch)
         result = stages_more.stage_front(ctx)
         assert result.status == bootstrap.FAILED
-        assert "refusing to overwrite" in result.detail
+        assert "dangling symlink" in result.detail  # nothing was compared; "differs from the rendered block" would be a guess
+        assert "refusing to overwrite" not in result.detail
         assert (conf_d / "chest.conf").is_symlink()
         assert not elsewhere.exists()
         assert ["nginx", "-s", "reload"] not in rec.calls
