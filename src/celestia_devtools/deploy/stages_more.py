@@ -233,6 +233,10 @@ def _nonce_from(body: str) -> str:
 
 # ── stage: front (D4) ──────────────────────────────────────────────────
 
+# nginx's conf.d is system-wide (not under the profile's etc_base), so it lives
+# here as a module constant: production uses the real path, tests monkeypatch it.
+NGINX_CONF_D = Path("/etc/nginx/conf.d")
+
 def stage_front(ctx: "bootstrap.stage_context") -> stage_result:
     prof = ctx.profile
 
@@ -248,15 +252,34 @@ def stage_front(ctx: "bootstrap.stage_context") -> stage_result:
         ctx.actions.append("would write nginx conf + issue HTTP-01 cert")
         return stage_result("front", OK, "dry-run: front planned")
 
-    conf_path = Path("/etc/nginx/conf.d") / "{}.conf".format(prof.host.face)
-    conf_path.parent.mkdir(parents = True, exist_ok = True)
-    conf_path.write_text(conf, encoding = "utf-8")
+    conf_path = NGINX_CONF_D / "{}.conf".format(prof.host.face)
+    wrote = False
+
+    if conf_path.exists():
+        existing = conf_path.read_text(encoding = "utf-8")
+
+        if existing != conf:
+            # Refuse to clobber. The rendered block is a bare `location /`; a
+            # file that differs from it carries hand-managed directives
+            # (auth_request, payment routes, extra locations) that a whole-file
+            # write would drop without a word — the shape of the 2026-12-01
+            # incident, where a deploy helper rewrote a vhost it did not own
+            # and every top-up 404'd. Reconcile by hand, or move the old file
+            # aside and re-run; never overwrite blind.
+            return stage_result("front", FAILED, "refusing to overwrite {}: it exists and differs from the rendered block (hand-managed locations would be lost); reconcile by hand or move it aside first".format(conf_path))
+    else:
+        conf_path.parent.mkdir(parents = True, exist_ok = True)
+        conf_path.write_text(conf, encoding = "utf-8")
+        wrote = True
+
+    # Reload runs even on a byte-identical conf: a freshly issued cert still
+    # needs to be picked up.
     reload = ctx.run(["nginx", "-s", "reload"], timeout = 60)
 
     if getattr(reload, "returncode", 0) != 0:
         return stage_result("front", FAILED, "nginx reload failed")
 
-    return stage_result("front", OK, "nginx conf at {}".format(conf_path), changed = True)
+    return stage_result("front", OK, "nginx conf at {}".format(conf_path), changed = wrote)
 
 def _which(name: str, ctx) -> bool:
     return shutil.which(name) is not None

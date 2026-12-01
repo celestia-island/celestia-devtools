@@ -6,6 +6,7 @@ import stat
 import subprocess
 from pathlib import Path
 from celestia_devtools.deploy import bootstrap
+from celestia_devtools.deploy import stages_more
 from celestia_devtools.deploy.profile import (deploy_profile, front_section, host_section)
 from types import SimpleNamespace
 import pytest
@@ -180,3 +181,62 @@ class test_stage_registry_contract:
                 assert fn is None, name
             else:
                 assert callable(fn), name
+
+class test_stage_front_guard:
+    """The front stage renders a bare `location /` block. A conf that already
+    exists and differs from it is hand-managed (payment routes, auth_request,
+    extra locations) and must survive a re-run untouched — the 2026-12-01
+    lesson, where a deploy helper rewrote a vhost it did not own."""
+
+    def _ctx(self, tmp_path, monkeypatch):
+        prof = _profile(tmp_path)  # front enabled, domain acme.example
+        rec = _recorder()
+        monkeypatch.setattr(stages_more, "_which", lambda name, ctx: True)  # acme.sh "present"
+        return _ctx(prof, rec, assume_root = True), rec
+
+    def test_absent_conf_is_written_and_reloaded(self, tmp_path, monkeypatch):
+        conf_d = tmp_path / "conf.d"
+        monkeypatch.setattr(stages_more, "NGINX_CONF_D", conf_d)
+        ctx, rec = self._ctx(tmp_path, monkeypatch)
+
+        result = stages_more.stage_front(ctx)
+
+        assert result.status == bootstrap.OK and result.changed
+        assert (conf_d / "chest.conf").read_text(encoding = "utf-8") == stages_more._render_nginx(ctx.profile)
+        assert ["nginx", "-s", "reload"] in rec.calls
+
+    def test_identical_conf_is_left_alone_but_still_reloaded(self, tmp_path, monkeypatch):
+        conf_d = tmp_path / "conf.d"
+        conf_d.mkdir()
+        target = conf_d / "chest.conf"
+        target.write_text(stages_more._render_nginx(_profile(tmp_path)), encoding = "utf-8")
+        os.utime(target, (0, 0))  # a rewrite would stamp "now"
+        monkeypatch.setattr(stages_more, "NGINX_CONF_D", conf_d)
+        ctx, rec = self._ctx(tmp_path, monkeypatch)
+
+        result = stages_more.stage_front(ctx)
+
+        assert result.status == bootstrap.OK and not result.changed
+        assert target.stat().st_mtime == 0  # untouched
+        assert ["nginx", "-s", "reload"] in rec.calls  # a fresh cert still loads
+
+    def test_differing_conf_is_refused_not_clobbered(self, tmp_path, monkeypatch):
+        """The incident shape: a vhost with a hand-added payment location must
+        come out byte-identical, and nothing may be reloaded over it."""
+        conf_d = tmp_path / "conf.d"
+        conf_d.mkdir()
+        target = conf_d / "chest.conf"
+        hand_managed = stages_more._render_nginx(_profile(tmp_path)).replace(
+            "  location / {",
+            "  location /api/epay/ {\n    proxy_pass http://127.0.0.1:3011;\n  }\n\n  location / {",
+        )
+        target.write_text(hand_managed, encoding = "utf-8")
+        monkeypatch.setattr(stages_more, "NGINX_CONF_D", conf_d)
+        ctx, rec = self._ctx(tmp_path, monkeypatch)
+
+        result = stages_more.stage_front(ctx)
+
+        assert result.status == bootstrap.FAILED
+        assert "refusing to overwrite" in result.detail and str(target) in result.detail
+        assert target.read_text(encoding = "utf-8") == hand_managed  # payment route intact
+        assert ["nginx", "-s", "reload"] not in rec.calls  # no reload over a refused write
