@@ -215,7 +215,7 @@ class test_stage_front_guard:
     probe (`_front_probe`) decides for both the dry-run and the real run.
     """
 
-    def _ctx(self, tmp_path, monkeypatch, rec = None):
+    def _front_ctx(self, tmp_path, monkeypatch, rec = None):
         prof = _profile(tmp_path)  # front enabled, domain acme.example
         rec = rec or _recorder()
         monkeypatch.setattr(stages_more, "_which", lambda name, ctx: True)  # acme.sh "present"
@@ -233,13 +233,13 @@ class test_stage_front_guard:
         return conf_d / "chest.conf"
 
     def _dry(self, tmp_path, monkeypatch):
-        ctx, rec = self._ctx(tmp_path, monkeypatch)
+        ctx, rec = self._front_ctx(tmp_path, monkeypatch)
         ctx.dry_run = True
         return ctx, rec
 
     def test_absent_conf_is_written_and_reloaded(self, tmp_path, monkeypatch):
         monkeypatch.setattr(stages_more, "NGINX_CONF_D", tmp_path / "conf.d")  # conf.d does not exist yet
-        ctx, rec = self._ctx(tmp_path, monkeypatch)
+        ctx, rec = self._front_ctx(tmp_path, monkeypatch)
         result = stages_more.stage_front(ctx)
         assert result.status == bootstrap.OK
         assert result.changed
@@ -249,7 +249,7 @@ class test_stage_front_guard:
     def test_identical_conf_is_left_alone_but_still_reloaded(self, tmp_path, monkeypatch):
         target = self._conf_d(tmp_path, monkeypatch, _render(_profile(tmp_path)))
         os.utime(target, (0, 0))  # a rewrite would stamp "now"
-        ctx, rec = self._ctx(tmp_path, monkeypatch)
+        ctx, rec = self._front_ctx(tmp_path, monkeypatch)
         result = stages_more.stage_front(ctx)
         assert result.status == bootstrap.OK
         assert not result.changed
@@ -263,7 +263,7 @@ class test_stage_front_guard:
         real.write_bytes(_render(_profile(tmp_path)))
         os.symlink(real, conf_d / "chest.conf")
         monkeypatch.setattr(stages_more, "NGINX_CONF_D", conf_d)
-        ctx, rec = self._ctx(tmp_path, monkeypatch)
+        ctx, rec = self._front_ctx(tmp_path, monkeypatch)
         result = stages_more.stage_front(ctx)
         assert result.status == bootstrap.OK
         assert not result.changed
@@ -273,7 +273,7 @@ class test_stage_front_guard:
     def test_non_ascii_domain_is_idempotent(self, tmp_path, monkeypatch):
         prof = deploy_profile(host = host_section(face = "chest", srv_base = str(tmp_path / "srv"), etc_base = str(tmp_path / "etc")), front = front_section(enabled = True, domain = "münchen.example", email = "ops@münchen.example"))
         self._conf_d(tmp_path, monkeypatch, _render(prof))
-        ctx, _ = self._ctx(tmp_path, monkeypatch)
+        ctx, _ = self._front_ctx(tmp_path, monkeypatch)
         ctx.profile = prof
         result = stages_more.stage_front(ctx)
         assert result.status == bootstrap.OK
@@ -284,7 +284,7 @@ class test_stage_front_guard:
         come out byte-identical, nothing reloaded, and the result not claim a change."""
         hand = _hand_managed(_profile(tmp_path))
         target = self._conf_d(tmp_path, monkeypatch, hand)
-        ctx, rec = self._ctx(tmp_path, monkeypatch)
+        ctx, rec = self._front_ctx(tmp_path, monkeypatch)
         result = stages_more.stage_front(ctx)
         assert result.status == bootstrap.FAILED
         assert not result.changed
@@ -308,7 +308,7 @@ class test_stage_front_guard:
         for label, content in variants.items():
             shutil.rmtree(tmp_path / "conf.d", ignore_errors = True)
             target = self._conf_d(tmp_path, monkeypatch, content)
-            ctx, rec = self._ctx(tmp_path, monkeypatch)
+            ctx, rec = self._front_ctx(tmp_path, monkeypatch)
             result = stages_more.stage_front(ctx)
             assert result.status == bootstrap.FAILED, label
             assert target.read_bytes() == content, label
@@ -319,7 +319,7 @@ class test_stage_front_guard:
         conf_d.mkdir()
         (conf_d / "chest.conf").mkdir()  # a directory where the conf should be
         monkeypatch.setattr(stages_more, "NGINX_CONF_D", conf_d)
-        ctx, rec = self._ctx(tmp_path, monkeypatch)
+        ctx, rec = self._front_ctx(tmp_path, monkeypatch)
         result = stages_more.stage_front(ctx)  # must not raise
         assert result.status == bootstrap.FAILED
         assert "cannot read/write" in result.detail
@@ -332,7 +332,7 @@ class test_stage_front_guard:
         conf_d.mkdir()
         os.mkfifo(conf_d / "chest.conf")
         monkeypatch.setattr(stages_more, "NGINX_CONF_D", conf_d)
-        ctx, rec = self._ctx(tmp_path, monkeypatch)
+        ctx, rec = self._front_ctx(tmp_path, monkeypatch)
         previous = signal.signal(signal.SIGALRM, _raise_on_alarm)  # a hang fails THIS test, not the whole run
         signal.alarm(5)
 
@@ -356,7 +356,7 @@ class test_stage_front_guard:
             monkeypatch.setattr(stages_more, "NGINX_CONF_D", tmp_path / "conf.d")
 
         rec = _nginx_failing_recorder()
-        ctx, _ = self._ctx(tmp_path, monkeypatch, rec)
+        ctx, _ = self._front_ctx(tmp_path, monkeypatch, rec)
         result = stages_more.stage_front(ctx)
         assert result.status == bootstrap.FAILED
         assert "reload failed" in result.detail
@@ -368,6 +368,7 @@ class test_stage_front_guard:
         ctx, rec = self._dry(tmp_path, monkeypatch)
         result = stages_more.stage_front(ctx)
         assert result.status == bootstrap.FAILED
+        assert not result.changed  # a plan changes nothing, whatever it predicts
         assert "dry-run:" in result.detail
         assert "would refuse" in " ".join(ctx.actions)
         assert rec.calls == []  # dry-run executed nothing
@@ -380,6 +381,7 @@ class test_stage_front_guard:
         ctx, rec = self._dry(tmp_path, monkeypatch)
         result = stages_more.stage_front(ctx)
         assert result.status == bootstrap.FAILED  # directory at path
+        assert not result.changed
         assert "cannot read/write" in result.detail  # …and that is the reason it gives, not "differs"
         (conf_d / "chest.conf").rmdir()
         os.symlink(tmp_path / "elsewhere" / "victim.conf", conf_d / "chest.conf")
@@ -468,7 +470,7 @@ class test_stage_front_guard:
                 dry, _ = self._dry(tmp_path, monkeypatch)
                 planned = stages_more.stage_front(dry)
                 seed(state)
-                real, _ = self._ctx(tmp_path, monkeypatch)
+                real, _ = self._front_ctx(tmp_path, monkeypatch)
                 actual = stages_more.stage_front(real)
                 assert planned.status == actual.status, state
 
@@ -506,7 +508,7 @@ class test_stage_front_guard:
         hand = _hand_managed(_profile(tmp_path))
         target = self._conf_d(tmp_path, monkeypatch, hand)
         calls = self._lie_once(monkeypatch)
-        ctx, rec = self._ctx(tmp_path, monkeypatch)
+        ctx, rec = self._front_ctx(tmp_path, monkeypatch)
         result = stages_more.stage_front(ctx)
         assert len(calls) == 2  # the lost race WAS re-probed
         assert result.status == bootstrap.FAILED
@@ -521,7 +523,7 @@ class test_stage_front_guard:
         hand = _hand_managed(_profile(tmp_path))
         target = self._conf_d(tmp_path, monkeypatch, hand)
         self._lie_once(monkeypatch, lies = 2)
-        ctx, rec = self._ctx(tmp_path, monkeypatch)
+        ctx, rec = self._front_ctx(tmp_path, monkeypatch)
         result = stages_more.stage_front(ctx)
         assert result.status == bootstrap.FAILED
         assert "changed under us" in result.detail
@@ -536,7 +538,7 @@ class test_stage_front_guard:
         target = self._conf_d(tmp_path, monkeypatch, twin)
         os.utime(target, (0, 0))
         calls = self._lie_once(monkeypatch)
-        ctx, rec = self._ctx(tmp_path, monkeypatch)
+        ctx, rec = self._front_ctx(tmp_path, monkeypatch)
         result = stages_more.stage_front(ctx)
         assert len(calls) == 2
         assert result.status == bootstrap.OK
@@ -552,7 +554,7 @@ class test_stage_front_guard:
             raise OSError(30, "Read-only file system")
 
         monkeypatch.setattr(Path, "mkdir", refusing_mkdir)
-        ctx, rec = self._ctx(tmp_path, monkeypatch)
+        ctx, rec = self._front_ctx(tmp_path, monkeypatch)
         result = stages_more.stage_front(ctx)  # must not raise
         assert result.status == bootstrap.FAILED
         assert "cannot create" in result.detail
@@ -572,7 +574,7 @@ class test_stage_front_guard:
             return real_open(path, *args, **kwargs)
 
         monkeypatch.setattr(builtins, "open", refusing_open)
-        ctx, rec = self._ctx(tmp_path, monkeypatch)
+        ctx, rec = self._front_ctx(tmp_path, monkeypatch)
         result = stages_more.stage_front(ctx)  # must not raise
         assert result.status == bootstrap.FAILED
         assert "cannot read/write" in result.detail
@@ -580,13 +582,30 @@ class test_stage_front_guard:
         assert not result.changed
         assert ["nginx", "-s", "reload"] not in rec.calls
 
+    def test_absent_probe_reports_an_uninspectable_ancestor(self, tmp_path, monkeypatch):
+        """Only reachable through a race, so pinned directly: the arm must
+        report, not fall through to "write"."""
+        real_lstat = os.lstat
+
+        def refusing_lstat(path, *args, **kwargs):
+            if str(path).endswith("conf.d"):
+                raise PermissionError(13, "Permission denied")
+
+            return real_lstat(path, *args, **kwargs)
+
+        monkeypatch.setattr(stages_more.os, "lstat", refusing_lstat)
+        verdict, detail = stages_more._front_probe_absent(Path(tmp_path / "conf.d" / "chest.conf"))
+        assert verdict == "error"
+        assert "cannot inspect" in detail
+        assert "Permission denied" in detail
+
     def test_dangling_symlink_is_refused_and_not_followed(self, tmp_path, monkeypatch):
         conf_d = tmp_path / "conf.d"
         conf_d.mkdir()
         elsewhere = tmp_path / "elsewhere" / "victim.conf"
         os.symlink(elsewhere, conf_d / "chest.conf")
         monkeypatch.setattr(stages_more, "NGINX_CONF_D", conf_d)
-        ctx, rec = self._ctx(tmp_path, monkeypatch)
+        ctx, rec = self._front_ctx(tmp_path, monkeypatch)
         result = stages_more.stage_front(ctx)
         assert result.status == bootstrap.FAILED
         assert "dangling symlink" in result.detail  # nothing was compared; "differs from the rendered block" would be a guess
@@ -598,7 +617,7 @@ class test_stage_front_guard:
     def test_conf_d_present_as_a_file_is_reported_honestly(self, tmp_path, monkeypatch):
         (tmp_path / "conf.d").write_text("not a directory")  # the parent itself is a regular file
         monkeypatch.setattr(stages_more, "NGINX_CONF_D", tmp_path / "conf.d")
-        ctx, rec = self._ctx(tmp_path, monkeypatch)
+        ctx, rec = self._front_ctx(tmp_path, monkeypatch)
         result = stages_more.stage_front(ctx)
         assert result.status == bootstrap.FAILED
         assert "not a directory" in result.detail

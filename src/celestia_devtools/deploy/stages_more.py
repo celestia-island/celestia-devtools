@@ -290,9 +290,11 @@ def _front_probe(conf_path: Path, conf_bytes: bytes) -> tuple[str, str]:
     What a dry-run cannot know — a write the filesystem will refuse (a read-only
     conf.d under an unprivileged plan, EROFS) — is reported by the real run as
     "cannot read/write"; and the TOCTOU window is closed by the real run's
-    O_EXCL. ``os.lstat`` is used on purpose — ``Path.exists`` and
-    ``os.path.lexists`` swallow the errors an unsearchable parent raises, and a
-    plan that says "would write" where the real run cannot even look is a lie.
+    O_EXCL. ``os.lstat`` is used on purpose: ``os.path.lexists`` swallows every
+    error (an unsearchable parent reads as "absent"), while ``Path.exists``
+    FOLLOWS links and changed its error behaviour across Python versions
+    (raises on 3.11, swallows on 3.12+) — ``os`` calls are the same everywhere,
+    and a plan that says "would write" where the real run cannot even look is a lie.
     Non-regular files are refused WITHOUT being read: a fifo here would block
     the stage forever.
     """
@@ -347,7 +349,7 @@ def stage_front(ctx: "bootstrap.stage_context") -> stage_result:
     if ctx.dry_run:
         # The plan is the probe's verdict, not a wish. (Scope note: via the CLI a
         # dry-run currently stops earlier, at `install`, because `stage_artifact`
-        # records nothing in dry-run — a pre-existing gap, filed separately.)
+        # records nothing in dry-run — a pre-existing gap, filed as known-live-issues L14378.)
         action, detail = _front_probe(conf_path, conf_bytes)
 
         if action == "write":
