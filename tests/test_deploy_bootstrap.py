@@ -1,6 +1,7 @@
 """Tests for the bootstrap stage machine: order, idempotency, loud pending."""
 
 from __future__ import annotations
+import builtins
 import os
 import shutil
 import signal
@@ -302,7 +303,7 @@ class test_stage_front_guard:
         """Trailing newline, BOM, CRLF, and a non-UTF-8 comment are all 'not ours'."""
         render = _render(_profile(tmp_path))
         gbk = b"server { # \xd6\xa7\xb8\xb6\xc2\xb7\xd3\xc9\n"
-        variants = {"trailing-newline": render + b"\n", "bom": b"\xef\xbb\xbf" + render, "crlf": render.replace(b"\n", b"\r\n"), "gbk-comment": render.replace(b"server {", gbk)}
+        variants = {"trailing-newline": render + b"\n", "bom": b"\xef\xbb\xbf" + render, "crlf": render.replace(b"\n", b"\r\n"), "gbk-comment": render.replace(b"server {", gbk), "port-bump": render.replace(b":3000;", b":3001;"), "trailing-space": render[:-1] + b" "}
 
         for label, content in variants.items():
             shutil.rmtree(tmp_path / "conf.d", ignore_errors = True)
@@ -416,11 +417,16 @@ class test_stage_front_guard:
             if conf_d.is_symlink() or conf_d.is_file():
                 conf_d.unlink()  # the conf.d-is-file seed leaves a regular file here
             elif conf_d.is_dir():
-                os.chmod(conf_d, 0o755)  # undo a previous "unsearchable" seed before removing it
+                for stale in conf_d.rglob("*"):
+                    if not stale.is_symlink():  # chmod follows links, and a dangling one would raise here
+                        os.chmod(stale, 0o755)  # undo any previous 0o000 seed before removing it
+
+                os.chmod(conf_d, 0o755)
                 shutil.rmtree(conf_d)
 
             conf_d.mkdir()
             target = conf_d / "chest.conf"
+            monkeypatch.setattr(stages_more, "NGINX_CONF_D", conf_d)  # default; a branch below may point it elsewhere
 
             if state == "identical":
                 target.write_bytes(_render(_profile(tmp_path)))
@@ -438,33 +444,50 @@ class test_stage_front_guard:
             elif state == "conf.d-dangling":
                 conf_d.rmdir()
                 os.symlink(tmp_path / "elsewhere" / "conf.d", conf_d)  # Path.exists() follows this and says "absent"
+            elif state == "ancestor-is-file":
+                shutil.rmtree(conf_d)
+                conf_d.write_text("not a directory")  # conf.d would have to be created UNDER a regular file
+            elif state == "ancestor-dangling":
+                shutil.rmtree(conf_d)
+                os.symlink(tmp_path / "elsewhere" / "conf.d", conf_d)  # same shape one level up: lstat(parent) sees ENOENT through it
+                monkeypatch.setattr(stages_more, "NGINX_CONF_D", conf_d / "conf.d")
+            elif state == "unreadable":
+                target.write_bytes(_render(_profile(tmp_path)))
+                os.chmod(target, 0o000)  # identical bytes, unreadable: the reason must be "permission", not "differs"
 
-            monkeypatch.setattr(stages_more, "NGINX_CONF_D", conf_d)
             return target
 
-        states = ["identical", "differing", "directory", "dangling", "conf.d-is-file", "conf.d-dangling"]
+        states = ["identical", "differing", "directory", "dangling", "conf.d-is-file", "conf.d-dangling", "ancestor-is-file", "ancestor-dangling"]
 
         if os.geteuid() != 0:
-            states.append("unsearchable")  # root reads straight through 0o000, so that verdict would genuinely differ
+            states += ["unsearchable", "unreadable"]  # root reads straight through 0o000, so those verdicts would genuinely differ
 
         try:
             for state in states:
                 seed(state)
                 dry, _ = self._dry(tmp_path, monkeypatch)
-                planned = stages_more.stage_front(dry).status
+                planned = stages_more.stage_front(dry)
                 seed(state)
                 real, _ = self._ctx(tmp_path, monkeypatch)
-                actual = stages_more.stage_front(real).status
-                assert planned == actual, state
+                actual = stages_more.stage_front(real)
+                assert planned.status == actual.status, state
+
+                if state in ("unsearchable", "unreadable"):
+                    # the reason is the filesystem's, not a guess about the content
+                    assert "Permission denied" in planned.detail, state
+                    assert "refusing to overwrite" not in planned.detail, state
         finally:
-            conf_d = tmp_path / "conf.d"
+            for path in (tmp_path / "conf.d" / "chest.conf", tmp_path / "conf.d" / "conf.d" / "chest.conf"):
+                if path.is_file():  # follows links: a dangling one is False and gets unlinked with its dir below
+                    os.chmod(path, 0o644)
 
-            if conf_d.is_symlink():
-                conf_d.unlink()
-            elif conf_d.is_dir():
-                os.chmod(conf_d, 0o755)  # let pytest's tmp cleanup into the last-seeded directory
+            for d in (tmp_path / "conf.d" / "conf.d", tmp_path / "conf.d"):
+                if d.is_symlink():
+                    d.unlink()
+                elif d.is_dir():
+                    os.chmod(d, 0o755)  # let pytest's tmp cleanup into the last-seeded directory
 
-    def _lie_once(self, monkeypatch):
+    def _lie_once(self, monkeypatch, lies = 1):
         """The TOCTOU window: the FIRST probe says "write"; every later probe
         (the re-probe inside `except FileExistsError`) is the real one."""
         real = stages_more._front_probe
@@ -472,7 +495,7 @@ class test_stage_front_guard:
 
         def lying_once(path, conf_bytes):
             calls.append(1)
-            return ("write", "") if len(calls) == 1 else real(path, conf_bytes)
+            return ("write", "") if len(calls) <= lies else real(path, conf_bytes)
 
         monkeypatch.setattr(stages_more, "_front_probe", lying_once)
         return calls
@@ -492,6 +515,20 @@ class test_stage_front_guard:
         assert target.read_bytes() == hand
         assert ["nginx", "-s", "reload"] not in rec.calls
 
+    def test_race_where_the_file_vanishes_again_is_named_for_what_happened(self, tmp_path, monkeypatch):
+        """Both probes say "write" yet O_EXCL refused: the path changed under us.
+        The message must say THAT, not pretend a comparison took place."""
+        hand = _hand_managed(_profile(tmp_path))
+        target = self._conf_d(tmp_path, monkeypatch, hand)
+        self._lie_once(monkeypatch, lies = 2)
+        ctx, rec = self._ctx(tmp_path, monkeypatch)
+        result = stages_more.stage_front(ctx)
+        assert result.status == bootstrap.FAILED
+        assert "changed under us" in result.detail
+        assert "refusing to overwrite" not in result.detail
+        assert target.read_bytes() == hand
+        assert ["nginx", "-s", "reload"] not in rec.calls
+
     def test_race_with_a_byte_identical_twin_keeps_it_and_reloads(self, tmp_path, monkeypatch):
         """The other half of the lost race: the file that appeared IS ours —
         keep it, do not claim a write, still reload."""
@@ -506,6 +543,42 @@ class test_stage_front_guard:
         assert not result.changed
         assert target.stat().st_mtime == 0  # untouched
         assert ["nginx", "-s", "reload"] in rec.calls
+
+    def test_mkdir_refusal_is_reported_not_raised(self, tmp_path, monkeypatch):
+        """EROFS / EACCES on the create: a stage reports, it does not traceback."""
+        monkeypatch.setattr(stages_more, "NGINX_CONF_D", tmp_path / "conf.d")  # absent → the probe says "write"
+
+        def refusing_mkdir(self, *args, **kwargs):
+            raise OSError(30, "Read-only file system")
+
+        monkeypatch.setattr(Path, "mkdir", refusing_mkdir)
+        ctx, rec = self._ctx(tmp_path, monkeypatch)
+        result = stages_more.stage_front(ctx)  # must not raise
+        assert result.status == bootstrap.FAILED
+        assert "cannot create" in result.detail
+        assert "Read-only file system" in result.detail
+        assert not result.changed
+        assert ["nginx", "-s", "reload"] not in rec.calls
+
+    def test_open_refusal_is_reported_not_raised(self, tmp_path, monkeypatch):
+        (tmp_path / "conf.d").mkdir()
+        monkeypatch.setattr(stages_more, "NGINX_CONF_D", tmp_path / "conf.d")  # conf absent in a real dir → "write"
+        real_open = builtins.open
+
+        def refusing_open(path, *args, **kwargs):
+            if str(path).endswith("chest.conf"):
+                raise PermissionError(13, "Permission denied")
+
+            return real_open(path, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "open", refusing_open)
+        ctx, rec = self._ctx(tmp_path, monkeypatch)
+        result = stages_more.stage_front(ctx)  # must not raise
+        assert result.status == bootstrap.FAILED
+        assert "cannot read/write" in result.detail
+        assert "Permission denied" in result.detail
+        assert not result.changed
+        assert ["nginx", "-s", "reload"] not in rec.calls
 
     def test_dangling_symlink_is_refused_and_not_followed(self, tmp_path, monkeypatch):
         conf_d = tmp_path / "conf.d"

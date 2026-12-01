@@ -250,28 +250,34 @@ _FRONT_VANISHED = "refusing to write {path}: it changed under us during the run 
 def _front_probe_absent(conf_path: Path) -> tuple[str, str]:
     """The path is absent (lstat raised FileNotFoundError): can we create it?
 
-    The parent is judged with ``os.lstat``/``os.stat`` on purpose. ``Path.exists``
-    FOLLOWS a symlink, so a dangling ``conf.d`` link reads as "absent" and the
-    plan promises a write the real run cannot perform; and pathlib's exists()
-    swallows PermissionError on 3.12+ while raising on 3.11 — ``os`` calls
-    behave the same on every floor.
+    Walk up to the NEAREST EXISTING ancestor and judge THAT with ``os.stat``
+    (follows links). ``os.lstat(parent)`` alone sees ENOENT through a dangling
+    ancestor and would promise a write the real run's ``mkdir(parents=True)``
+    cannot perform; and pathlib's exists() FOLLOWS a dangling ``conf.d`` link
+    (and swallows PermissionError on 3.12+, raises on 3.11) — ``os`` calls
+    behave the same on every floor and never follow by accident.
     """
-    parent = conf_path.parent
+    ancestor = conf_path.parent
+
+    while True:
+        try:
+            os.lstat(ancestor)
+            break  # this one exists; everything below it is what mkdir(parents=True) would create
+        except FileNotFoundError:
+            if ancestor == ancestor.parent:
+                return ("write", "")  # walked to / without finding anything: nothing to be blocked by
+
+            ancestor = ancestor.parent
+        except OSError as exc:
+            return ("error", "cannot inspect {}: {}".format(ancestor, exc))
 
     try:
-        os.lstat(parent)
+        st = os.stat(ancestor)  # follows the link: a dangling ancestor raises here
     except FileNotFoundError:
-        return ("write", "")  # conf.d itself absent: mkdir(parents=True) will create it
-    except OSError as exc:
-        return ("error", "cannot inspect {}: {}".format(parent, exc))
-
-    try:
-        st = os.stat(parent)  # follows the link: a dangling conf.d symlink raises here
-    except FileNotFoundError:
-        return ("error", "conf.d is a dangling symlink: {}".format(parent))
+        return ("error", "{} is a dangling symlink".format(ancestor))
 
     if not stat.S_ISDIR(st.st_mode):
-        return ("error", "conf.d is not a directory: {}".format(parent))
+        return ("error", "{} is not a directory".format(ancestor))
 
     return ("write", "")
 
@@ -312,8 +318,11 @@ def _front_probe(conf_path: Path, conf_bytes: bytes) -> tuple[str, str]:
     if not stat.S_ISREG(st.st_mode):
         return ("refuse", _FRONT_NOT_REGULAR.format(path = conf_path))
 
+    if st.st_size != len(conf_bytes):
+        return ("refuse", _FRONT_REFUSE.format(path = conf_path))  # O(1): never read a 4 GiB file to learn it differs
+
     try:
-        same = conf_path.read_bytes() == conf_bytes
+        same = conf_path.read_bytes() == conf_bytes  # same length is NOT same bytes: the port bump 3000→3001 is equal-length
     except OSError as exc:
         return ("error", "cannot read/write {}: {}".format(conf_path, exc))
 
