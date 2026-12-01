@@ -250,14 +250,23 @@ def stage_front(ctx: "bootstrap.stage_context") -> stage_result:
     conf_path = NGINX_CONF_D / "{}.conf".format(prof.host.face)
     conf_bytes = conf.encode("utf-8")
     refuse = ("refusing to overwrite {}: it exists and differs from the rendered block. "
-              "If it came from an earlier deploy with no hand edits, move it aside and re-run; "
-              "otherwise reconcile by hand — overwriting would drop hand-managed locations "
-              "(auth_request, payment routes) without a word".format(conf_path))
+              "If it came from an earlier deploy with no hand edits, move it aside and re-run. "
+              "Otherwise this front is hand-managed: reconcile by hand, and clear `front.domain` "
+              "in the profile so this stage stops managing it (it keeps refusing while the file "
+              "differs). Overwriting would drop hand-managed locations without a word".format(conf_path))
 
     if ctx.dry_run:
-        # Predict the real outcome, not a wish: a differing conf would be refused.
+        # Predict this stage's real outcome so a plan is not a wish. Prediction
+        # uses lexists: a dangling symlink reads as "would write" to exists()
+        # but the real run refuses it (O_EXCL on the link → EEXIST).
+        # (Scope note: via the CLI a dry-run currently stops earlier, at
+        # `install`, because `stage_artifact` records nothing in dry-run — a
+        # pre-existing gap, filed separately.)
         try:
-            would_refuse = conf_path.exists() and conf_path.read_bytes() != conf_bytes
+            if os.path.lexists(conf_path):
+                would_refuse = not conf_path.exists() or conf_path.read_bytes() != conf_bytes
+            else:
+                would_refuse = conf_path.parent.exists() and not conf_path.parent.is_dir()
         except OSError:
             would_refuse = True
 
@@ -265,8 +274,15 @@ def stage_front(ctx: "bootstrap.stage_context") -> stage_result:
             ctx.actions.append("would refuse: " + refuse)
             return stage_result("front", FAILED, "dry-run: " + refuse)
 
-        ctx.actions.append("would write nginx conf + issue HTTP-01 cert")
+        ctx.actions.append("would write nginx conf")
         return stage_result("front", OK, "dry-run: front planned")
+
+    # mkdir gets its own handler: with conf.d present as a regular file it raises
+    # FileExistsError, which inside the try below would masquerade as "conf exists".
+    try:
+        conf_path.parent.mkdir(parents = True, exist_ok = True)
+    except OSError as exc:
+        return stage_result("front", FAILED, "cannot create {}: {}".format(conf_path.parent, exc))
 
     wrote = False
 
@@ -282,14 +298,14 @@ def stage_front(ctx: "bootstrap.stage_context") -> stage_result:
                 # 2026-12-01 incident, where a deploy helper rewrote a vhost it
                 # did not own and every top-up 404'd. The render carries no
                 # ownership marker, so a port-only change from an earlier run
-                # reads the same as a hand edit; the message says both paths.
+                # reads the same as a hand edit; the message names both paths.
                 return stage_result("front", FAILED, refuse)
         else:
-            conf_path.parent.mkdir(parents = True, exist_ok = True)
-            # Create-only: a file that appears between exists() and open() is
-            # never clobbered (FileExistsError → the refuse branch below).
-            with open(conf_path, "x", encoding = "utf-8") as fh:
-                fh.write(conf)
+            # Create-only, binary: O_EXCL makes a file that appeared between
+            # exists() and open() — or a dangling symlink — fail instead of
+            # being written through; "xb" keeps write and compare one object.
+            with open(conf_path, "xb") as fh:
+                fh.write(conf_bytes)
             wrote = True
     except FileExistsError:
         return stage_result("front", FAILED, refuse)

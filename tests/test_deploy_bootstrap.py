@@ -216,8 +216,7 @@ class test_stage_front_guard:
         return conf_d / "chest.conf"
 
     def test_absent_conf_is_written_and_reloaded(self, tmp_path, monkeypatch):
-        (tmp_path / "conf.d").mkdir()
-        monkeypatch.setattr(stages_more, "NGINX_CONF_D", tmp_path / "conf.d")
+        monkeypatch.setattr(stages_more, "NGINX_CONF_D", tmp_path / "conf.d")  # conf.d does not exist yet
         ctx, rec = self._ctx(tmp_path, monkeypatch)
 
         result = stages_more.stage_front(ctx)
@@ -280,7 +279,7 @@ class test_stage_front_guard:
             assert target.read_bytes() == content, label
             assert ["nginx", "-s", "reload"] not in rec.calls, label
 
-    def test_unreadable_target_reports_failed_instead_of_traceback(self, tmp_path, monkeypatch):
+    def test_directory_at_target_reports_failed_instead_of_traceback(self, tmp_path, monkeypatch):
         conf_d = tmp_path / "conf.d"
         conf_d.mkdir()
         (conf_d / "chest.conf").mkdir()  # a directory where the conf should be
@@ -311,8 +310,27 @@ class test_stage_front_guard:
 
         result = stages_more.stage_front(ctx)
 
-        assert result.status == bootstrap.FAILED and "would refuse" in " ".join(ctx.actions)
+        assert result.status == bootstrap.FAILED and "dry-run:" in result.detail
+        assert "would refuse" in " ".join(ctx.actions)
         assert rec.calls == []  # dry-run executed nothing
+
+    def test_dry_run_predicts_the_other_refusals_too(self, tmp_path, monkeypatch):
+        """A directory at the path and a dangling symlink both refuse in the real
+        run; the plan must say so rather than promise a write."""
+        conf_d = tmp_path / "conf.d"
+        conf_d.mkdir()
+        (conf_d / "chest.conf").mkdir()
+        monkeypatch.setattr(stages_more, "NGINX_CONF_D", conf_d)
+        ctx, rec = self._ctx(tmp_path, monkeypatch)
+        ctx.dry_run = True
+        assert stages_more.stage_front(ctx).status == bootstrap.FAILED  # directory at path
+
+        (conf_d / "chest.conf").rmdir()
+        os.symlink(tmp_path / "elsewhere" / "victim.conf", conf_d / "chest.conf")
+        ctx, rec = self._ctx(tmp_path, monkeypatch)
+        ctx.dry_run = True
+        assert stages_more.stage_front(ctx).status == bootstrap.FAILED  # dangling symlink
+        assert not (tmp_path / "elsewhere").exists() and rec.calls == []
 
     def test_dry_run_with_no_conf_still_plans_the_write(self, tmp_path, monkeypatch):
         (tmp_path / "conf.d").mkdir()
@@ -324,3 +342,43 @@ class test_stage_front_guard:
 
         assert result.status == bootstrap.OK and any("would write" in a for a in ctx.actions)
         assert rec.calls == []
+
+    def test_race_file_appearing_between_exists_and_open_is_not_clobbered(self, tmp_path, monkeypatch):
+        """The create-only write is the enforcement point: exists() said no, the
+        file is there anyway — O_EXCL must refuse, never overwrite."""
+        hand = stages_more._render_nginx(_profile(tmp_path)).encode("utf-8") + b"\n"
+        target = self._conf_d(tmp_path, monkeypatch, hand)
+        real_exists = Path.exists
+        monkeypatch.setattr(Path, "exists", lambda self: False if self == target else real_exists(self))  # the TOCTOU window
+        ctx, rec = self._ctx(tmp_path, monkeypatch)
+
+        result = stages_more.stage_front(ctx)
+
+        assert result.status == bootstrap.FAILED and "refusing to overwrite" in result.detail
+        assert target.read_bytes() == hand and ["nginx", "-s", "reload"] not in rec.calls
+
+    def test_dangling_symlink_is_refused_and_not_followed(self, tmp_path, monkeypatch):
+        conf_d = tmp_path / "conf.d"
+        conf_d.mkdir()
+        elsewhere = tmp_path / "elsewhere" / "victim.conf"
+        os.symlink(elsewhere, conf_d / "chest.conf")
+        monkeypatch.setattr(stages_more, "NGINX_CONF_D", conf_d)
+        ctx, rec = self._ctx(tmp_path, monkeypatch)
+
+        result = stages_more.stage_front(ctx)
+
+        assert result.status == bootstrap.FAILED and "refusing to overwrite" in result.detail
+        assert (conf_d / "chest.conf").is_symlink() and not elsewhere.exists()
+        assert ["nginx", "-s", "reload"] not in rec.calls
+
+    def test_conf_d_present_as_a_file_reports_cannot_create(self, tmp_path, monkeypatch):
+        (tmp_path / "conf.d").write_text("not a directory")  # the parent itself is a regular file
+        monkeypatch.setattr(stages_more, "NGINX_CONF_D", tmp_path / "conf.d")
+        ctx, rec = self._ctx(tmp_path, monkeypatch)
+
+        result = stages_more.stage_front(ctx)
+
+        assert result.status == bootstrap.FAILED and "cannot create" in result.detail
+        assert "refusing to overwrite" not in result.detail  # the conf does not exist; that message would be a lie
+        assert (tmp_path / "conf.d").read_text() == "not a directory"
+        assert ["nginx", "-s", "reload"] not in rec.calls
