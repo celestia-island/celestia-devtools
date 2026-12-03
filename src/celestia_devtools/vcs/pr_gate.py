@@ -1112,7 +1112,12 @@ def _git_toplevel(candidate: Path) -> str | None:
     if probe.returncode != 0:
         return None
 
-    return (probe.stdout or "").strip()
+    # Normalise the separator: git on Windows prints the toplevel with forward
+    # slashes (`C:/x/y`), and every caller that compares this against a
+    # `Path.resolve()` — the comment gate's root, the repo-hint resolver's
+    # tests — sees a mismatch on that platform alone. `Path(...).resolve()` gives
+    # the platform's own form and leaves a POSIX path untouched.
+    return str(Path((probe.stdout or "").strip()).resolve())
 
 def _comment_gate_root(head: str, *, required: bool, branch: str = "", repo_hint: str = "") -> tuple[str | None, list[str]]:
     """The checkout the comment gate reads file text from; ``(root, problems)``.
