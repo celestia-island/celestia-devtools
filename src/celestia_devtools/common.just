@@ -468,3 +468,24 @@ ports *ARGS='':
 #   just app-drive close --app my-app
 app-drive *ARGS='':
     {{ _devtools }} app-drive {{ARGS}}
+
+# ── Brand logos (build-time resolution) ──────────────────────────────
+#
+# The family keeps no logo copies: the only home is res/logos/<slug>.webp in
+# celestia-island.github.io. Fetch resolves each slug from a local checkout
+# ($CELESTIA_LOGOS_ROOT, then the sibling) before it goes to the network,
+# refuses anything that is not a WebP file, and locks what was embedded — so
+# the shipped artifact never asks again. The default output is
+# <repo_root>/brand/logos, which this repo does not ignore: add it to your
+# .gitignore or pass --out to a directory you already ignore. A logo written
+# into a tracked directory is refused unless --allow-tracked is passed.
+#
+# Requires an INSTALLED celestia-devtools that already carries this command
+# (after the release + reinstall on the build machine); during development run
+# it as `PYTHONPATH=src python3 -m celestia_devtools brand-logos ...`.
+#
+#   just brand-logos fetch --out target/logos arona celestia
+#   just brand-logos fetch --out target/logos --refresh arona
+#   just brand-logos verify --out target/logos arona celestia   # lock check, no network
+brand-logos *ARGS:
+    {{ _devtools }} brand-logos {{ARGS}}
