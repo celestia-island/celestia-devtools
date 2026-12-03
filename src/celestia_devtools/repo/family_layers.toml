@@ -74,7 +74,11 @@ line = "0.9"
 why = "auth primitives: JWT/RBAC/sessions (Layer 0)"
 # kirino-session 0.8.0 is published (crates.io, 2026-11). Consumers that still
 # declare ^0.7 are real cross-generation drift (audit D5), not a baseline gap.
-crates = { kirino-session = "0.8" }
+# kirino-config is a separate primitive on its own published line (crates.io
+# 0.9.2, re-read 2026-12-03): without this entry the root crate's line would be
+# applied to it, so the next root bump would report it as three generations of
+# drift that does not exist.
+crates = { kirino-session = "0.8", kirino-config = "0.9" }
 
 [rust_layers.plana]
 line = "0.8"
