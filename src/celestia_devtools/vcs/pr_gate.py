@@ -857,6 +857,8 @@ def body_problems(body: str) -> list[str]:
         if set(kinds) != {"1", "2", "3"}:
             problems.append(f"verify record parallel={parallel} but parallel-kinds={kinds!r} is not exactly one each of 1/2/3 (the batch must be three different kinds of work; write 123, no commas)")
     else:
+        if parallel and parallel != 3:
+            problems.append(f"verify record parallel={parallel}; a parallel batch is exactly 3 reviewers (not {parallel})")
         if parallel >= 3:
             problems.append(f"verify record parallel={parallel} but clean={clean} < c3={c3} (parallel needs clean>=c3)")
         need = max(4, c3 + 1)

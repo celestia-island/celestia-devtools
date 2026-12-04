@@ -167,6 +167,11 @@ CORPUS.append(("parallel batch, two kinds only", PAR + "verify: rounds=3 clean=3
 CORPUS.append(("parallel batch, a kind repeated", PAR + "verify: rounds=3 clean=3 S0=0 S1=0 S2=0 S3=1 parallel=3 parallel-kinds=133 gates=2 c3=3", False))
 CORPUS.append(("parallel batch, comma-spelled kinds", PAR + "verify: rounds=3 clean=3 S0=0 S1=0 S2=0 S3=1 parallel=3 parallel-kinds=1,2,3 gates=2 c3=3", False))
 CORPUS.append(("parallel batch, four reviewers", PAR + "verify: rounds=3 clean=3 S0=0 S1=0 S2=0 S3=1 parallel=4 parallel-kinds=1234 gates=3 c3=3", False))
+CORPUS.append(("parallel batch, four reviewers", PAR + "verify: rounds=4 clean=4 S0=0 S1=0 S2=0 S3=0 parallel=4 parallel-kinds=1234 gates=2 c3=3", False))
+# The c3>=4 boundary: over-delivery is legitimate, but the serial arithmetic
+# still needs one more round than the streak. Neither side may drift here.
+CORPUS.append(("c3=4 with rounds=c3 (serial)", PAR + "verify: rounds=4 clean=4 S0=0 S1=0 S2=0 S3=0 gates=2 c3=4", False))
+CORPUS.append(("c3=4 with rounds=c3 (parallel)", PAR + "verify: rounds=4 clean=4 S0=0 S1=0 S2=0 S3=0 gates=2 parallel=3 parallel-kinds=123 c3=4", True))
 CORPUS.append(("parallel batch, rounds == c3 without kinds", PAR + "verify: rounds=3 clean=3 S0=0 S1=0 S2=0 S3=1 parallel=3 gates=2 c3=3", False))
 # c3 floor and rounds >= max(4, c3+1)
 CORPUS.append(("c3=2", BASE + rec(c3 = 2), False))
