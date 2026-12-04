@@ -1970,8 +1970,9 @@ class test_lockfile_gate:
 
         The head rolls the lockfile to 0.55.538 with NO pin; the working tree is
         then put back to the pinned 0.55.532 shape — the state a checkout sits
-        in while someone reviews an earlier commit. A gate that reads the disk
-        says "all pinned" here, so the head reader is the only thing that reds.
+        in while someone reviews an earlier commit — the disk side is the green
+        one, which is why reading it would certify this head (MUT:lockfile-head-
+        snapshot turns the pair red).
 
         MUT:lockfile-head-snapshot — replacing the ``git show <head>:`` reader
         with the disk makes THIS case and its mirror (`…_when_the_head_itself_is
