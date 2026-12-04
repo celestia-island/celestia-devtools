@@ -150,7 +150,7 @@ def _selector_pins(entry: str) -> set[str]:
     pnpm accepts a combined selector — ``'@celestia-island/hikari@0.55.34 ||
     0.55.53 || 0.55.543'`` — in which every ``||``-separated segment is a pin
     in its own right, and the bare-family-name prefix carries over to each
-    version-only segment. wowsp keeps one such line with sixty-odd versions and
+    version-only segment. wowsp keeps one such line with fifty-six versions and
     ayane another; reading the entry as one string reported the freshly
     appended version as ``MISSING PIN`` and refused a PR whose pin pnpm itself
     accepts (wowsp #2166, the first live run of the lockfile gate). A bare

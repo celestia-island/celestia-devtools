@@ -117,7 +117,7 @@ class test_parsing:
         assert exclude == {"@celestia-island/hikari@0.55.532", "@celestia-island/kirino", "unquoted-pin@1.0.0"}
 
     def test_a_combined_selector_contributes_every_pin(self, tmp_path):
-        # MUT:combined-selector — wowsp keeps one exclude line with fifty-odd
+        # MUT:combined-selector — wowsp keeps one exclude line with fifty-six
         # versions joined by `||`, ayane another; read as one string, the
         # freshly appended version came back MISSING PIN and the lockfile gate
         # refused a PR whose pin pnpm itself accepts (wowsp #2166, the gate's
