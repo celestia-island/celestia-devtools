@@ -63,12 +63,11 @@ every command is catalogued in the [CLI reference](./reference/cli.md).
 
 ## Languages
 
-**English** is the canonical documentation. Translated landing pages exist in
-[简体中文](../zhs/), [繁體中文](../zht/),
-[日本語](../ja/), [한국어](../ko/),
-[Français](../fr/), [Español](../es/),
-[Русский](../ru/) and [العربية](../ar/); they are summaries,
-and say so explicitly — depth lives here.
+**English** is the canonical documentation. Translated landing summaries
+exist for 简体中文, 繁體中文, 日本語, 한국어, Français, Español,
+Русский and العربية — every page carries all languages; switch with the
+language control in the site header. Translations are summaries: they say so
+explicitly, and depth lives here.
 
 ## License
 

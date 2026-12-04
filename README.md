@@ -13,19 +13,6 @@
 
 </div>
 
-<div align="center">
-
-**English** ·
-[简体中文](./docs/zhs/README.md) ·
-[繁體中文](./docs/zht/README.md) ·
-[日本語](./docs/ja/README.md) ·
-[한국어](./docs/ko/README.md) ·
-[Français](./docs/fr/README.md) ·
-[Español](./docs/es/README.md) ·
-[Русский](./docs/ru/README.md) ·
-[العربية](./docs/ar/README.md)
-
-</div>
 
 ## What this is
 

@@ -12,20 +12,6 @@
 
 </div>
 
-<div align="center">
-
-[English](../) ·
-[简体中文](../zhs/) ·
-[繁體中文](../zht/) ·
-[日本語](../ja/) ·
-[한국어](../ko/) ·
-[Français](../fr/) ·
-**Español** ·
-[Русский](../ru/) ·
-[العربية](../ar/)
-
-</div>
-
 `celestia-devtools` es el kit de herramientas de build y devtools compartido de la familia celestia-island — y, lo que es más importante, su **capa de disciplina**. Toda la familia la desarrollan muchas sesiones de agentes de IA que se ejecutan concurrentemente en máquinas compartidas, y casi todos los incidentes en ese mundo son incidentes de concurrencia: dos builds de debug peleándose por el mismo puerto CDP, una sesión que sobrescribe el cuerpo del PR de otra vía, una verificación «verificado» que pasa en vacío sobre la mitad de la flota. Los humanos no pueden supervisar todo eso; por eso las reglas se entregan como **herramientas** — hooks de git, controles locales, auditores, contratos de proceso con identidad verificada.
 
 Se consume a través de justfile por `entelecheia`, `shittim-chest`, `evernight` y el resto de la familia, y funciona en dos contextos de operación:

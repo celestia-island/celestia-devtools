@@ -12,20 +12,6 @@
 
 </div>
 
-<div align="center">
-
-[English](../) ·
-**简体中文** ·
-[繁體中文](../zht/) ·
-[日本語](../ja/) ·
-[한국어](../ko/) ·
-[Français](../fr/) ·
-[Español](../es/) ·
-[Русский](../ru/) ·
-[العربية](../ar/)
-
-</div>
-
 `celestia-devtools` 是 celestia-island 家族的共享构建与开发工具集——更是它的**纪律层**。整个家族由大量并发的 AI agent 会话共同开发，几乎所有事故都是并发事故：两个 debug 构建抢同一个 CDP 端口、一个会话把别的车道的 PR 正文覆盖掉、一个「已验证」检查对半个 fleet 空转通过。人盯不过来，所以规则以**工具**的形态出厂——git 钩子、本地门禁、审计器、带身份验证的进程契约。
 
 它通过 justfile 被 `entelecheia`、`shittim-chest`、`evernight` 等仓消费，并在两种环境中工作：
