@@ -1877,9 +1877,10 @@ class test_lockfile_gate:
     skip is LOUD in both directions, and the refusal carries the copy-pasteable
     fix.
 
-    Each refusal below is a mutation control: drop the ``gated.extend(...)``
-    call and the negative case goes green; drop the file-list check and the
-    loud-skip case starts judging a tree that never moved.
+    Each refusal below is a mutation control: `MUT:lockfile-gated` — dropping
+    the ``gated.extend(...)`` call makes the negative case go green;
+    `MUT:lockfile-file-list` — dropping the file-list check makes the
+    unrelated-PR case judge a tree the PR never touched.
     """
 
     HEAD = "a" * 40
@@ -1937,8 +1938,8 @@ class test_lockfile_gate:
         assert "touches no pnpm-lock.yaml" in capsys.readouterr().out
 
     def test_a_tree_without_the_release_age_gate_is_a_loud_skip(self, tmp_path, monkeypatch, capsys):
-        # A repository that never opted into `minimumReleaseAge` has nothing to
-        # violate: the gate must say so, not invent a refusal.
+        # No `minimumReleaseAge` in the tree = nothing to violate: the gate says
+        # so (MUT:lockfile-reach) instead of inventing a refusal.
         root = self._tree(tmp_path, pinned = True)
         (root / "pnpm-workspace.yaml").unlink()
         runner = diff_runner(self._payload(), "@@ -1,0 +1,1 @@\n+x\n", files = ["pnpm-lock.yaml"])
@@ -1969,8 +1970,8 @@ class test_lockfile_gate:
         assert "lockfile-gate: same-day pickup without an exact pin" in err
 
     def test_the_pr_body_entry_is_the_only_exception(self, tmp_path, monkeypatch, capsys):
-        # The one supported exception: a `lockfile-gate-waiver:` entry in the PR
-        # body, announced in the merge log — never a hidden flag.
+        # The one supported exception: `lockfile-gate-waiver:` in the PR body,
+        # announced in the merge log (MUT:lockfile-waiver).
         root = self._tree(tmp_path, pinned = False)
         self._pretend_published_now(monkeypatch)
         monkeypatch.setattr(pr_gate_module, "_comment_gate_root", lambda *a, **k: (str(root), []))

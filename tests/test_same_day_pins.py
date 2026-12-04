@@ -12,14 +12,12 @@ This module is the one implementation — the ``same-day-pins`` command, the
 ``pr-merge-gate`` lockfile gate and chest's workflow shim all drive it — so its
 controls matter twice over. Each negative below is a mutation control:
 
-* the window boundary (:func:`test_the_window_boundary` reds if the comparison
-  becomes ``>`` or the override is dropped);
-* the three quoting forms in the exclude list (:func:`test_every_quoting_form`
-  reds on the strip-a-trailing-quote shape that read `'@celestia-island/x'`
-  with its quotes and reported it prunable forever);
-* the peer-resolution suffix (:func:`test_a_peer_suffix_is_stripped` reds if the
-  parenthesis trim goes);
-* the exit codes (:func:`test_a_workspace_without_a_window_is_an_error`).
+* `MUT:window-minutes` — the override is dropped and the boundary case reds;
+* `MUT:quote-forms` — the exclude regex goes back to a strip-the-trailing-quote
+  shape and the quoting case reds;
+* `MUT:peer-suffix` — the parenthesis trim goes and the suffix case reds;
+* `MUT:missing-pin` — the `pin not in exclude` test is deleted and the
+  L14394-shape case goes green.
 
 The registry is never contacted: ``_fetch_json`` is the module's test seam, so
 a "published just now" version is a fixture rather than a network fact.
@@ -79,10 +77,9 @@ def _registry(times: dict[str, dict[str, str]]):
         seen.append(name)
         return {"time": times.get(name, {})}
 
-    # `monkeypatch.setattr` installs the FUNCTION itself, and calling an
-    # attribute of it does not bind the attribute (`fetch.seen` here is the
-    # original list, always empty) — so a caller reads the call log back off
-    # the patched attribute: `same_day_pins._fetch_json.seen`.
+    # `same_day_pins._fetch_json.seen` is the call log; the attribute on THIS
+    # object is not what `monkeypatch.setattr` installs, so a test reads it back
+    # off the patched module attribute (see test_one_registry_request_per_package).
     fetch.seen = seen  # type: ignore[attr-defined]
     return fetch
 
