@@ -1,0 +1,981 @@
+#!/usr/bin/env python3
+"""wt-link — worktree node_modules / cargo-deps auto-linking (AGENTS [[worktree]]).
+
+Single Python implementation replacing the bash `_hooks/post-checkout`
+linking half + `_tools/wt-sweep.sh`, per the 2026-09-15 user directive
+(workspace tooling is Python unless there is a compelling reason).
+
+Modes
+  sweep               apply linking to every two-segment worktree under
+                      /mnt/work/codespace/_worktree, then VERIFY the outcome
+                      per worktree (every expected link exists and points
+                      at the main checkout). Non-zero exit if any
+                      verification fails — the silent exit-0 bug of the
+                      bash sweep this replaces.
+  worktree <path>     apply linking to ONE worktree (git hook entrypoint);
+                      never raises — the hook contract is exit 0, EXCEPT
+                      lock contention which exits 4 (W2-7 install mutex).
+  verify <path> [--strict]
+                      strict verification, plus two drift checks. (a)
+                      fingerprint (W2-6): the lockfile hashes recorded in
+                      the worktree's .wt-link-fingerprint.json at link time
+                      are compared against the main checkout's current
+                      pnpm-lock.yaml / Cargo.lock. A mismatch prints a
+                      FINGERPRINT-DRIFT warning (stderr) and does NOT
+                      change the exit code — the point is to make "the
+                      shared farm was re-installed since this worktree was
+                      linked" visible before gates run (L52). (b)
+                      installed-version identity: every symlinked
+                      @celestia-island/* package's package.json version is
+                      compared with the version the WORKTREE's own
+                      pnpm-lock.yaml resolves; a mismatch is VERSION-DRIFT
+                      on stderr and also does not change the exit code,
+                      because a branch bump that has not been re-installed
+                      yet is a legitimate intermediate state (easy-hydro
+                      #190 R4: the verified 0.55.540 had been replaced by
+                      the main checkout's 0.55.539 and the gates went green
+                      on a state that lasted until the next install).
+                      `--strict` upgrades VERSION-DRIFT to a refusal.
+  selftest            offline assertions on a throwaway fixture (27; the
+                      version-identity cases stand in for easy-hydro #190
+                      R4 — symlinked manifest 0.55.539 against the worktree's
+                      own lockfile 0.55.540 — and pin both rc lanes:
+                      warn-by-default, refuse under --strict).
+
+Install mutex (W2-7, L52 lesson: a concurrent install/link-npm-siblings
+once rewrote the shared main-checkout node_modules farm and gates
+silently tested unlocked dependency versions): every write mode
+(worktree / sweep) takes a non-blocking flock on
+/mnt/work/runner-shared/.wt-link-<repo>.lock before touching anything.
+Contended → error + rc 4 (sweep finishes the uncontended repos first,
+then exits 4). verify stays read-only on links and lock-free, except the
+L87 exclude backfill: it may append one line to the repo's local
+<common-gitdir>/info/exclude (unlocked — worst case a duplicate line).
+
+Fingerprint policy: `worktree` mode records .wt-link-fingerprint.json
+when it creates links or when none exists yet (creation-time baseline,
+never silently refreshed — refreshing would mask the very drift we want
+to see). `sweep` never writes fingerprints into other agents' worktrees
+by default; pass --refresh-fingerprint to (re)record for every verified
+worktree as a deliberate operator action.
+
+Rules mirrored from the original bash hook:
+  - only /mnt/work/codespace/_worktree/<repo>/<slug> (exactly one slash);
+  - MAIN derived from `git rev-parse --git-common-dir`, must be
+    /mnt/work/codespace/<repo>/.git (independent clones are no-ops);
+  - node_modules: depth <= 3 under MAIN (dirs and symlinks), never
+    descending into node_modules/.git/target;
+  - target/*/deps → readonly cache links only, never the whole target/;
+  - self-referential node_modules in MAIN → skip with an error line;
+  - an existing entry at the destination is left untouched (a real dir
+    where a link is expected is reported as a warning).
+
+Everything reports a reason. Nothing is silent.
+"""
+
+from __future__ import annotations
+import argparse
+import fcntl
+import hashlib
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import redirect_stdout, redirect_stderr
+from pathlib import Path
+
+PREFIX = "/mnt/work/codespace/_worktree/"
+MAIN_ROOT = "/mnt/work/codespace/"
+# /mnt/codespace is a bind mount of /mnt/work/codespace (2026-10-20 storage
+# migration): manual CLI calls arrive spelled via the alias just as often as
+# via the canonical path, so classify accepts both (verify_links already
+# compares via device+inode for exactly this reason).
+WORKTREE_PREFIXES = (PREFIX, "/mnt/codespace/_worktree/")
+# /mnt/_worktree/<repo>/<slug> → 5 separators
+WORKTREE_SEPS = PREFIX.rstrip(os.sep).count(os.sep) + 2
+LOCK_DIR = "/mnt/work/runner-shared"
+FINGERPRINT_NAME = ".wt-link-fingerprint.json"
+FINGERPRINT_LOCKFILES = ("pnpm-lock.yaml", "Cargo.lock")
+RC_LOCK_BUSY = 4
+
+def run_git(args: list[str], cwd: str) -> str | None:
+    try:
+        out = subprocess.run(
+            ["git", *args], cwd=cwd, capture_output=True, text=True, timeout=30
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return out.stdout.strip() if out.returncode == 0 else None
+
+
+def classify_worktree(path: str) -> tuple[str | None, str]:
+    """Return (main_checkout, reason). main_checkout None = skip."""
+    if not os.path.isdir(path):
+        return None, "not a directory"
+    shape_ok = False
+    for prefix in WORKTREE_PREFIXES:
+        rel = os.path.relpath(path, prefix)
+        if not rel.startswith("..") and rel.count(os.sep) == 1:
+            shape_ok = True
+            break
+    if not shape_ok:
+        return None, "path shape not <repo>/<slug>"
+    gitcd = run_git(["rev-parse", "--git-common-dir"], path)
+    if gitcd is None:
+        return None, "not a git worktree (rev-parse failed)"
+    # MAIN_ROOT's bind alias (/mnt/codespace) is accepted too: wt_new.py
+    # registers worktrees under the canonical spelling since 2026-11-09, and
+    # git string-compares the forward pointer against exactly that spelling.
+    main_roots = (MAIN_ROOT, "/mnt/codespace/")
+    if gitcd.endswith("/.git") and gitcd.startswith(main_roots):
+        main = gitcd[: -len("/.git")]
+        if os.path.isdir(os.path.join(main, ".git")):
+            return main, "ok"
+        return None, f"no main checkout at {main}"
+    return None, f"common dir {gitcd} is not a workspace main .git (expected under {MAIN_ROOT} or its bind alias)"
+
+
+def scan_sources(main: str) -> list[str]:
+    """node_modules (depth<=3, no internal descent) + target/*/deps."""
+    sources: list[str] = []
+    main_depth = main.rstrip(os.sep).count(os.sep)
+    for root, dirs, _files in os.walk(main):
+        depth = root.rstrip(os.sep).count(os.sep) - main_depth
+        if "node_modules" in dirs:
+            sources.append(os.path.join(root, "node_modules"))
+        dirs[:] = [d for d in dirs if d not in (".git", "target", "node_modules")]
+        if depth <= 1:
+            continue
+    target_dir = os.path.join(main, "target")
+    if os.path.isdir(target_dir):
+        for entry in sorted(os.scandir(target_dir), key=lambda e: e.name):
+            deps = os.path.join(target_dir, entry.name, "deps")
+            if entry.is_dir() and os.path.isdir(deps):
+                sources.append(deps)
+    return sources
+
+
+def main_pathologies(main: str) -> list[str]:
+    """L98 (2026-11-04): a cache source in MAIN must be a real directory.
+
+    A node_modules that is a *symlink* in MAIN is always a disease — at best
+    a machine-specific absolute path (shun #150 tracked one into the tree),
+    at worst self-referential/dangling, which leaves pnpm unable to even
+    create the directory while everything downstream "sees" it exist.
+    apply_links only warns-and-skips, so a diseased MAIN used to sail
+    through verify; this check fails loud instead (fail-closed discipline).
+
+    Own scan, not scan_sources: os.walk sorts dangling links into *files*,
+    so the shared scanner never even sees the worst case (ELOOP isdir=False).
+    """
+    problems: list[str] = []
+    main_depth = main.rstrip(os.sep).count(os.sep)
+    for root, dirs, files in os.walk(main):
+        depth = root.rstrip(os.sep).count(os.sep) - main_depth
+        for name in ("node_modules",):
+            if name in dirs or name in files:
+                p = os.path.join(root, name)
+                if not os.path.islink(p):
+                    continue
+                target = os.readlink(p)
+                if os.path.abspath(target) == p:
+                    kind = "self-referential"
+                elif os.path.isabs(target):
+                    kind = "absolute"
+                else:
+                    kind = "relative"
+                problems.append(
+                    f"MAIN-DISEASE {os.path.relpath(p, main)}: cache source is a "
+                    f"symlink ({kind} -> {target}); untrack it (git rm --cached) "
+                    f"and install a real directory in MAIN"
+                )
+        dirs[:] = [d for d in dirs if d not in (".git", "target", "node_modules")]
+        if depth > 3:
+            dirs[:] = []
+    return problems
+
+
+def apply_links(
+    worktree: str, main: str
+) -> tuple[list[str], list[str], list[str], int]:
+    """Link every missing source into the worktree. Returns
+    (linked, skipped_reasons, warnings, total_sources)."""
+    linked: list[str] = []
+    skipped: list[str] = []
+    warnings: list[str] = []
+    sources = scan_sources(main)
+    for src in sources:
+        rel = os.path.relpath(src, main)
+        dst = os.path.join(worktree, rel)
+        if os.path.islink(src) and os.readlink(src) == src:
+            skipped.append(f"self-referential source {src}")
+            warnings.append(f"self-referential node_modules in MAIN: {src}")
+            continue
+        if os.path.lexists(dst):
+            if os.path.isdir(dst) and not os.path.islink(dst):
+                warnings.append(f"real dir where link expected: {dst}")
+            skipped.append(f"exists: {rel}")
+            continue
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        try:
+            os.symlink(src, dst)
+            linked.append(rel)
+        except OSError as exc:
+            skipped.append(f"symlink failed {rel}: {exc}")
+    return linked, skipped, warnings, len(sources)
+
+
+def missing_after(worktree: str, main: str) -> list[str]:
+    return [
+        os.path.relpath(src, main)
+        for src in scan_sources(main)
+        if not os.path.lexists(os.path.join(worktree, os.path.relpath(src, main)))
+    ]
+
+
+def _same_real_file(a: str, b: str) -> bool:
+    """True when both paths resolve to the same existing file/dir.
+
+    Bind-mount aliases (/mnt/codespace is a bind of /mnt/work/codespace since
+    the 2026-10-20 storage migration) yield different realpath STRINGS for the
+    same directory, so string/realpath equality alone reports false
+    'wrong target' failures.  device+inode identity is the actual invariant.
+    """
+    try:
+        sa, sb = os.stat(a), os.stat(b)
+    except OSError:
+        return False
+    return (sa.st_dev, sa.st_ino) == (sb.st_dev, sb.st_ino)
+
+
+# ------------------------------------------------------- install mutex (W2-7)
+
+def repo_lock_path(main: str) -> str:
+    repo = os.path.basename(main.rstrip(os.sep))
+    return os.path.join(LOCK_DIR, f".wt-link-{repo}.lock")
+
+
+def acquire_repo_lock(main: str) -> int | None:
+    """Non-blocking exclusive flock per main checkout; fd (release with
+    os.close) or None when another install/sweep holds it. Rationale: L52 —
+    a concurrent install once rewrote the shared node_modules farm and
+    gates silently tested unlocked dependency versions."""
+    try:
+        os.makedirs(LOCK_DIR, exist_ok=True)
+    except OSError:
+        return None
+    fd = os.open(repo_lock_path(main), os.O_CREAT | os.O_RDWR, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return None
+    return fd
+
+
+# ------------------------------------------------ dependency fingerprint (W2-6)
+
+def fingerprint_path(worktree: str) -> str:
+    return os.path.join(worktree, FINGERPRINT_NAME)
+
+
+def compute_fingerprint(main: str) -> dict[str, str]:
+    files: dict[str, str] = {}
+    for name in FINGERPRINT_LOCKFILES:
+        p = os.path.join(main, name)
+        if not os.path.isfile(p):
+            continue
+        h = hashlib.sha256()
+        try:
+            with open(p, "rb") as fh:
+                for chunk in iter(lambda: fh.read(1 << 16), b""):
+                    h.update(chunk)
+        except OSError:
+            continue
+        files[name] = h.hexdigest()
+    return files
+
+
+def write_fingerprint(worktree: str, main: str) -> str | None:
+    """Record the main checkout's lockfile hashes next to the links.
+    Returns an error string, or None on success. Never silently refreshed
+    by hook/sweep flows — only recorded at link time / when absent / via
+    sweep --refresh-fingerprint, so drift stays observable."""
+    payload = {
+        "tool": "wt_link.py",
+        "schema": 1,
+        "recorded_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "main": main,
+        "repo": os.path.basename(main.rstrip(os.sep)),
+        "files": compute_fingerprint(main),
+    }
+    try:
+        with open(fingerprint_path(worktree), "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, indent=2, sort_keys=True)
+            fh.write("\n")
+    except OSError as exc:
+        return f"cannot write fingerprint: {exc}"
+    _ensure_fingerprint_excluded(worktree)
+    return None
+
+
+def _ensure_fingerprint_excluded(worktree: str) -> None:
+    """Keep the fingerprint out of `git status` (L87, 2026-11-03).
+
+    The file is worktree-local tooling state and must never be committed
+    (a `git add -A` in a worktree shipped it into a PR once). The right
+    layer is the repo's LOCAL exclude file — `<common-gitdir>/info/exclude`
+    — which git actually reads for linked worktrees too (the per-worktree
+    admin dir's info/ is NOT consulted; verified empirically 2026-11-03),
+    stays out of every tree (info/exclude never leaves the machine), and
+    covers all worktrees of the repo at once. Best-effort: a failure here
+    never fails the link; the file merely stays untracked, as before.
+    """
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "--git-common-dir"],
+            cwd=worktree, capture_output=True, text=True, timeout=30,
+        )
+        gitdir = proc.stdout.strip()
+        if not gitdir:
+            return
+        if not os.path.isabs(gitdir):
+            gitdir = os.path.normpath(os.path.join(worktree, gitdir))
+        info_dir = os.path.join(gitdir, "info")
+        os.makedirs(info_dir, exist_ok=True)
+        exclude = os.path.join(info_dir, "exclude")
+        existing = ""
+        if os.path.isfile(exclude):
+            with open(exclude, "r", encoding="utf-8", errors="replace") as fh:
+                existing = fh.read()
+        if FINGERPRINT_NAME not in existing.splitlines():
+            with open(exclude, "a", encoding="utf-8") as fh:
+                if existing and not existing.endswith("\n"):
+                    fh.write("\n")
+                fh.write(f"{FINGERPRINT_NAME}\n")
+    except (OSError, subprocess.SubprocessError) as exc:
+        # Fail-open but VISIBLE (the file's "nothing is silent" rule): a
+        # vanished safety net must not look like a working one — the
+        # fingerprint would silently return to `git add -A`'s reach.
+        print(f"[wt-link] WARN exclude-backfill failed for {worktree}: {exc}",
+              file=sys.stderr)
+        return
+
+
+def check_fingerprint(worktree: str, main: str) -> list[str]:
+    """Drift lines (empty = clean / no baseline recorded). Read-only."""
+    fp = fingerprint_path(worktree)
+    if not os.path.isfile(fp):
+        return []
+    try:
+        with open(fp, "r", encoding="utf-8") as fh:
+            recorded = json.load(fh).get("files", {})
+    except (OSError, ValueError) as exc:
+        return [f"fingerprint file unreadable ({fp}): {exc}"]
+    current = compute_fingerprint(main)
+    drifts: list[str] = []
+    for name in sorted(set(recorded) | set(current)):
+        r, c = recorded.get(name), current.get(name)
+        if r != c:
+            drifts.append(f"{name}: recorded {r or '<absent>'} -> "
+                          f"current {c or '<absent>'}")
+    return drifts
+
+
+def verify_links(worktree: str, main: str) -> tuple[list[str], int]:
+    """Strict verification: every source must be a symlink to the main copy."""
+    problems: list[str] = []
+    sources = scan_sources(main)
+
+    for src in sources:
+        rel = os.path.relpath(src, main)
+        dst = os.path.join(worktree, rel)
+
+        if not os.path.lexists(dst):
+            problems.append(f"missing: {rel}")
+        elif not os.path.islink(dst):
+            problems.append(f"not a symlink: {rel}")
+        elif os.path.realpath(dst) != os.path.realpath(src) and not _same_real_file(dst, src):
+            problems.append(f"wrong target: {rel} -> {os.readlink(dst)} (expected {src})")
+
+    return problems, len(sources)
+
+
+# ------------------------------------------- installed-version identity (W3-1)
+
+FAMILY_SCOPE = "@celestia-island/"
+
+
+def _family_manifests(worktree: str) -> list[str]:
+    """Every installed ``@celestia-island/<name>/package.json`` in this worktree.
+
+    Two layouts are probed: a hoisted install keeps them at the worktree root,
+    and a pnpm workspace install keeps a package-local copy under each workspace
+    package. Every file that exists is returned — a repo carrying two reals of
+    one name (a stale copy next to a fresh one) is itself a finding.
+    """
+    found: list[str] = []
+    scopes = [os.path.join(worktree, "node_modules", FAMILY_SCOPE.rstrip("/"))]
+
+    try:
+        packages = sorted(os.scandir(os.path.join(worktree, "packages")), key = lambda e: e.name)
+    except OSError:
+        packages = []
+
+    for package in packages:
+        if package.is_dir():
+            scopes.append(os.path.join(package.path, "node_modules", FAMILY_SCOPE.rstrip("/")))
+
+    for scope in scopes:
+        try:
+            names = sorted(os.scandir(scope), key = lambda e: e.name)
+        except OSError:
+            continue
+
+        for member in names:
+            manifest = os.path.join(scope, member.name, "package.json")
+
+            if os.path.lexists(manifest):
+                found.append(manifest)
+
+    return found
+
+
+def installed_family_versions(worktree: str) -> dict[str, list[tuple[str, str]]]:
+    """``{package: [(manifest path, version), ...]}`` for every family package here.
+
+    The version read is the one a BUILD would see: ``open`` follows the symlink,
+    so a link pointing at the main checkout reports the main checkout's version
+    — which is exactly the divergence this check exists to surface. A dangling
+    link and an unreadable manifest are reported as versions of their own rather
+    than skipped: "cannot read" is not "matches".
+    """
+    found: dict[str, list[tuple[str, str]]] = {}
+
+    for manifest in _family_manifests(worktree):
+        name = os.path.basename(os.path.dirname(manifest))
+
+        try:
+            with open(manifest, "r", encoding = "utf-8") as handle:
+                version = json.load(handle).get("version")
+        except (OSError, ValueError) as exc:
+            found.setdefault(name, []).append((manifest, f"<unreadable: {exc}>"))
+            continue
+
+        if isinstance(version, str) and version.strip():
+            found.setdefault(name, []).append((manifest, version.strip()))
+        else:
+            found.setdefault(name, []).append((manifest, "<no version>"))
+
+    return found
+
+
+def lock_resolved_family_versions(worktree: str) -> dict[str, set[str]]:
+    """``{package: {versions}}`` the WORKTREE's own pnpm-lock.yaml resolves.
+
+    This is the branch's intent, not the install's state: the lockfile is a
+    tracked file, so a branch that bumps a family package without its consumer
+    re-installing is exactly the intermediate state this check must be able to
+    see. Parsed with a narrow regex — the packages-section keys are
+    ``'@celestia-island/<name>@<version>(peer)…'`` and are machine-written.
+    """
+    resolved: dict[str, set[str]] = {}
+
+    try:
+        with open(os.path.join(worktree, "pnpm-lock.yaml"), "r", encoding = "utf-8") as handle:
+            text = handle.read()
+    except OSError:
+        return resolved
+
+    for name, version in re.findall(r"'@celestia-island/([^'@]+)@([^':()]+)", text):
+        # A git/link/file specifier is not a published version: `git+https…` and
+        # friends say nothing about what "the same version" would mean, so they
+        # are dropped rather than compared against a manifest's semver. (chest
+        # depends on `arona-ui` that way; without this it reds every run.)
+        if not version[:1].isdigit():
+            continue
+
+        resolved.setdefault(name, set()).add(version)
+
+    return resolved
+
+
+def check_installed_versions(worktree: str) -> list[str]:
+    """VERSION-DRIFT lines: installed family version != the branch's lockfile.
+
+    easy-hydro #190 R4 is the incident: after a re-link the verified 0.55.540
+    had been replaced by the main checkout's 0.55.539, so the gates went green in
+    a state that lasted only until the next install. The fingerprint (W2-6) only
+    sees the MAIN lockfile change; it cannot see that a symlink points at a
+    different version than the branch names.
+
+    A package with no lockfile entry is NOT drift (a workspace dependency can be
+    published-only or absent), but an installed version the lock does not name is
+    reported — that is the shape the incident took. Detection is read-only: it
+    never touches a link.
+    """
+    drifts: list[str] = []
+    installed = installed_family_versions(worktree)
+    resolved = lock_resolved_family_versions(worktree)
+
+    for name, manifests in sorted(installed.items()):
+        wanted = resolved.get(name)
+
+        for manifest, version in manifests:
+            if wanted is None or version in wanted:
+                continue
+
+            drifts.append(f"@celestia-island/{name}: installed {version} " f"({os.path.relpath(manifest, worktree)}) but the " f"branch lockfile resolves {', '.join(sorted(wanted))}")
+
+    return drifts
+
+
+def cmd_verify(path: str, strict: bool = False) -> int:
+    """Strict entrypoint for wt_new.py / doctors: never pretends success.
+
+    ``strict`` upgrades VERSION-DRIFT from a warning to a refusal. The default is
+    a warning on purpose: a branch that bumps a family package and has not been
+    re-installed yet is a LEGITIMATE intermediate state, and refusing it would
+    make every bump PR fail its own worktree check. The warning still exists
+    because the same state, left unnoticed until the gates run, is how
+    easy-hydro #190 R4 went green on a version that had already been replaced.
+    """
+    main, reason = classify_worktree(path)
+    if main is None:
+        print(f"[wt-link] FAIL {path}: {reason}", file=sys.stderr)
+        return 1
+    problems, total = verify_links(path, main)
+    problems = main_pathologies(main) + problems
+    if os.path.isfile(fingerprint_path(path)):
+        # Backfill the local exclude for worktrees linked before L87 —
+        # daily sweep runs this for every worktree, so the exclude
+        # converges fleet-wide without touching any tree (best-effort).
+        _ensure_fingerprint_excluded(path)
+    for d in check_fingerprint(path, main):
+        # explicit warning only; rc semantics unchanged (W2-6)
+        print(f"[wt-link] FINGERPRINT-DRIFT {path}: {d} — the shared cache "
+              f"farm was re-installed since this worktree was linked; "
+              f"node_modules may not match the recorded lockfiles", file=sys.stderr)
+    drifts = check_installed_versions(path)
+    for d in drifts:
+        # warning by default; `--strict` upgrades it to a refusal
+        print(f"[wt-link] VERSION-DRIFT {path}: {d} — the branch's lockfile "
+              f"and the installed (symlinked) copy disagree; a re-install or a "
+              f"re-link decides the state the gates test", file=sys.stderr)
+    if problems or (strict and drifts):
+        for p in problems:
+            print(f"[wt-link] VERIFY-FAIL {path}: {p}", file=sys.stderr)
+        if strict and drifts:
+            print(f"[wt-link] VERIFY-FAIL {path}: {len(drifts)} VERSION-DRIFT "
+                  f"line(s) under --strict", file=sys.stderr)
+        return 1
+    print(f"[wt-link] OK {path}: {total} cache link(s) verified against {main}")
+    return 0
+
+
+def cmd_worktree(path: str) -> int:
+    """Hook entrypoint: never raises, exit 0, report reasons to stderr.
+    Exception: install-mutex contention exits 4 (W2-7) — racing a concurrent
+    install/sweep is exactly the L52 pollution scenario the mutex prevents."""
+    try:
+        main, reason = classify_worktree(path)
+        if main is None:
+            print(f"[wt-link] skip {path}: {reason}", file=sys.stderr)
+            return 0
+    except Exception as exc:  # hook contract: never break git operations
+        print(f"[wt-link] ERROR (swallowed for git safety): {exc}", file=sys.stderr)
+        return 0
+    lock_fd = acquire_repo_lock(main)
+    if lock_fd is None:
+        print(f"[wt-link] LOCK-BUSY {path}: {repo_lock_path(main)} held by a "
+              f"concurrent install/sweep; refusing to touch the shared cache "
+              f"farm (rc {RC_LOCK_BUSY})", file=sys.stderr)
+        return RC_LOCK_BUSY
+    try:
+        try:
+            linked, _skipped, warnings, _total = apply_links(path, main)
+            for w in warnings:
+                print(f"[wt-link] WARN {w}", file=sys.stderr)
+            for rel in linked:
+                print(f"[wt-link] linked {rel}")
+            still_missing = missing_after(path, main)
+            for rel in still_missing:
+                print(
+                    f"[wt-link] VERIFY-FAIL still missing after run: {rel}",
+                    file=sys.stderr,
+                )
+            if linked or not os.path.lexists(fingerprint_path(path)):
+                warn = write_fingerprint(path, main)
+                if warn:
+                    print(f"[wt-link] WARN {path}: {warn}", file=sys.stderr)
+                elif linked:
+                    print(f"[wt-link] fingerprint recorded for {path}")
+            return 0
+        except Exception as exc:  # hook contract: never break git operations
+            print(f"[wt-link] ERROR (swallowed for git safety): {exc}", file=sys.stderr)
+            return 0
+    finally:
+        os.close(lock_fd)
+
+
+def active_build_worktrees() -> set[str]:
+    """Worktrees appearing in pnpm/vite/cargo/rustc process arguments."""
+    out: set[str] = set()
+    try:
+        ps = subprocess.run(
+            ["ps", "-eo", "args"], capture_output=True, text=True, timeout=15
+        )
+        for line in ps.stdout.splitlines():
+            if not any(t in line for t in ("pnpm", "vite", "cargo", "rustc")):
+                continue
+            for token in line.split():
+                if token.startswith(PREFIX) and token.count(os.sep) == WORKTREE_SEPS:
+                    out.add(token.rstrip("/"))
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return out
+
+
+def cmd_sweep(log_path: str, refresh_fingerprint: bool = False) -> int:
+    lines: list[str] = []
+    failures = 0
+    lock_busy = 0
+    active = active_build_worktrees()
+    by_repo: list[tuple[str, list[str]]] = []
+    worktree_count = 0
+    for repo in sorted(os.listdir(PREFIX)):
+        repo_dir = os.path.join(PREFIX, repo)
+        if not os.path.isdir(repo_dir):
+            continue
+        lanes = [
+            os.path.join(repo_dir, slug)
+            for slug in sorted(os.listdir(repo_dir))
+            if os.path.isdir(os.path.join(repo_dir, slug))
+            and os.path.join(repo_dir, slug).count(os.sep) == WORKTREE_SEPS
+        ]
+        if lanes:
+            by_repo.append((repo, lanes))
+            worktree_count += len(lanes)
+    lines.append(f"== wt-link sweep: {worktree_count} candidate worktrees ==")
+    for _repo, lanes in by_repo:
+        # classify read-only first, then take the per-main install mutex (W2-7)
+        by_main: dict[str, list[str]] = {}
+        for wt in lanes:
+            main, reason = classify_worktree(wt)
+            if main is None:
+                lines.append(f"SKIP({reason}): {wt}")
+                continue
+            by_main.setdefault(main, []).append(wt)
+        for main in sorted(by_main):
+            wts = by_main[main]
+            lock_fd = acquire_repo_lock(main)
+            if lock_fd is None:
+                lock_busy += len(wts)
+                lines.append(
+                    f"LOCK-BUSY {main}: {repo_lock_path(main)} held by a "
+                    f"concurrent install/sweep; {len(wts)} worktree(s) "
+                    f"skipped this run"
+                )
+                continue
+            try:
+                for wt in wts:
+                    if wt in active:
+                        lines.append(f"SKIP(active build): {wt}")
+                        continue
+                    # L87 backfill (2026-11-03): converges the local exclude
+                    # for worktrees linked before the exclude existed — under
+                    # the repo flock, once per worktree with a fingerprint.
+                    if os.path.isfile(fingerprint_path(wt)):
+                        _ensure_fingerprint_excluded(wt)
+                    linked, skipped, warnings, total = apply_links(wt, main)
+                    for w in warnings:
+                        lines.append(f"WARN {wt}: {w}")
+                    missing = missing_after(wt, main)
+                    if missing:
+                        failures += 1
+                        for rel in missing:
+                            lines.append(f"VERIFY-FAIL {wt}: still missing {rel}")
+                    else:
+                        state = f"linked {len(linked)}, preexisting {len(skipped)}"
+                        lines.append(f"OK {wt}: {state} of {total} sources, verified")
+                    if refresh_fingerprint or linked:
+                        warn = write_fingerprint(wt, main)
+                        if warn:
+                            lines.append(f"WARN {wt}: {warn}")
+                        else:
+                            verb = "refreshed" if refresh_fingerprint else "recorded"
+                            lines.append(f"FINGERPRINT {verb} {wt}")
+            finally:
+                os.close(lock_fd)
+    summary = (
+        f"== sweep complete: {failures} worktree(s) with verification failures"
+        + (f", {lock_busy} lock-busy skipped" if lock_busy else "")
+        + " =="
+    )
+    lines.append(summary)
+    text = "\n".join(lines) + "\n"
+    try:
+        with open(log_path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    except OSError as exc:
+        print(f"[wt-link] WARN cannot write log {log_path}: {exc}", file=sys.stderr)
+    print(text, end="")
+    if lock_busy:
+        return RC_LOCK_BUSY
+    return 1 if failures else 0
+
+
+# ---------------------------------------------------------------- self-test
+
+def cmd_selftest() -> int:
+    """Offline assertions on a throwaway fixture under the sanctioned
+    zz-selftest-* sandbox (global git hooks fail closed on commits in
+    unclassifiable paths such as /tmp)."""
+    ok = fail = 0
+
+    def check(cond: bool, msg: str) -> None:
+        nonlocal ok, fail
+        if cond:
+            ok += 1
+        else:
+            fail += 1
+            print(f"  FAIL: {msg}")
+
+    def _g(args: list[str], cwd: str) -> None:
+        r = subprocess.run(["git", *args], cwd=cwd, capture_output=True,
+                           text=True)
+        if r.returncode != 0:
+            raise RuntimeError(f"git {' '.join(args)}: {r.stderr.strip()}")
+
+    global PREFIX, MAIN_ROOT, WORKTREE_SEPS, LOCK_DIR, WORKTREE_PREFIXES
+    sandbox = os.path.join(PREFIX, "zz-selftest-wtlink")
+    os.makedirs(sandbox, exist_ok=True)
+    run = tempfile.mkdtemp(prefix="run-", dir=sandbox)
+    saved = (PREFIX, MAIN_ROOT, WORKTREE_SEPS, LOCK_DIR, WORKTREE_PREFIXES)
+    try:
+        # fixture: a "main" repo with a node_modules farm + lockfiles, and
+        # one real linked worktree under a fake _worktree root.
+        main = os.path.join(run, "mainrepo")
+        os.makedirs(main, exist_ok=True)
+        _g(["init", "-q", "-b", "selftest"], main)
+        _g(["config", "user.email", "selftest@localhost"], main)
+        _g(["config", "user.name", "wt-link selftest"], main)
+        for d in ("node_modules/.pnpm", "packages/webui/node_modules",
+                  "target/debug/deps"):
+            os.makedirs(os.path.join(main, d), exist_ok=True)
+        Path(os.path.join(main, "node_modules", ".pnpm", "x.tgz")).write_text("x")
+        Path(os.path.join(main, "pnpm-lock.yaml")).write_text("lockfileMarker: 1\n")
+        Path(os.path.join(main, "Cargo.lock")).write_text("cargo-lock-marker\n")
+        Path(os.path.join(main, "README.md")).write_text("base\n")
+        # commit ONLY the tracked files: the cache farm stays untracked in
+        # the fixture main (a real farm is never in git), so the worktree
+        # checkout leaves the link destinations free for symlinks.
+        _g(["add", "README.md", "pnpm-lock.yaml", "Cargo.lock"], main)
+        _g(["commit", "-q", "-m", "✨ Add fixture."], main)
+        wt = os.path.join(run, "base", "mainrepo", "slug1")
+        _g(["worktree", "add", "-q", "-b", "slug1", wt], main)
+
+        # patch module globals so classify/scan/lock run against the fixture
+        PREFIX = os.path.join(run, "base") + os.sep
+        MAIN_ROOT = run + os.sep
+        WORKTREE_SEPS = PREFIX.rstrip(os.sep).count(os.sep) + 2
+        WORKTREE_PREFIXES = (PREFIX,)
+        LOCK_DIR = os.path.join(run, "locks")
+
+        # 1: classify accepts the fixture shape
+        got_main, reason = classify_worktree(wt)
+        check(got_main == main and reason == "ok",
+              f"classify: {got_main} {reason}")
+
+        # 2: the real install flow (hook entrypoint) links + fingerprints
+        with redirect_stdout(io.StringIO()) as _so, redirect_stderr(io.StringIO()) as _se:
+            rc = cmd_worktree(wt)
+        check(rc == 0, f"cmd_worktree rc={rc}")
+
+        # 3-4: the three cache symlinks exist
+        linked, _skipped, _warn, total = apply_links(wt, main)
+        for rel in ("node_modules", "packages/webui/node_modules",
+                    "target/debug/deps"):
+            check(os.path.islink(os.path.join(wt, rel)), f"missing link {rel}")
+        check(total == 3 and not linked, f"total={total} linked={linked}")
+
+        # 5-6: fingerprint recorded with the real lockfile hashes
+        fp = os.path.join(wt, FINGERPRINT_NAME)
+        payload = json.loads(open(fp).read()) if os.path.isfile(fp) else {}
+        import hashlib as _hl
+        want = _hl.sha256(
+            open(os.path.join(main, "pnpm-lock.yaml"), "rb").read()).hexdigest()
+        files = payload.get("files", {})
+        check(files.get("pnpm-lock.yaml") == want, f"pnpm hash {files}")
+        check(files.get("Cargo.lock") is not None, "Cargo.lock hash absent")
+
+        # 7-8: strict verify clean; fingerprint check clean
+        problems, _t = verify_links(wt, main)
+        check(not problems, f"verify problems: {problems}")
+        check(check_fingerprint(wt, main) == [], "unexpected drift")
+
+        # 9: mutating the main lockfile produces an explicit drift line
+        with open(os.path.join(main, "pnpm-lock.yaml"), "a") as fh:
+            fh.write("changed\n")
+        drifts = check_fingerprint(wt, main)
+        check(len(drifts) == 1 and "pnpm-lock.yaml" in drifts[0],
+              f"drift: {drifts}")
+
+        # 9b (L98): MAIN cache sources must be real dirs, links fail loud.
+        check(main_pathologies(main) == [], "healthy main flagged")
+        sick = os.path.join(run, "sickrepo", "shell", "web")
+        os.makedirs(sick, exist_ok=True)
+        os.symlink(os.path.join(sick, "node_modules"),
+                   os.path.join(sick, "node_modules"))  # self-referential
+        sick_problems = main_pathologies(os.path.join(run, "sickrepo"))
+        check(len(sick_problems) == 1
+              and "self-referential" in sick_problems[0]
+              and "MAIN-DISEASE" in sick_problems[0],
+              f"self-ref link not flagged: {sick_problems}")
+        abs_link = os.path.join(run, "absrepo", "shell", "web", "node_modules")
+        os.makedirs(os.path.dirname(abs_link), exist_ok=True)
+        os.symlink("/mnt/work/codespace/shun/shell/web/node_modules", abs_link)
+        abs_problems = main_pathologies(os.path.join(run, "absrepo"))
+        check(len(abs_problems) == 1 and "absolute" in abs_problems[0]
+              and abs_problems[0].startswith("MAIN-DISEASE"),
+              f"dangling absolute link (shun #150 shape) not flagged: {abs_problems}")
+
+        # 10-12: non-blocking mutex — acquire, contend, release, re-acquire
+        fd1 = acquire_repo_lock(main)
+        check(fd1 is not None, "first acquire failed")
+        check(acquire_repo_lock(main) is None, "second acquire should contend")
+        os.close(fd1)
+        fd2 = acquire_repo_lock(main)
+        check(fd2 is not None, "re-acquire after release failed")
+
+        # 13: cmd_worktree under a held lock exits 4 (W2-7)
+        with redirect_stdout(io.StringIO()) as _so, redirect_stderr(io.StringIO()) as se:
+            rc = cmd_worktree(wt)
+        check(rc == RC_LOCK_BUSY and "LOCK-BUSY" in se.getvalue(),
+              f"worktree under lock: rc={rc} err={se.getvalue()!r}")
+        os.close(fd2)
+
+        # 13b-13d (W3-1): installed-version identity. The fixture stands in for
+        # the easy-hydro #190 R4 shape: the worktree's OWN lockfile resolves
+        # 0.55.540 while the symlinked package.json (the main checkout's real
+        # copy) says 0.55.539.
+        pkg_dir = os.path.join(main, "node_modules", "@celestia-island", "hikari")
+        os.makedirs(pkg_dir, exist_ok=True)
+        with open(os.path.join(pkg_dir, "package.json"), "w") as fh:
+            json.dump({"name": "@celestia-island/hikari", "version": "0.55.539"}, fh)
+        check(check_installed_versions(wt) == [],
+              f"version drift reported with no worktree lockfile: {check_installed_versions(wt)}")
+        # A non-semver specifier (git / link) is not a version: comparing it
+        # against a manifest would red chest's `arona-ui` on every run.
+        Path(os.path.join(wt, "pnpm-lock.yaml")).write_text(
+            "packages:\n\n  '@celestia-island/hikari@git+https://example.invalid/r.git':\n"
+            "    resolution: {integrity: sha512-x}\n")
+        check(check_installed_versions(wt) == [],
+              f"a git specifier was compared as a version: {check_installed_versions(wt)}")
+        Path(os.path.join(wt, "pnpm-lock.yaml")).write_text(
+            "packages:\n\n  '@celestia-island/hikari@0.55.540':\n"
+            "    resolution: {integrity: sha512-x}\n")
+        drifts = check_installed_versions(wt)
+        check(len(drifts) == 1 and "0.55.539" in drifts[0]
+              and "0.55.540" in drifts[0], f"version drift missed: {drifts}")
+        Path(os.path.join(wt, "pnpm-lock.yaml")).write_text(
+            "packages:\n\n  '@celestia-island/hikari@0.55.539':\n"
+            "    resolution: {integrity: sha512-x}\n")
+        check(check_installed_versions(wt) == [],
+              f"matching version flagged: {check_installed_versions(wt)}")
+        # The installed copy is what a build reads through the symlink: replace
+        # the main-side manifest and the same lockfile now agrees — this is the
+        # "re-install decided the state" half of the incident.
+        with open(os.path.join(pkg_dir, "package.json"), "w") as fh:
+            json.dump({"name": "@celestia-island/hikari", "version": "0.55.540"}, fh)
+        Path(os.path.join(wt, "pnpm-lock.yaml")).write_text(
+            "packages:\n\n  '@celestia-island/hikari@0.55.540':\n"
+            "    resolution: {integrity: sha512-x}\n")
+        check(check_installed_versions(wt) == [],
+              f"re-installed copy still drifts: {check_installed_versions(wt)}")
+
+        # 13e-13f: the two rc lanes — a warning by default, a refusal under
+        # --strict (a branch bump that has not been re-installed is legitimate).
+        with open(os.path.join(pkg_dir, "package.json"), "w") as fh:
+            json.dump({"name": "@celestia-island/hikari", "version": "0.55.539"}, fh)
+        Path(os.path.join(wt, "pnpm-lock.yaml")).write_text(
+            "packages:\n\n  '@celestia-island/hikari@0.55.540':\n"
+            "    resolution: {integrity: sha512-x}\n")
+        with redirect_stdout(io.StringIO()) as so, redirect_stderr(io.StringIO()) as se:
+            rc = cmd_verify(wt)
+        check(rc == 0 and "VERSION-DRIFT" in se.getvalue() and "cache link(s) verified" in so.getvalue(),
+              f"version drift must warn on stderr and keep rc 0: rc={rc} err={se.getvalue()!r}")
+        with redirect_stdout(io.StringIO()) as _so, redirect_stderr(io.StringIO()) as se:
+            rc = cmd_verify(wt, strict = True)
+        check(rc == 1 and "VERSION-DRIFT" in se.getvalue() and "VERIFY-FAIL" in se.getvalue(),
+              f"--strict must refuse on version drift: rc={rc} err={se.getvalue()!r}")
+        os.remove(os.path.join(wt, "pnpm-lock.yaml"))
+
+        # 14: cmd_verify — OK line format intact for wt_new's regex, drift
+        # warns on stderr without changing rc (fingerprint still stale)
+        write_fingerprint(wt, main)  # re-baseline against the mutated lock
+        with redirect_stdout(io.StringIO()) as so, redirect_stderr(io.StringIO()) as _se:
+            rc = cmd_verify(wt)
+        check(rc == 0 and "cache link(s) verified" in so.getvalue(),
+              f"verify rc={rc} out={so.getvalue()!r}")
+        # and a real drift still exits 0 with a stderr warning
+        with open(os.path.join(main, "Cargo.lock"), "a") as fh:
+            fh.write("changed\n")
+        with redirect_stdout(io.StringIO()) as _so, redirect_stderr(io.StringIO()) as se:
+            rc = cmd_verify(wt)
+        check(rc == 0 and "FINGERPRINT-DRIFT" in se.getvalue()
+              and "Cargo.lock" in se.getvalue(),
+              f"drift verify rc={rc} err={se.getvalue()!r}")
+    finally:
+        PREFIX, MAIN_ROOT, WORKTREE_SEPS, LOCK_DIR, WORKTREE_PREFIXES = saved
+        assert run.startswith(os.path.join(saved[0], "zz-selftest-wtlink")), run
+        subprocess.run(["git", "-C", os.path.join(run, "mainrepo"),
+                        "worktree", "remove", "--force",
+                        os.path.join(run, "base", "mainrepo", "slug1")],
+                       capture_output=True)
+        import shutil
+        shutil.rmtree(run, ignore_errors=True)
+        try:
+            os.rmdir(sandbox)
+        except OSError:
+            pass
+
+    print(f"wt-link selftest: {ok} ok, {fail} fail")
+    return 0 if fail == 0 else 1
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(prog="wt-link")
+    sub = ap.add_subparsers(dest="mode", required=True)
+    sw = sub.add_parser("sweep", help="link + verify every worktree")
+    sw.add_argument("--log", default="/mnt/work/wt-link-sweep.log")
+    sw.add_argument("--refresh-fingerprint", action="store_true",
+                    help="(re)record the dependency fingerprint in every "
+                         "verified worktree — deliberate operator action; "
+                         "default sweep never writes into others' worktrees")
+    wt = sub.add_parser("worktree", help="link one worktree (hook entrypoint)")
+    wt.add_argument("path")
+    vf = sub.add_parser("verify", help="strictly verify one worktree's cache links")
+    vf.add_argument("path")
+    vf.add_argument("--strict", action="store_true",
+                    help="refuse on VERSION-DRIFT as well (a worktree whose "
+                         "installed family package version disagrees with its "
+                         "own lockfile); default only warns, because an "
+                         "un-merged branch bump is a legitimate state")
+    st = sub.add_parser("selftest", help="offline assertions")
+    args = ap.parse_args()
+    if args.mode == "sweep":
+        return cmd_sweep(args.log, args.refresh_fingerprint)
+    if args.mode == "verify":
+        return cmd_verify(args.path, strict = args.strict)
+    if args.mode == "selftest":
+        return cmd_selftest()
+    return cmd_worktree(args.path)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

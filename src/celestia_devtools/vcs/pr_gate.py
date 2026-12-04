@@ -512,8 +512,9 @@ def read_waiver(path: str | Path, *, repo: str, pr: int, head: str, prefix: str 
 def split_waivable(problems: list[str]) -> tuple[list[str], list[str]]:
     """Split ``(blocking, waivable)``; the only waivable refusal is ``c3<3``.
 
-    A refusal carrying the comment-gate OR the body-gate category is NEVER
-    waivable, whatever ``_WAIVABLE_C3_RE`` happens to say. That check lives HERE
+    A refusal carrying the comment-gate, body-gate or lockfile-gate category is
+    NEVER waivable, whatever ``_WAIVABLE_C3_RE`` happens to say. That check lives
+    HERE
     rather than at the call site on purpose: review rounds 3 and 4 each broke
     the guarantee by editing the CALLER (widen the regex, move one statement,
     and the signed ``--waiver`` file suppressed an unanchored claim). A property
@@ -530,7 +531,9 @@ def split_waivable(problems: list[str]) -> tuple[list[str], list[str]]:
     waivable: list[str] = []
 
     for problem in problems:
-        if problem.startswith(COMMENT_GATE_CATEGORY) or problem.startswith(BODY_GATE_CATEGORY):
+        category_prefixed = problem.startswith(COMMENT_GATE_CATEGORY) or problem.startswith(BODY_GATE_CATEGORY) or problem.startswith(LOCKFILE_GATE_CATEGORY)
+
+        if category_prefixed:
             blocking.append(problem)
         elif _WAIVABLE_C3_RE.match(problem):
             waivable.append(problem)
@@ -673,7 +676,7 @@ def body_problems(body: str) -> list[str]:
     # The comment-gate exception is validated here so a malformed one is
     # refused at merge time — before anything runs the comment gate — instead of
     # being discovered as "the gate still says no" with no explanation.
-    for grant_fn in (comment_waiver, artifact_waiver, body_waiver):
+    for grant_fn in (comment_waiver, artifact_waiver, body_waiver, lockfile_waiver):
         _grant, waiver_problems = grant_fn(body)
         problems.extend(waiver_problems)
 
@@ -1510,6 +1513,95 @@ def _pr_file_list(repo: str, pr: int, *, runner = None) -> tuple[list[str] | Non
 
     return paths, []
 
+LOCKFILE_GATE_CATEGORY = "lockfile-gate"
+#: The two files the same-day-pin rule is written across: the lockfile that
+#: carries the resolved ``@celestia-island/*`` versions, and the workspace file
+#: that carries the release window and its exemption list.
+LOCKFILE_GATE_FILES = ("pnpm-lock.yaml",)
+LOCKFILE_GATE_WORKSPACE = "pnpm-workspace.yaml"
+
+def lockfile_pin_problems(repo: str, pr: int, *, runner = None, head: str = "", branch: str = "", window_minutes: int | None = None) -> list[str]:
+    """Same-day ``@celestia-island/*`` pickups in this PR that carry no pin.
+
+    *Why this gate exists (L14394):* on 2026-12-04 three consecutive chest
+    commits piled onto a ``pnpm-lock.yaml`` that was already known-red — the
+    repo HAD a same-day-pin check, but it ran only from a ``push: master``
+    workflow, so the author never saw the signal before merging and the build
+    engine died for ~60 ticks. The rule was never missing; it was not on the
+    author's path. This is that path.
+
+    The scan itself lives in :mod:`celestia_devtools.lint.same_day_pins` (one
+    implementation, also driven by ``celestia-devtools same-day-pins`` and by
+    chest's workflow shim); this function owns the reachability question:
+
+    * a PR that touches no ``pnpm-lock.yaml`` is a LOUD SKIP — nothing can have
+      moved, and a silent pass would make the green line mean nothing;
+    * a tree without ``pnpm-workspace.yaml`` (no ``minimumReleaseAge``) carries
+      no release-age gate at all, so there is nothing to violate — also a loud
+      skip, never a red for a repository that never opted in;
+    * the pin list is read from the tree the merge is happening in. That is the
+      same tree whose ``pnpm-workspace.yaml`` the PR would have to change, so a
+      PASS here means the exemption really is on disk — L14394 warns explicitly
+      that a shell pnpm other than the engine's answers from its own cache and
+      a comparison against that false-GREENs, so the check parses the file and
+      asks the registry by name instead of trusting any ``pnpm`` on PATH.
+
+    The checkout is resolved exactly like the comment gate's
+    (:func:`_comment_gate_root`): the ``--repo`` hint's checkout first, the cwd
+    second, and a checkout that cannot prove it holds the PR head is REFUSED —
+    judging another commit's workspace file is the one failure mode this gate
+    cannot survive.
+    """
+    # py-style-ok: no-block-imports: lazy, the same contract as the other gates.
+    from celestia_devtools.lint import same_day_pins
+
+    problems: list[str] = []
+
+    if head:
+        paths, listing_problems = _pr_file_list(repo, pr, runner = runner)
+
+        if paths is None:
+            return listing_problems
+
+        if not any(path in LOCKFILE_GATE_FILES for path in paths):
+            print(f"⏭️  {LOCKFILE_GATE_CATEGORY}: #{pr} touches no {LOCKFILE_GATE_FILES[0]} — nothing can have moved")
+            return []
+
+    root, root_problems = _comment_gate_root(head, required = True, branch = branch, repo_hint = repo)
+
+    if root_problems:
+        return [problem.replace(f"{COMMENT_GATE_CATEGORY}:", f"{LOCKFILE_GATE_CATEGORY}:", 1) for problem in root_problems]
+
+    if root is None:
+        return [f"{LOCKFILE_GATE_CATEGORY}: cannot resolve a checkout to read {LOCKFILE_GATE_WORKSPACE} from — refusing rather than certifying a pin list it never read"]
+
+    workspace_file = Path(root) / LOCKFILE_GATE_WORKSPACE
+
+    if not workspace_file.is_file():
+        print(f"⏭️  {LOCKFILE_GATE_CATEGORY}: {root} carries no {LOCKFILE_GATE_WORKSPACE} — this tree has no release-age gate, nothing to pin")
+        return []
+
+    code, lines = same_day_pins.check(Path(root), emit = lambda line: print(f"   {line}"), window_minutes = window_minutes)
+
+    if code == 0:
+        for line in lines:
+            if line.startswith("ok:"):
+                print(f"✅ {LOCKFILE_GATE_CATEGORY}: {line.removeprefix('ok: ').strip()}")
+
+        return []
+
+    if code == 1:
+        missing = [pin for line in lines if "[MISSING PIN]" in line for pin in re.findall(r"(@celestia-island/[^\s\[]+)", line)]
+        problems.extend(f"{LOCKFILE_GATE_CATEGORY}: same-day pickup without an exact pin — {line}" for line in missing)
+        # The copy-pasteable fix, quoted from the scanner's own list so the two
+        # can never drift: one `add to minimumReleaseAgeExclude: - "<pin>"`
+        # line per missing pin, exactly the shape the workspace file takes.
+        problems.extend(f'{LOCKFILE_GATE_CATEGORY}: fix — add to minimumReleaseAgeExclude: - "{pin}"' for pin in missing)
+
+        return problems
+
+    return [f"{LOCKFILE_GATE_CATEGORY}: the pin check could not run — " + "; ".join(lines[:3])]
+
 def artifact_waiver(body: str) -> tuple[comment_grant | None, list[str]]:
     """Read the PR-body artifact-gate exception; ``(grant, problems)``.
 
@@ -1519,7 +1611,19 @@ def artifact_waiver(body: str) -> tuple[comment_grant | None, list[str]]:
     """
     return _gate_waiver(body, "artifact-gate-waiver")
 
-def _gate(repo: str, pr: int, expect_head: str | None, *, allow_cjk: bool, do_merge: bool, base: str = DEFAULT_BASE, runner = None, waiver: str | Path | None = None, comment_gate: bool = True, artifact_drift: bool = True, body_gate: bool = True) -> int:
+def lockfile_waiver(body: str) -> tuple[comment_grant | None, list[str]]:
+    """Read the PR-body lockfile-gate exception; ``(grant, problems)``.
+
+    Same contract as :func:`comment_waiver` — one entry, a real reason, prose
+    only — under a token of its own, so waiving one gate is never a side effect
+    of waiving the other. Deliberately present even though a missing pin has no
+    legitimate exception: the alternative is a refusal with no escape hatch at
+    all, and the honesty of the channel is what makes an exception visible in
+    the PR the maintainer reads.
+    """
+    return _gate_waiver(body, "lockfile-gate-waiver")
+
+def _gate(repo: str, pr: int, expect_head: str | None, *, allow_cjk: bool, do_merge: bool, base: str = DEFAULT_BASE, runner = None, waiver: str | Path | None = None, comment_gate: bool = True, artifact_drift: bool = True, body_gate: bool = True, lockfile_gate: bool = True) -> int:
     status, data, stderr = gh_api(f"repos/{repo}/pulls/{pr}", runner = runner)
 
     if status != 200:
@@ -1615,6 +1719,31 @@ def _gate(repo: str, pr: int, expect_head: str | None, *, allow_cjk: bool, do_me
             # certifies nothing (round 2 of this PR).
             print(f"⏭️  {ARTIFACT_GATE_CATEGORY}: SKIPPED by --no-artifact-gate on #{pr} — no contract/binding comparison ran")
 
+    # The lockfile gate is the fourth member of the family, and it rides the
+    # same channel for the same structural reason: `gated` is the list
+    # `split_waivable` never sees, so the signed `--waiver` file cannot reach
+    # it either. Its own category prefix keeps it out of the waivable set in
+    # `split_waivable` (the callee-side guard — see that function), and its
+    # exception channel is the PR-body `lockfile-gate-waiver:` entry, exactly
+    # like the comment / body / artifact gates.
+    lockfile_grant, _lockfile_waiver_problems = lockfile_waiver(data.get("body") or "")
+
+    if lockfile_gate:
+        payload_head = (data.get("head") or {}).get("sha") or ""
+        payload_branch = (data.get("head") or {}).get("ref") or ""
+        lockfile_problems_found = lockfile_pin_problems(repo, pr, runner = runner, head = payload_head, branch = payload_branch)
+
+        if lockfile_problems_found and (lockfile_grant is not None):
+            print(f"🔓 {LOCKFILE_GATE_CATEGORY}-waiver (PR body): {lockfile_grant.entry!r} — reason: {lockfile_grant.reason}")
+            print(f"   suppressed {len(lockfile_problems_found)} {LOCKFILE_GATE_CATEGORY} refusal(s); the signed --waiver file never covers this gate")
+        else:
+            gated.extend(lockfile_problems_found)
+    else:
+        if lockfile_grant is not None:
+            print(f"🔓 {LOCKFILE_GATE_CATEGORY}-waiver declared but the gate was skipped (--no-lockfile-gate)")
+        else:
+            print(f"⏭️  {LOCKFILE_GATE_CATEGORY}: SKIPPED by --no-lockfile-gate on #{pr} — no same-day-pin comparison ran")
+
     problems = [*problems, *gated]
 
     if problems:
@@ -1642,6 +1771,7 @@ def _gate(repo: str, pr: int, expect_head: str | None, *, allow_cjk: bool, do_me
     # authority on what the squash is called.
     trailers = _pull_trailers(repo, pr, runner)
     payload = {"merge_method": "squash", "sha": head}
+
     if trailers:
         # Body only: GitHub always prefixes the title ("<title> (#N)") itself,
         # and a title inside commit_message came out twice on #332.
@@ -1713,7 +1843,6 @@ def _gate(repo: str, pr: int, expect_head: str | None, *, allow_cjk: bool, do_me
 
 _TRAILER_PREFIXES = ("Co-authored-by:", "Signed-off-by:", "Acked-by:", "Reviewed-by:", "Tested-by:")
 
-
 def _pull_trailers(repo: str, pr: int, runner) -> list[str]:
     """Trailer lines from every commit on the PR, deduplicated, in order.
 
@@ -1727,14 +1856,19 @@ def _pull_trailers(repo: str, pr: int, runner) -> list[str]:
     # `gh_api` wraps a non-object JSON body as {"_raw": <value>}; a commit list
     # is an array, so that is where it is.
     commits = response.get("_raw") if isinstance(response, dict) else None
-    if status != 200 or not isinstance(commits, list):
+
+    if (status != 200) or not isinstance(commits, list):
         return []
+
     seen: set[str] = set()
     trailers: list[str] = []
+
     for entry in commits:
         message = ((entry.get("commit") or {}).get("message") or "").strip()
+
         if not message:
             continue
+
         # Every line of the message, not git's contiguous tail block. This is
         # attribution collection, not trailer parsing: the family's commit shape
         # is `Co-authored-by` / `AI-generated with …` / `Signed-off-by`, and the
@@ -1744,11 +1878,12 @@ def _pull_trailers(repo: str, pr: int, runner) -> list[str]:
         # one does not begin with it.
         for line in message.splitlines():
             stripped = line.strip()
-            if stripped.startswith(_TRAILER_PREFIXES) and stripped not in seen:
+
+            if stripped.startswith(_TRAILER_PREFIXES) and (stripped not in seen):
                 seen.add(stripped)
                 trailers.append(stripped)
-    return trailers
 
+    return trailers
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog = "celestia-devtools pr-merge-gate", description = "Pre-squash-merge gate: title / head / verify-record checks + guarded squash.")
@@ -1765,9 +1900,10 @@ def main(argv: list[str] | None = None) -> int:
         sp.add_argument("--no-comment-gate", dest = "comment_gate", action = "store_false", help = "skip the behaviour-claim comment gate (break-glass: the ONLY " "supported exception is the PR-body " "`comment-gate-waiver: <reason>` entry, which needs no flag)")
         sp.add_argument("--no-artifact-gate", dest = "artifact_drift", action = "store_false", help = "skip the WIT-vs-bindings drift gate (the ONLY supported exception is the PR-body `artifact-gate-waiver: <reason>` entry, which needs no flag)")
         sp.add_argument("--no-body-gate", dest = "body_gate", action = "store_false", help = "skip the PR-body prose gate (break-glass: the ONLY supported exception is the PR-body `body-gate-waiver: <reason>` entry, which needs no flag)")
+        sp.add_argument("--no-lockfile-gate", dest = "lockfile_gate", action = "store_false", help = "skip the same-day-pin lockfile gate (break-glass: the ONLY supported exception is the PR-body `lockfile-gate-waiver: <reason>` entry, which needs no flag)")
 
     args = parser.parse_args(argv)
-    return _gate(args.repo, args.pr, args.expect_head, allow_cjk = args.allow_cjk, do_merge = args.cmd == "merge", base = args.base, waiver = args.waiver, comment_gate = args.comment_gate, artifact_drift = args.artifact_drift, body_gate = args.body_gate)
+    return _gate(args.repo, args.pr, args.expect_head, allow_cjk = args.allow_cjk, do_merge = args.cmd == "merge", base = args.base, waiver = args.waiver, comment_gate = args.comment_gate, artifact_drift = args.artifact_drift, body_gate = args.body_gate, lockfile_gate = args.lockfile_gate)
 
 if __name__ == "__main__":
     raise SystemExit(main())
