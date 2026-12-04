@@ -182,7 +182,7 @@ class test_include_path:
 class test_module_run:
     def test_python_m_invocation(self):
         """`python -m celestia_devtools --version` should work."""
-        result = subprocess.run([sys.executable, "-m", "celestia_devtools", "--version"], capture_output = True, text = True)
+        result = subprocess.run([sys.executable, "-m", "celestia_devtools", "--version"], capture_output = True, text = True, encoding = "utf-8", errors = "replace")
         assert result.returncode == 0
         assert "celestia-devtools" in result.stdout
 
@@ -242,7 +242,7 @@ class test_module_main_guard:
         src = Path(__file__).resolve().parents[1] / "src"
         env = dict(os.environ)
         env["PYTHONPATH"] = f"{src}{os.pathsep}{env['PYTHONPATH']}" if env.get("PYTHONPATH") else str(src)
-        return subprocess.run([sys.executable, "-m", "celestia_devtools.core.cli", *args], capture_output = True, text = True, timeout = 60, env = env)
+        return subprocess.run([sys.executable, "-m", "celestia_devtools.core.cli", *args], capture_output = True, text = True, encoding = "utf-8", errors = "replace", timeout = 60, env = env)
 
     def test_module_run_dispatches_a_real_command(self):
         result = self._run_module("--version")

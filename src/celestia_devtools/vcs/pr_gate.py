@@ -1103,7 +1103,7 @@ def _git_toplevel(candidate: Path) -> str | None:
     """
 
     try:
-        probe = subprocess.run(["git", "-C", str(candidate), "rev-parse", "--show-toplevel"], capture_output = True, check = False, text = True)
+        probe = subprocess.run(["git", "-C", str(candidate), "rev-parse", "--show-toplevel"], capture_output = True, check = False, text = True, encoding = "utf-8", errors = "replace")
     except FileNotFoundError:
         # git missing from PATH — raise the precise type so the resolver's
         # environment-refusal keeps saying "not found on PATH" (round 8).
@@ -1256,7 +1256,7 @@ def _has_remote(root: str) -> bool:
     """True when ``root`` has an ``origin`` remote."""
 
     try:
-        probe = subprocess.run(["git", "-C", root, "remote"], capture_output = True, check = False, text = True)
+        probe = subprocess.run(["git", "-C", root, "remote"], capture_output = True, check = False, text = True, encoding = "utf-8", errors = "replace")
     except (OSError, ValueError):
         return False
 
@@ -1344,7 +1344,7 @@ def _remote_refspec(root: str) -> str:
     """
 
     try:
-        probe = subprocess.run(["git", "-C", root, "config", "--get-all", "remote.origin.fetch"], capture_output = True, check = False, text = True)
+        probe = subprocess.run(["git", "-C", root, "config", "--get-all", "remote.origin.fetch"], capture_output = True, check = False, text = True, encoding = "utf-8", errors = "replace")
     except (OSError, ValueError):
         return "unknown"
 

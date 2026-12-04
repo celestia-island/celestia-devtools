@@ -180,7 +180,28 @@ COMMANDS: dict[str, str] = {"cache-guard": "celestia_devtools.build.cache_guard"
 def _print_help(file = None) -> None:
     print(__doc__, file = file or sys.stdout)
 
+def _utf8_stdio() -> None:
+    """Make stdout/stderr UTF-8 regardless of the console's code page.
+
+    On a Chinese Windows console (GBK) a single emoji or a non-GBK code point
+    in a printed line raised UnicodeEncodeError and killed the command
+    mid-report: `pr-merge-gate` printed "⏭️ artifact-drift: no WIT …" and
+    died before printing the refusals that followed it. `radar.py` already
+    reconfigured its own streams; the shared entry point now does it for every
+    command. `errors="replace"` keeps a report readable when a path cannot be
+    encoded instead of aborting it.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            try:
+                reconfigure(encoding = "utf-8", errors = "replace")
+            except (ValueError, OSError):  # a replaced stream without a codec
+                pass
+
+
 def main(argv: Sequence[str] | None = None) -> int:
+    _utf8_stdio()
     args = list(argv if argv is not None else sys.argv[1:])
 
     if not args or (args[0] in ("-h", "--help", "help")):
