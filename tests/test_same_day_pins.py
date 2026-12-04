@@ -32,7 +32,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from celestia_devtools.core.cli import COMMANDS
 from celestia_devtools.lint import same_day_pins
-from celestia_devtools.lint.same_day_pins import check, lock_celestia_versions, lock_celestia_versions_text, packages_section, parse_workspace, prune_candidates
+from celestia_devtools.lint.same_day_pins import _selector_pins, check, lock_celestia_versions, lock_celestia_versions_text, packages_section, parse_workspace, prune_candidates
 
 WORKSPACE = """packages:
   - 'packages/webui'
@@ -104,6 +104,9 @@ def _offline(monkeypatch):
     """Every test runs against the seam; nothing here touches the network."""
     monkeypatch.setattr(same_day_pins, "_fetch_json", None)
 
+def _combined_selector_workspace() -> str:
+    return "minimumReleaseAge: 1440\nminimumReleaseAgeExclude:\n  - '@celestia-island/hikari@0.55.34 || 0.55.53 || 0.55.543'\n  - '@celestia-island/hikari'\n  - \"@celestia-island/kirino@0.7.5\"\n"
+
 class test_parsing:
     def test_every_quoting_form_is_read(self, tmp_path):
         # MUT:quote-forms — the strip-the-trailing-quote shape needs a closing
@@ -112,6 +115,29 @@ class test_parsing:
         window, exclude = parse_workspace(_tree(tmp_path) / "pnpm-workspace.yaml")
         assert window == 1440
         assert exclude == {"@celestia-island/hikari@0.55.532", "@celestia-island/kirino", "unquoted-pin@1.0.0"}
+
+    def test_a_combined_selector_contributes_every_pin(self, tmp_path):
+        # MUT:combined-selector — wowsp keeps one exclude line with fifty-six
+        # versions joined by `||`, ayane another; read as one string, the
+        # freshly appended version came back MISSING PIN and the lockfile gate
+        # refused a PR whose pin pnpm itself accepts (wowsp #2166, the gate's
+        # first live run). The bare-family-name prefix must carry over to each
+        # version-only segment, and a scoped name's own `@` must survive.
+        path = tmp_path / "pnpm-workspace.yaml"
+        path.write_text(_combined_selector_workspace(), encoding = "utf-8")
+        window, exclude = parse_workspace(path)
+        assert window == 1440
+        assert exclude == {"@celestia-island/hikari@0.55.34", "@celestia-island/hikari@0.55.53", "@celestia-island/hikari@0.55.543", "@celestia-island/hikari", "@celestia-island/kirino@0.7.5"}
+
+    def test_a_combined_selector_names_its_own_package_per_segment(self, tmp_path):
+        # MUT:mixed-selector — a segment that carries a full `name@version`
+        # is taken verbatim; only version-only segments inherit the first
+        # segment's package name. A bare-family-name FIRST segment lends
+        # nothing (there is no version to inherit from): the inert result is
+        # documented on `_selector_pins`, not matched by the gate.
+        assert _selector_pins("a@1 || b@2 || 3") == {"a@1", "b@2", "a@3"}
+        assert _selector_pins("@celestia-island/hikari@0.55.543") == {"@celestia-island/hikari@0.55.543"}
+        assert _selector_pins("@celestia-island/hikari || 0.55.543") == {"@celestia-island/hikari", "@0.55.543"}
 
     def test_a_workspace_without_a_window_is_an_error(self, tmp_path):
         path = tmp_path / "pnpm-workspace.yaml"

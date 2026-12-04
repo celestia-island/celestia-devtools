@@ -140,9 +140,52 @@ def parse_workspace_text(text: str, *, label: str = WORKSPACE_FILE) -> tuple[int
             pin = re.match(r"""^[ \t]+-\s*(?:"([^"]+)"|'([^']+)'|([^#\s]+))\s*(?:#.*)?$""", line)
 
             if pin:
-                exclude.add(next(group for group in pin.groups() if group is not None).strip())
+                exclude.update(_selector_pins(next(group for group in pin.groups() if group is not None).strip()))
 
     return window_min, exclude
+
+def _selector_pins(entry: str) -> set[str]:
+    """Every exact pin one exclude entry names.
+
+    pnpm accepts a combined selector — ``'@celestia-island/hikari@0.55.34 ||
+    0.55.53 || 0.55.543'`` — in which every ``||``-separated segment is a pin
+    in its own right, and the bare-family-name prefix carries over to each
+    version-only segment. wowsp keeps one such line with fifty-six versions and
+    ayane another; reading the entry as one string reported the freshly
+    appended version as ``MISSING PIN`` and refused a PR whose pin pnpm itself
+    accepts (wowsp #2166, the first live run of the lockfile gate). A bare
+    family name stays what it was — one entry, no version — because the gate
+    treats it as a non-pin anyway (chest #2936 R2: the bare name does not
+    exempt a same-day pickup). One edge is real: a segment that carries its
+    own ``name@version`` is taken verbatim, so ``a@1 || b@2 || 3`` is
+    ``{a@1, b@2, a@3}`` — the version-only tail inherits the FIRST segment's
+    package. A bare family name as the first segment cannot occur in pnpm
+    (a version-only segment would belong to no package and the workspace is
+    rejected before any gate reads it); should it ever arrive, the tail comes
+    back as ``'@0.55.543'`` — an inert string that never matches — and the
+    test pins that so the shape stays documented rather than surprising.
+    """
+    entry = entry.strip()
+
+    if "||" not in entry:
+        return {entry}
+
+    first, *rest = (part.strip() for part in entry.split("||"))
+    pins = {first}
+
+    # A scoped name carries its own ``@`` — rsplit, not split.
+    if "@" in first:
+        name = first.rsplit("@", 1)[0] + "@"
+
+        for part in rest:
+            if part and ("@" not in part):
+                pins.add(name + part)
+            elif part:
+                pins.add(part)
+    else:
+        pins.update(part for part in rest if part)
+
+    return pins
 
 def packages_section(text: str) -> str:
     """The ``packages:`` part of a pnpm lockfile, and nothing else.
