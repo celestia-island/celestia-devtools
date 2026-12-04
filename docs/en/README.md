@@ -65,9 +65,9 @@ every command is catalogued in the [CLI reference](./reference/cli.md).
 
 **English** is the canonical documentation. Translated landing summaries
 exist for 简体中文, 繁體中文, 日本語, 한국어, Français, Español,
-Русский and العربية — every page carries all languages; switch with the
-language control in the site header. Translations are summaries: they say so
-explicitly, and depth lives here.
+Русский and العربية — pick a language with the control in the site header
+(the English tree has the full depth). Translations are summaries: they say
+so explicitly, and depth lives here.
 
 ## License
 
