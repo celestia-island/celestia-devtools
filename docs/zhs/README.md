@@ -14,7 +14,7 @@
 
 <div align="center">
 
-[English(../) ·
+[English](../) ·
 **简体中文** ·
 [繁體中文](../zht/) ·
 [日本語](../ja/) ·
