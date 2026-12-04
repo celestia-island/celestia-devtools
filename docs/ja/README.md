@@ -1,35 +1,39 @@
+<!-- markdownlint-disable MD033 MD041 MD036 -->
 <p align="center"><img src="https://raw.githubusercontent.com/celestia-island/celestia-island.github.io/main/res/logos/celestia.webp" alt="celestia-devtools" width="200" /></p>
 
-<h1 align="center">celestia-devtools</h1>
+<h1 align="center">Celestia Devtools</h1>
 
-<p align="center"><strong>Celestia エコシステム向けの共有ビルド・開発ツールスクリプト</strong></p>
+<p align="center"><strong>並行して動く多数の AI agents のための機械的規律レイヤー</strong></p>
 
 <div align="center">
 
-[![License: SySL](https://img.shields.io/badge/license-SySL%201.0-blue)](../../LICENSE)
+[![License: SySL](https://img.shields.io/badge/license-SySL%201.0-blue)](https://github.com/celestia-island/celestia-devtools/blob/master/LICENSE)
 [![GitHub](https://img.shields.io/badge/github-celestia--island%2Fcelestia--devtools-blue)](https://github.com/celestia-island/celestia-devtools)
 
 </div>
 
 <div align="center">
 
-[English](../en/README.md) ·
-[简体中文](../zhs/README.md) ·
-[繁體中文](../zht/README.md) ·
+[English(../) ·
+[简体中文](../zhs/) ·
+[繁體中文](../zht/) ·
 **日本語** ·
-[한국어](../ko/README.md) ·
-[Français](../fr/README.md) ·
-[Español](../es/README.md) ·
-[Русский](../ru/README.md) ·
-[العربية](../ar/README.md)
+[한국어](../ko/) ·
+[Français](../fr/) ·
+[Español](../es/) ·
+[Русский](../ru/) ·
+[العربية](../ar/)
 
 </div>
 
-## 概要
+`celestia-devtools` は celestia-island ファミリーの共有ビルド・開発ツールキットであり、より重要なことに、その**規律レイヤー**です。ファミリー全体は、共有マシン上で並行して走る大量の AI agent セッションによって共同開発されており、そこでの事故はほとんどすべて並行性の事故です。2 つの debug ビルドが同じ CDP ポートを奪い合う、あるセッションが別のレーンの PR 本文を上書きする、「検証済み」チェックが fleet の半分に対して空転したまま通過する。人間はそれを見きれないため、ルールは**ツール**の形で出荷されます——git フック、ローカルゲート、監査ツール、身元検証つきのプロセス契約。
 
-`celestia-devtools` は、Celestia エコシステム向けの共有ビルド・開発ツールスクリプトをまとめた Python ツールキットです。開発ツールを個別の crate から切り離し、`entelecheia`、`shittim-chest`、`evernight` などのリポジトリから justfile 経由で利用されます。
+justfile 経由で `entelecheia`、`shittim-chest`、`evernight` などのリポジトリから利用され、2 つの動作環境で機能します：
 
-cargo キャッシュ管理（`cache-guard`）、Markdown フォーマット（`format-markdown`）、オフラインビルド用依存関係の事前取得（`prefetch`）、クロスコンパイルの前提チェック（`check-cross-deps`）、汎用 sibling crate の位置特定（`locate`）を提供します。
+| エディション | 規律は誰が保証するか | まずはこちら |
+| --- | --- | --- |
+| **汎用 harness エディション** | ツール自体 + agent の自律——ただで手に入るものは何もありません：フックをインストールし、ゲートを実行してください | [クイックスタート（汎用 harness）](../getting-started/harness-edition.md) |
+| **Entelecheia エディション** | プラットフォームランタイムにはすでにコンテナ分離・リソース制限・セキュリティの縦深・監査つきの自己反復が備わっており、ツールキットはリポジトリが依然として自ら答えるべき部分をカバーします | [クイックスタート（entelecheia）](../getting-started/entelecheia-edition.md) |
 
 > 現在も開発中であり、コマンドや recipe は今後変更される可能性があります。
 
@@ -42,101 +46,30 @@ pip install -e .
 # または git からインストール
 pip install git+https://github.com/celestia-island/celestia-devtools.git
 
-# 統合 CLI
-celestia-devtools cache-guard .        # cargo target/ のディスク使用量を管理
-celestia-devtools format-markdown .    # Markdown ファイルのフォーマットと検査
-celestia-devtools prefetch .           # オフラインビルド用に依存関係を事前取得
-celestia-devtools check-cross-deps     # クロスコンパイルの前提条件を確認
-celestia-devtools locate               # celestia-island crate のチェックアウトを特定
-celestia-devtools commit-msg-lint check .git/COMMIT_EDITMSG  # コミットメッセージを検査
-celestia-devtools hook install         # 組織の commit-msg フックをインストール
+# 共有 justfile recipe を stage し、commit-msg フックをインストール
+celestia-devtools init
+
+# コマンド 1 つで CI のチェックリストをローカルに再現
+celestia-devtools gate
 ```
 
-## justfile 連携
+## ドキュメントの構成
 
-共有 recipe は `common.just` にあり、各リポジトリの gitignore 済み `.just/` ディレクトリに**オンデマンドで** stage されます。コミット対象ではないため、リポジトリ間でのズレや重複が発生しません（`gradlew` 式のリポジトリごとのコピーは廃止しました）。
+- **なぜ**（[agents at scale](../why/agents-at-scale.md)）——各ゲートを形づくった並行性の失敗パターンと、その背後にある実際の事故。
+- **クイックスタート**（[quickstart](../getting-started/quickstart.md)）——インストール、`init`、フック、最初のゲート。
+- **ガイド**（[justfile](../guides/justfile.md)）——日々の操作面：共有 justfile recipe、開発ゲートウェイ環境、アプリごとのポート割り当て、デスクトップアプリの駆動、使い捨ての e2e サンドボックス。
+- **規律**（[commit governance](../discipline/commit-governance.md)）——強制のレイヤー：コミットガバナンス、ローカルゲート、スタイルチェッカー、コンテンツゲート（文字列リテラル / P0 台帳 / ドメイン漏れ / TypeScript エスケープ）。
+- **CI**（[workflows](../ci/workflows.md)）——再利用可能な workflow、サプライチェーンのピン留め、fleet 監査。
+- **運用**（[judge-fleet](../operations/judge-fleet.md)）——fleet 判定、リリースノート、ブランドロゴ、本番デプロイ。
+- **リファレンス**（[CLI reference](../reference/cli.md)）——全コマンドを 1 つの表に。
 
-リポジトリで `celestia-devtools init` を実行すると、`.just/celestia-devtools.just` を stage し、`.gitignore` に `/.just/` を追記し、commit-msg フックをインストールして、import 行を表示します。justfile の先頭付近に以下を追加します：
+## このページについて
 
-```just
-set shell := ["bash", "-c"]
-set windows-shell := ["bash.exe", "-c"]   # Git Bash。Windows では必須
-set unstable
-set lists
-
-import? "./.just/celestia-devtools.just"   # `?` = オプション：stage 前でも解析可能
-```
-
-さらに `fetch` recipe を追加し、誰でも共有ファイルを（再）stage できるようにします：
-
-```just
-[script('bash')]
-fetch URL='':
-    #!/usr/bin/env bash
-    set -euo pipefail
-    out=.just/celestia-devtools.just; mkdir -p .just
-    if command -v celestia-devtools >/dev/null 2>&1; then cp "$(celestia-devtools include-path)" "$out"
-    else curl -fsSL "https://raw.githubusercontent.com/celestia-island/celestia-devtools/dev/src/celestia_devtools/common.just" -o "$out"; fi
-```
-
-`import?`（オプション import）により、stage 前の新規チェックアウトでも justfile を解析でき、自身の recipe は常に動作します。`just fetch`（または `celestia-devtools init`）を実行して共有 recipe を stage してください——`cache-guard`、`fmt-markdown`、`prefetch`、`cross-check`、`locate`、`pglite`、`wsl-ensure`、`dev-watch` など。すべての recipe は上書き可能です——`import?` 行の後に再定義してください。
-
-**Windows の注意：** `bash` が WSL に解決される場合（`just windows-shell-check` が乗っ取りを報告）、Git の `usr/bin` を PATH の先頭に追加します：
-
-```powershell
-[Environment]::SetEnvironmentVariable('PATH','C:\Program Files\Git\usr\bin;' + $env:PATH,'User')
-```
-
-## コミットメッセージガバナンス
-
-`celestia-devtools` は組織の gitmoji 規約を強制します——すべてのコミットと PR マージは gitmoji で始まり、英大文字を使用し、ピリオド（`.`）で終わる必要があります。完全なルールセットは `celestia-devtools commit-msg-lint check --help` を参照してください。
-
-### なぜ必要か？
-
-`gh pr merge --squash --subject "..."` はすべての検証をバイパスします——入力した subject がそのままマージコミットになります。ゲートがないと、不適切なメッセージがすり抜けてしまいます。
-
-### ローカル保護（推奨）
-
-`pip install celestia-devtools` の後、リポジトリで `celestia-devtools init` を実行します。これにより、`git commit` 時に不適切なメッセージを拒否する `commit-msg` フックがインストールされます。
-
-PR マージ保護のために、`~/.bashrc` にシェル関数を追加します：
-
-```bash
-gh() { celestia-devtools gh "$@"; }
-```
-
-`source ~/.bashrc` の後、`gh pr merge` は実際の `gh` バイナリに転送する前に subject を検証します。その他のコマンド（`gh pr list`、`gh issue`、`gh repo` など）はそのまま通過します。`/usr/bin/gh` の実際のバイナリは決して変更されません。
-
-CI や非インタラクティブシェル（`.bashrc` が読み込まれない環境）では、プロキシを直接使用します：
-
-```bash
-celestia-devtools gh pr merge --squash --subject "🐛 Fix the bug." --repo owner/repo
-```
-
-### CI 保護（オプション、オプトイン）
-
-GitHub Actions による自動 PR 検証を追加するには：
-
-```bash
-celestia-devtools init --with-workflows
-```
-
-これにより `.github/workflows/commit-msg-lint.yml` が生成されます。コミットしてプッシュしてください。
-
-強制するには、デフォルトブランチでブランチ保護を有効にします：GitHub Settings → Branches → "Require status checks to pass before merging" → `lint-commits / Lint commit messages` を選択します。
-
-> **注意：** プライベートリポジトリでブランチ保護を使用するには GitHub Team（$4/月）が必要です。パブリックリポジトリは無料です。
-
-### すべてのコマンド
-
-| コマンド | 目的 |
-| --- | --- |
-| `celestia-devtools init` | justfile のステージング + commit-msg フックのインストール |
-| `celestia-devtools init --with-workflows` | CI ワークフローも生成（オプトイン） |
-| `celestia-devtools commit-msg-lint check --subject "..."` | メッセージ文字列の検証 |
-| `celestia-devtools pr-merge --subject "..." --squash` | 検証後にマージ（スタンドアロン） |
-| `celestia-devtools gh pr merge --subject "..."` | 透過的 gh プロキシ |
+**英語が唯一の権威あるドキュメントです**；本ページは要約です。翻訳済みの詳細ページ：
+[ビルドのトラブルシューティング](./build-troubleshooting.md) ·
+[コミットメッセージ規約](./commit-message-convention.md) ·
+[ダイアグラムポリシー](./diagram-policy.md)。
 
 ## ライセンス
 
-[Synthetic Source License (SySL), Version 1.0](../../LICENSE) の下でライセンスされます。
+[Synthetic Source License (SySL), Version 1.0](https://github.com/celestia-island/celestia-devtools/blob/master/LICENSE) の下でライセンスされます。

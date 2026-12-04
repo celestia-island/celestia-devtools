@@ -59,7 +59,7 @@ class test_command_registry:
         # Both are stdlib-only and neither is an identity plane.
         # Added 2026-11-25: release lane audit — reconciles a repository's git
         # tags against the versions its registries publish (the hikari 0.55
-        # drift; docs/agent-workflow-convention.md rule 4).
+        # drift; docs/en/guides/agent-workflow.md rule 4).
         # Added 2026-12-03: brand-logos — the "each repo keeps no logo copy"
         # rule as a build-time tool (sibling checkout first, network second,
         # lock per slug).

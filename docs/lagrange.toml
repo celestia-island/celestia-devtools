@@ -1,0 +1,9 @@
+[site]
+title = "Celestia Devtools"
+description = "Mechanical discipline for developing the Celestia fleet with many concurrent AI agents"
+
+cname = "dev.docs.celestia.world"
+
+[languages]
+default = "en"
+order = ["en", "zhs", "zht", "ja", "ko", "fr", "es", "ru", "ar"]
