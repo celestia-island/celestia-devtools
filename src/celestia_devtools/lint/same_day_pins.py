@@ -144,7 +144,6 @@ def parse_workspace_text(text: str, *, label: str = WORKSPACE_FILE) -> tuple[int
 
     return window_min, exclude
 
-
 def _selector_pins(entry: str) -> set[str]:
     """Every exact pin one exclude entry names.
 
@@ -157,23 +156,34 @@ def _selector_pins(entry: str) -> set[str]:
     accepts (wowsp #2166, the first live run of the lockfile gate). A bare
     family name stays what it was — one entry, no version — because the gate
     treats it as a non-pin anyway (chest #2936 R2: the bare name does not
-    exempt a same-day pickup).
+    exempt a same-day pickup). Two edges are deliberate: a first segment
+    that is a bare family name does NOT lend its name to the version-only
+    segments after it (there is no version to inherit from, so the result is
+    ``'@0.55.543'`` — an inert string the gate never matches; pnpm does not
+    accept that shape either), and a segment that carries its own
+    ``name@version`` is taken verbatim, so ``a@1 || b@2 || 3`` is
+    ``{a@1, b@2, a@3}``.
     """
     entry = entry.strip()
+
     if "||" not in entry:
         return {entry}
+
     first, *rest = (part.strip() for part in entry.split("||"))
     pins = {first}
+
     # A scoped name carries its own ``@`` — rsplit, not split.
     if "@" in first:
         name = first.rsplit("@", 1)[0] + "@"
+
         for part in rest:
-            if part and "@" not in part:
+            if part and ("@" not in part):
                 pins.add(name + part)
             elif part:
                 pins.add(part)
     else:
         pins.update(part for part in rest if part)
+
     return pins
 
 def packages_section(text: str) -> str:
