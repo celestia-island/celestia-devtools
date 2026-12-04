@@ -1607,6 +1607,11 @@ def lockfile_pin_problems(repo: str, pr: int, *, runner = None, head: str = "", 
     return [f"{LOCKFILE_GATE_CATEGORY}: the pin check could not run — " + "; ".join(out.lines[:3])]
 
 def _head_blob(root: str, head: str, name: str, *, absent_is_empty: bool = False) -> str:
+    # An empty head means "whatever HEAD is" — the only caller that passes one
+    # is a caller without a payload (the workspace canary against a fixture
+    # repository). Naming it explicitly keeps `git cat-file -e ^{commit}` from
+    # being handed an empty object name.
+    head = head or "HEAD"
     """The PR head's copy of *root*'s ``name``, straight out of git.
 
     ``git show <head>:<name>`` reads the COMMITTED object, so an uncommitted or
