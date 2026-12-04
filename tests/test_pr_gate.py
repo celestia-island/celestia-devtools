@@ -1971,8 +1971,13 @@ class test_lockfile_gate:
         The head rolls the lockfile to 0.55.538 with NO pin; the working tree is
         then put back to the pinned 0.55.532 shape — the state a checkout sits
         in while someone reviews an earlier commit. A gate that reads the disk
-        says "all pinned" here. MUT:lockfile-head-snapshot — replace the
-        ``git show <head>:`` reader with the disk and this case goes green.
+        says "all pinned" here, so the head reader is the only thing that reds.
+
+        MUT:lockfile-head-snapshot — replacing the ``git show <head>:`` reader
+        with the disk makes THIS case and its mirror (`…_when_the_head_itself_is
+        _pinned`) both FAIL: the pair is red-in-red, each one certifying that its
+        own side (head / disk) is the deciding one. Neither ever goes green
+        under that mutation; the pair going 2-failed is the signal.
         """
         root, head = self._repo(tmp_path, monkeypatch, pinned = False)
         self._pretend_published_now(monkeypatch)
@@ -2051,6 +2056,23 @@ class test_lockfile_gate:
         self._pretend_published_now(monkeypatch)
         assert _gate("o/r", 1, head, allow_cjk = False, do_merge = False, runner = self._runner(head), lockfile_gate = False) == 0
         assert "SKIPPED by --no-lockfile-gate" in capsys.readouterr().out
+
+    def test_a_head_object_outside_the_checkout_refuses_not_skips(self, tmp_path, monkeypatch):
+        """R3 S3-a: `_head_blob`'s OWN read failure, not the resolver's.
+
+        A path that exists on disk but is not in the (missing) commit makes git
+        say "exists on disk, but not in <sha>" — a message the skip test must
+        not mistake for "this head does not carry the file". The probe on the
+        commit object makes the two answers distinct; MUT:head-object-probe —
+        dropping `git cat-file -e` turns the missing object into an empty skip.
+        """
+        root, _head = self._repo(tmp_path, monkeypatch, pinned = True)
+
+        with pytest.raises(OSError, match = "is not a commit this checkout has"):
+            pr_gate_module._head_blob(str(root), "b" * 40, "pnpm-workspace.yaml", absent_is_empty = True)
+
+        # ... while a real commit that never carried the file is still a quiet skip.
+        assert pr_gate_module._head_blob(str(root), _head, "not-in-this-commit.yaml", absent_is_empty = True) == ""
 
     def test_a_head_the_checkout_does_not_contain_refuses(self, tmp_path, monkeypatch, capsys):
         # Fail closed: a checkout that cannot produce the head's files must not

@@ -121,10 +121,14 @@ class test_parsing:
             parse_workspace(path)
 
     def test_only_the_packages_section_is_read(self, tmp_path):
-        # MUT:packages-section — scanning the whole file reads the importers'
-        # BARE names and never checks their real `version:` line, so a same-day
-        # kirino pickup would sail through (and the bare name costs a pointless
-        # registry request that can never have a publish time).
+        # MUT:packages-section — the PRE-FIX shape, a whole-file `'<name>':`
+        # scan (no section slice, no indent anchor), reads the importers' BARE
+        # names and never checks their real `version:` line, so a same-day
+        # kirino pickup would sail through (and each bare name costs a registry
+        # request that can never have a publish time). Removing only the
+        # section slice keeps the indent anchor and stays green: pnpm 11 writes
+        # the package keys at the same 3 spaces an unquoted importers map sits
+        # at, so a SECTION-only mutation is not detectable from this fixture.
         pins = lock_celestia_versions(_tree(tmp_path) / "pnpm-lock.yaml")
         assert "@celestia-island/hikari@0.55.538" in pins
         # Indent-anchored at 3: the importers' map is deeper, so it can never

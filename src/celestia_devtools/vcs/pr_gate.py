@@ -532,7 +532,7 @@ def split_waivable(problems: list[str]) -> tuple[list[str], list[str]]:
     for problem in problems:
         # The lockfile gate joins the family R2: its refusals are as structural
         # as the comment gate's, so the signed --waiver file cannot reach them.
-        if problem.startswith(COMMENT_GATE_CATEGORY) or problem.startswith(BODY_GATE_CATEGORY) or problem.startswith(LOCKFILE_GATE_CATEGORY):
+        if (problem.startswith(COMMENT_GATE_CATEGORY) or problem.startswith(BODY_GATE_CATEGORY) or problem.startswith(LOCKFILE_GATE_CATEGORY)):
             blocking.append(problem)
         elif _WAIVABLE_C3_RE.match(problem):
             waivable.append(problem)
@@ -1615,16 +1615,26 @@ def _head_blob(root: str, head: str, name: str, *, absent_is_empty: bool = False
     (reported as a loud skip) and for the lockfile "no resolutions" (reported
     in the ``ok: 0 celestia entries`` summary), never an exception.
     """
+    # Prove the COMMIT exists first. Without this, `git show <bad>:<path>`
+    # fails for two unrelated reasons and the messages overlap: a path the head
+    # does not carry says "does not exist in <sha>", while a file that IS on
+    # disk but not in the (missing) commit says "exists on disk, but not in".
+    # Keying the skip on the first substring therefore turned a missing OBJECT
+    # into a loud skip in one shape — direction-safe, but a SKIP where a
+    # REFUSAL belongs (R3 S3-a). The probe makes the two cases distinct.
     try:
+        known = subprocess.run(["git", "-C", root, "cat-file", "-e", f"{head}^{{commit}}"], capture_output = True, text = True, encoding = "utf-8", errors = "replace", check = False)
         probe = subprocess.run(["git", "-C", root, "show", f"{head}:{name}"], capture_output = True, text = True, encoding = "utf-8", errors = "replace", check = False)
     except (OSError, ValueError) as exc:
         raise OSError(f"git could not read {name} at {head[:12]}: {exc}") from exc
 
+    if known.returncode != 0:
+        raise OSError(f"{head[:12]} is not a commit this checkout has ({' '.join((known.stderr or '').split())[:160]})")
+
     if probe.returncode != 0:
-        # "why is it missing" is the difference between a SKIP (the head never
-        # committed the file) and a REFUSAL (git could not be asked at all), so
-        # only the first is quieted — and only when the caller asked for it.
-        if absent_is_empty and "does not exist in" in (probe.stderr or ""):
+        # Now a failure can only mean "this path is not in that commit" — the
+        # one case the caller may quiet (a head that never committed the file).
+        if absent_is_empty:
             return ""
 
         raise OSError(f"{head[:12]} does not carry {name} ({' '.join((probe.stderr or '').split())[:160]})")
