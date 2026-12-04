@@ -27,11 +27,16 @@ Exit codes forward verbatim: 0 clean, 1 missing pin, 2 usage / unreadable
 workspace file. A missing implementation is rc 3 (fail-closed: ``_tools/`` is
 not a checkout, so a stale main checkout is a real state and must say so).
 """
+import importlib.util
+import json
 import os
 import runpy
 import sys
+from urllib.parse import unquote
 
-IMPLEMENTATION = "/mnt/codespace/celestia-devtools/src/celestia_devtools/lint/same_day_pins.py"
+# `CELESTIA_SAME_DAY_PINS_IMPL` points at a worktree copy while the devtools PR
+# is open (same seam as chest's workflow shim); unset, it is the main checkout.
+IMPLEMENTATION = os.environ.get("CELESTIA_SAME_DAY_PINS_IMPL") or "/mnt/codespace/celestia-devtools/src/celestia_devtools/lint/same_day_pins.py"
 
 sys.argv[0] = "same-day-pins"
 
@@ -50,5 +55,24 @@ if "--root" not in sys.argv:
         # No release-age gate in this tree → nothing to pin. Loud, not silent.
         print(f"⏭️  same-day-pins: no pnpm-workspace.yaml under {root} — no release-age gate, nothing to pin")
         raise SystemExit(0)
+
+# Offline registry seam (canaries, air-gapped lanes): a JSON file mapping
+# `<package>` -> `{<version>: <publish time>}` answers the registry instead of
+# the network. Set by tests, never by the workflow.
+fixture = os.environ.get("CELESTIA_SAME_DAY_PINS_REGISTRY_FIXTURE")
+
+if fixture:
+    with open(fixture, "r", encoding = "utf-8") as handle:
+        table = json.load(handle)
+
+    def _offline(url: str) -> dict:
+        return {"time": table.get(unquote(url.rsplit("/", 1)[-1]), {})}
+
+    _spec = importlib.util.spec_from_file_location("_same_day_pins_offline", IMPLEMENTATION)
+    _impl = importlib.util.module_from_spec(_spec)
+    sys.modules["_same_day_pins_offline"] = _impl
+    _spec.loader.exec_module(_impl)
+    _impl._fetch_json = _offline
+    raise SystemExit(_impl.main(sys.argv[1:]))
 
 runpy.run_path(IMPLEMENTATION, run_name = "__main__")
