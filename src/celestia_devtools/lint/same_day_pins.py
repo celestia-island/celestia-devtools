@@ -156,13 +156,14 @@ def _selector_pins(entry: str) -> set[str]:
     accepts (wowsp #2166, the first live run of the lockfile gate). A bare
     family name stays what it was — one entry, no version — because the gate
     treats it as a non-pin anyway (chest #2936 R2: the bare name does not
-    exempt a same-day pickup). Two edges are deliberate: a first segment
-    that is a bare family name does NOT lend its name to the version-only
-    segments after it (there is no version to inherit from, so the result is
-    ``'@0.55.543'`` — an inert string the gate never matches; pnpm does not
-    accept that shape either), and a segment that carries its own
-    ``name@version`` is taken verbatim, so ``a@1 || b@2 || 3`` is
-    ``{a@1, b@2, a@3}``.
+    exempt a same-day pickup). One edge is real: a segment that carries its
+    own ``name@version`` is taken verbatim, so ``a@1 || b@2 || 3`` is
+    ``{a@1, b@2, a@3}`` — the version-only tail inherits the FIRST segment's
+    package. A bare family name as the first segment cannot occur in pnpm
+    (a version-only segment would belong to no package and the workspace is
+    rejected before any gate reads it); should it ever arrive, the tail comes
+    back as ``'@0.55.543'`` — an inert string that never matches — and the
+    test pins that so the shape stays documented rather than surprising.
     """
     entry = entry.strip()
 
