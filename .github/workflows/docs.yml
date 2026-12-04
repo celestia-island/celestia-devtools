@@ -14,21 +14,72 @@ permissions:
   id-token: write
 
 concurrency:
+  # Deliberately the himari-shape group (one global pages lane, supersede in
+  # flight) rather than the hub's per-ref group: this workflow triggers only
+  # on master pushes and manual dispatch, so the hub's `if:
+  # github.ref == 'refs/heads/master'` deploy guard would be a tautology
+  # here. Both lines predate the webui-lane upgrade and stay as they are.
   group: "pages"
   cancel-in-progress: true
 
 jobs:
   build:
+    # The hikari webui shell is rendered at build time through a Node SSR pass
+    # over the lagrange webui bundle — that needs lagrange's SOURCES (the
+    # bundle is not an npm package), its webui build, and Node. Pinned to the
+    # released tag the live hub runs: floating master would let engine
+    # regressions land on this site before they were reviewed.
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
 
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo install lagrange-library --locked --version '^0.3'
-      - run: lagrange build --src docs --out _site
+      - uses: actions/checkout@v7
+        with:
+          repository: celestia-island/lagrange
+          ref: v0.3.39
+          path: lagrange
 
-      - uses: actions/upload-pages-artifact@v3
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - run: pnpm --dir lagrange/packages/webui install --no-frozen-lockfile
+      - run: pnpm --dir lagrange/packages/webui build:docs:all
+      - name: Build docs through the hikari webui lane
+        run: >
+          cd lagrange
+          && LAGRANGE_SKIP_LIVE=1 cargo run --release -- build
+          --src "$GITHUB_WORKSPACE/docs" --out "$GITHUB_WORKSPACE/_site"
+
+      # The engine treats a missing bundle as a warning and falls back to the
+      # legacy chrome; this site's first deploy shipped that fallback as
+      # success. A silent fallback must not ship: the lane assertion below
+      # fails the build unless build_status.json says the hikari shell ran.
+      # Allowlist on purpose: the engine writes exactly two lane literals
+      # ("webui"/"legacy" at v0.3.39), and a future third value must not
+      # count as the shell by default. Both conjuncts are load-bearing:
+      # `ok is True` rejects a build that reported a failure, and
+      # `lane == "webui"` rejects every non-shell lane. The path is anchored
+      # on $GITHUB_WORKSPACE because each `run:` step starts there — the
+      # `cd lagrange` in the build step does not persist.
+      - name: Require the webui lane in build_status.json
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+          path = os.path.join(os.environ["GITHUB_WORKSPACE"], "_site", "build_status.json")
+          s = json.load(open(path))
+          lane, ok = s.get("lane"), s.get("ok")
+          print("lane:", lane, "| ok:", ok, "| pages:", s.get("pages"))
+          good = ok is True and lane == "webui"
+          sys.exit(0 if good else 1)
+          PY
+
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: _site
 
@@ -42,4 +93,4 @@ jobs:
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
