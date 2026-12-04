@@ -848,14 +848,14 @@ def body_problems(body: str) -> list[str]:
     # ``clean >= c3`` clean rounds, or ``parallel=3`` would be a one-line
     # eraser for any dirty history (the authority judges the same predicate).
     parallel = numbers.get("parallel", 0)
-    if (parallel >= 3) and (clean >= c3):
+    if (parallel == 3) and (clean >= c3):
         need = c3
         # Three DIFFERENT kinds of work (adversarial full diff / mutation /
         # closing+seams), self-declared as 123. Missing a digit = same-kind
         # batch, which must not count as the streak.
         kinds = fields.get("parallel-kinds", "")
-        if not {"1", "2", "3"}.issubset(set(kinds)):
-            problems.append(f"verify record parallel={parallel} but parallel-kinds={kinds!r} does not cover 1/2/3 (the batch must be three different kinds of work)")
+        if set(kinds) != {"1", "2", "3"}:
+            problems.append(f"verify record parallel={parallel} but parallel-kinds={kinds!r} is not exactly one each of 1/2/3 (the batch must be three different kinds of work; write 123, no commas)")
     else:
         if parallel >= 3:
             problems.append(f"verify record parallel={parallel} but clean={clean} < c3={c3} (parallel needs clean>=c3)")

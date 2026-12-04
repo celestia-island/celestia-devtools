@@ -156,6 +156,18 @@ CORPUS.append(("actual < clean+1 alone", BASE + "verify: rounds=2 clean=2 S0=0 S
 CORPUS.append(("actual < c3+1 alone", BASE + rec(r = 4, c = 3, c3 = 5, actual = 4), False))
 # 2026-12-04: actual has no ceiling either.
 CORPUS.append(("actual over old cap without hardcap", BASE + rec(c3 = 3, actual = 35), True))
+# 2026-12-04 parallel lane: THREE reviewers on one SHA make rounds == c3 legal,
+# but only with clean >= c3 and exactly one each of kinds 1/2/3. These bodies are
+# the matrix's coverage of that lane — without them a one-sided edit deleting
+# either gate was invisible to parity (found by the mutation round).
+PAR = BASE.replace("hardcap=no ", "")
+CORPUS.append(("parallel batch, rounds == c3", PAR + "verify: rounds=3 clean=3 S0=0 S1=0 S2=0 S3=1 parallel=3 parallel-kinds=123 gates=2 c3=3", True))
+CORPUS.append(("parallel batch, dirty history", PAR + "verify: rounds=3 clean=0 S0=1 S1=2 S2=9 S3=4 parallel=3 parallel-kinds=123 gates=1 c3=3", False))
+CORPUS.append(("parallel batch, two kinds only", PAR + "verify: rounds=3 clean=3 S0=0 S1=0 S2=0 S3=1 parallel=3 parallel-kinds=12 gates=2 c3=3", False))
+CORPUS.append(("parallel batch, a kind repeated", PAR + "verify: rounds=3 clean=3 S0=0 S1=0 S2=0 S3=1 parallel=3 parallel-kinds=133 gates=2 c3=3", False))
+CORPUS.append(("parallel batch, comma-spelled kinds", PAR + "verify: rounds=3 clean=3 S0=0 S1=0 S2=0 S3=1 parallel=3 parallel-kinds=1,2,3 gates=2 c3=3", False))
+CORPUS.append(("parallel batch, four reviewers", PAR + "verify: rounds=3 clean=3 S0=0 S1=0 S2=0 S3=1 parallel=4 parallel-kinds=1234 gates=3 c3=3", False))
+CORPUS.append(("parallel batch, rounds == c3 without kinds", PAR + "verify: rounds=3 clean=3 S0=0 S1=0 S2=0 S3=1 parallel=3 gates=2 c3=3", False))
 # c3 floor and rounds >= max(4, c3+1)
 CORPUS.append(("c3=2", BASE + rec(c3 = 2), False))
 CORPUS.append(("c3=3 but rounds=3", BASE + rec(r = 3, c = 3, c3 = 3), False))
