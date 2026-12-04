@@ -1893,8 +1893,8 @@ class test_lockfile_gate:
 
         `_comment_gate_root` probes `_WORKSPACE_ROOT/<repo-name>` and then the
         cwd; the cwd is moved into the fixture (git walks up to its toplevel),
-        so the REAL resolver runs against a real repository — no monkeypatched
-        root — and an unrelated family checkout can never stand in.
+        so the REAL resolver runs against a real repository (MUT:lockfile-root)
+        — no monkeypatched root — and an unrelated checkout never stands in.
         """
         monkeypatch.setattr(pr_gate_module, "_WORKSPACE_ROOT", root.parent)
         monkeypatch.chdir(root)
