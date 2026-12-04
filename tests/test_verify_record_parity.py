@@ -177,6 +177,8 @@ CORPUS.append(("c3=4 with rounds=c3 (serial)", PAR + "verify: rounds=4 clean=4 S
 CORPUS.append(("parallel batch, fourth reviewer refused by batch size", PAR + "verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=2 parallel=4 parallel-kinds=123 c3=3", False))
 CORPUS.append(("parallel batch, c3=4 with rounds=4 (over-delivery)", PAR + "verify: rounds=4 clean=4 S0=0 S1=0 S2=0 S3=0 gates=2 parallel=3 parallel-kinds=123 c3=4", True))
 CORPUS.append(("parallel batch, fourth kind refused", PAR + "verify: rounds=3 clean=3 S0=0 S1=0 S2=0 S3=0 gates=2 parallel=3 parallel-kinds=1234 c3=3", False))
+# The structural-exemption lane (no c3) is also a live shape for rule changes.
+CORPUS.append(("structural lane, no c3", PAR + "verify: rounds=2 clean=0 S0=0 S1=0 S2=0 S3=0 gates=6 hardcap=no", False))
 CORPUS.append(("c3=4 with rounds=c3 (parallel)", PAR + "verify: rounds=4 clean=4 S0=0 S1=0 S2=0 S3=0 gates=2 parallel=3 parallel-kinds=123 c3=4", True))
 CORPUS.append(("parallel batch, rounds == c3 without kinds", PAR + "verify: rounds=3 clean=3 S0=0 S1=0 S2=0 S3=1 parallel=3 gates=2 c3=3", False))
 # c3 floor and rounds >= max(4, c3+1)
