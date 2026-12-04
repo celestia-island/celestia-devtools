@@ -1,35 +1,25 @@
+<!-- markdownlint-disable MD033 MD041 MD036 -->
 <p align="center"><img src="https://raw.githubusercontent.com/celestia-island/celestia-island.github.io/main/res/logos/celestia.webp" alt="celestia-devtools" width="200" /></p>
 
-<h1 align="center">celestia-devtools</h1>
+<h1 align="center">Celestia Devtools</h1>
 
-<p align="center"><strong>Celestia 생태계를 위한 공유 빌드 및 개발 도구 스크립트</strong></p>
+<p align="center"><strong>동시에 돌아가는 수많은 AI agents를 위한 기계적 규율 레이어</strong></p>
 
 <div align="center">
 
-[![License: SySL](https://img.shields.io/badge/license-SySL%201.0-blue)](../../LICENSE)
+[![License: SySL](https://img.shields.io/badge/license-SySL%201.0-blue)](https://github.com/celestia-island/celestia-devtools/blob/master/LICENSE)
 [![GitHub](https://img.shields.io/badge/github-celestia--island%2Fcelestia--devtools-blue)](https://github.com/celestia-island/celestia-devtools)
 
 </div>
 
-<div align="center">
+`celestia-devtools`는 celestia-island 패밀리의 공유 빌드·개발 도구 키트이자, 더 중요하게는 그 **규율 레이어**입니다. 패밀리 전체는 공유 머신 위에서 동시에 돌아가는 수많은 AI agent 세션이 함께 개발하며, 이 세계의 사고는 거의 모두 동시성 사고입니다: 두 debug 빌드가 같은 CDP 포트를 두고 다투고, 한 세션이 다른 레인의 PR 본문을 덮어쓰고, 하나의 '검증됨' 체크가 fleet의 절반에 대해 공회전한 채 통과합니다. 사람이 다 지켜볼 수는 없습니다. 그래서 규칙은 **도구**의 형태로 출하됩니다 — git 훅, 로컬 게이트, 감사기, 신원 검증이 붙은 프로세스 계약.
 
-[English](../en/README.md) ·
-[简体中文](../zhs/README.md) ·
-[繁體中文](../zht/README.md) ·
-[日本語](../ja/README.md) ·
-**한국어** ·
-[Français](../fr/README.md) ·
-[Español](../es/README.md) ·
-[Русский](../ru/README.md) ·
-[العربية](../ar/README.md)
+justfile을 통해 `entelecheia`, `shittim-chest`, `evernight` 등의 저장소가 소비하며, 두 가지 운영 환경에서 동작합니다:
 
-</div>
-
-## 소개
-
-`celestia-devtools`는 Celestia 생태계를 위한 공유 빌드 및 개발 도구 스크립트를 모은 Python 툴킷입니다. 개발 도구를 개별 crate로부터 분리하며, `entelecheia`, `shittim-chest`, `evernight` 등의 저장소에서 justfile을 통해 사용됩니다.
-
-cargo 캐시 관리(`cache-guard`), Markdown 포맷팅(`format-markdown`), 오프라인 빌드용 의존성 사전 준비(`prefetch`), 교차 컴파일 선행 조건 검사(`check-cross-deps`), 범용 형제 crate 위치 탐색(`locate`)을 제공합니다.
+| 에디션 | 규율은 누가 보장하나 | 시작하기 |
+| --- | --- | --- |
+| **범용 harness 에디션** | 도구 자체 + agent의 자기 규율 — 공짜는 없습니다: 훅을 설치하고 게이트를 실행하세요 | [빠른 시작(범용 harness)](../getting-started/harness-edition.md) |
+| **Entelecheia 에디션** | 플랫폼 런타임이 이미 컨테이너 격리, 자원 제한, 보안 종심, 감사된 자기 반복을 제공하며, 툴킷은 저장소가 여전히 스스로 답해야 하는 부분을 다룹니다 | [빠른 시작(entelecheia)](../getting-started/entelecheia-edition.md) |
 
 > 여전히 개발 중이며, 명령과 recipe는 향후 변경될 수 있습니다.
 
@@ -42,101 +32,30 @@ pip install -e .
 # 또는 git에서 설치
 pip install git+https://github.com/celestia-island/celestia-devtools.git
 
-# 통합 CLI
-celestia-devtools cache-guard .        # cargo target/ 디스크 사용량 관리
-celestia-devtools format-markdown .    # Markdown 파일 포맷 및 린트
-celestia-devtools prefetch .           # 오프라인 빌드를 위한 의존성 사전 준비
-celestia-devtools check-cross-deps     # 교차 컴파일 선행 조건 확인
-celestia-devtools locate               # celestia-island crate 체크아웃 위치 탐색
-celestia-devtools commit-msg-lint check .git/COMMIT_EDITMSG  # 커밋 메시지 검사
-celestia-devtools hook install         # 조직 commit-msg 훅 설치
+# 공유 justfile recipe stage + commit-msg 훅 설치
+celestia-devtools init
+
+# 명령 하나로 CI 체크리스트를 로컬에서 재현
+celestia-devtools gate
 ```
 
-## justfile 연동
+## 문서 구성
 
-공유 recipe는 `common.just`에 있으며, 각 저장소의 gitignore된 `.just/` 디렉터리에 **온디맨드로** stage됩니다. 커밋하지 않으므로 저장소 간에 어긋남이나 중복이 발생하지 않습니다(`gradlew` 방식의 저장소별 복사는 폐지했습니다).
+- **왜**([agents at scale](../why/agents-at-scale.md)) — 모든 게이트를 만든 동시성 실패 양상과 그 뒤의 실제 사고.
+- **빠른 시작**([quickstart](../getting-started/quickstart.md)) — 설치, `init`, 훅, 첫 게이트.
+- **가이드**([justfile](../guides/justfile.md)) — 일상적인 사용면: 공유 justfile recipe, 개발 게이트웨이 환경, 앱별 포트 할당, 데스크톱 앱 구동, 일회용 e2e 샌드박스.
+- **규율**([commit governance](../discipline/commit-governance.md)) — 강제 계층: 커밋 거버넌스, 로컬 게이트, 스타일 검사기, 콘텐츠 게이트(문자열 리터럴 / P0 대장 / 도메인 누출 / TypeScript 탈출).
+- **CI**([workflows](../ci/workflows.md)) — 재사용 가능한 workflow, 공급망 버전 고정, fleet 감사.
+- **운영**([judge-fleet](../operations/judge-fleet.md)) — fleet 판정, 릴리스 노트, 브랜드 로고, 프로덕션 배포.
+- **레퍼런스**([CLI reference](../reference/cli.md)) — 모든 명령을 한 표로.
 
-저장소에서 `celestia-devtools init`을 실행하면 `.just/celestia-devtools.just`를 stage하고, `.gitignore`에 `/.just/`를 추가하고, commit-msg 훅을 설치하며, import 줄을 출력합니다. justfile 상단에 다음을 추가합니다:
+## 이 페이지에 대하여
 
-```just
-set shell := ["bash", "-c"]
-set windows-shell := ["bash.exe", "-c"]   # Git Bash. Windows에서 필수
-set unstable
-set lists
-
-import? "./.just/celestia-devtools.just"   # `?` = 선택적: stage 전에도 파싱 가능
-```
-
-그리고 누구나 공유 파일을 (재)stage할 수 있도록 `fetch` recipe를 추가합니다:
-
-```just
-[script('bash')]
-fetch URL='':
-    #!/usr/bin/env bash
-    set -euo pipefail
-    out=.just/celestia-devtools.just; mkdir -p .just
-    if command -v celestia-devtools >/dev/null 2>&1; then cp "$(celestia-devtools include-path)" "$out"
-    else curl -fsSL "https://raw.githubusercontent.com/celestia-island/celestia-devtools/dev/src/celestia_devtools/common.just" -o "$out"; fi
-```
-
-`import?`(선택적 import) 덕분에 새로 체크아웃한 저장소도 stage 전에 justfile을 파싱할 수 있어, 자체 recipe는 항상 동작합니다. `just fetch`(또는 `celestia-devtools init`)를 실행하여 공유 recipe를 stage하세요 — `cache-guard`, `fmt-markdown`, `prefetch`, `cross-check`, `locate`, `pglite`, `wsl-ensure`, `dev-watch` 등. 모든 recipe는 재정의 가능합니다 — `import?` 줄 이후에 다시 정의하면 됩니다.
-
-**Windows 참고:** `bash`가 WSL로 해석되는 경우(`just windows-shell-check`가 가로채기를 보고하면), Git의 `usr/bin`을 PATH 앞에 추가하세요:
-
-```powershell
-[Environment]::SetEnvironmentVariable('PATH','C:\Program Files\Git\usr\bin;' + $env:PATH,'User')
-```
-
-## 커밋 메시지 거버넌스
-
-`celestia-devtools`는 조직의 gitmoji 규칙을 강제합니다——모든 커밋과 PR 병합은 gitmoji로 시작하고, 영문 대문자를 사용하며, 마침표(`.`)로 끝나야 합니다. 전체 규칙은 `celestia-devtools commit-msg-lint check --help`를 참조하세요.
-
-### 왜 필요한가요?
-
-`gh pr merge --squash --subject "..."` 는 모든 검증을 우회합니다——입력한 subject가 그대로 병합 커밋이 됩니다. 게이트가 없으면 잘못된 메시지가 그대로 통과됩니다.
-
-### 로컬 보호 (권장)
-
-`pip install celestia-devtools` 후, 저장소에서 `celestia-devtools init`을 실행하세요. `git commit` 시 잘못된 메시지를 거부하는 `commit-msg` 훅이 설치됩니다.
-
-PR 병합 보호를 위해 `~/.bashrc`에 셸 함수를 추가하세요:
-
-```bash
-gh() { celestia-devtools gh "$@"; }
-```
-
-`source ~/.bashrc` 후, `gh pr merge`는 실제 `gh` 바이너리로 전달하기 전에 subject를 검증합니다. 다른 모든 명령(`gh pr list`, `gh issue`, `gh repo` 등)은 그대로 통과됩니다. `/usr/bin/gh`의 실제 바이너리는 절대 수정되지 않습니다.
-
-CI 또는 비대화형 셸(`.bashrc`가 로드되지 않는 환경)에서는 프록시를 직접 사용하세요:
-
-```bash
-celestia-devtools gh pr merge --squash --subject "🐛 Fix the bug." --repo owner/repo
-```
-
-### CI 보호 (선택 사항, 옵트인)
-
-GitHub Actions를 통해 자동 PR 검증을 추가하려면:
-
-```bash
-celestia-devtools init --with-workflows
-```
-
-`.github/workflows/commit-msg-lint.yml`이 생성됩니다. 커밋하고 푸시하세요.
-
-강제하려면 기본 브랜치에서 브랜치 보호를 활성화하세요: GitHub Settings → Branches → "Require status checks to pass before merging" → `lint-commits / Lint commit messages`를 선택합니다.
-
-> **참고:** 비공개 저장소에서 브랜치 보호를 사용하려면 GitHub Team($4/월)이 필요합니다. 공개 저장소는 무료입니다.
-
-### 모든 명령
-
-| 명령 | 목적 |
-| --- | --- |
-| `celestia-devtools init` | justfile 스테이징 + commit-msg 훅 설치 |
-| `celestia-devtools init --with-workflows` | CI 워크플로도 생성 (옵트인) |
-| `celestia-devtools commit-msg-lint check --subject "..."` | 메시지 문자열 검증 |
-| `celestia-devtools pr-merge --subject "..." --squash` | 검증 후 병합 (독립 실행형) |
-| `celestia-devtools gh pr merge --subject "..."` | 투명 gh 프록시 |
+**영어가 유일한 권위 문서입니다**; 이 페이지는 요약입니다. 번역된 심화 페이지:
+[빌드 문제 해결](./build-troubleshooting.md) ·
+[커밋 메시지 규약](./commit-message-convention.md) ·
+[다이어그램 정책](./diagram-policy.md).
 
 ## 라이선스
 
-[Synthetic Source License (SySL), Version 1.0](../../LICENSE)에 따라 라이선스됩니다.
+[Synthetic Source License (SySL), Version 1.0](https://github.com/celestia-island/celestia-devtools/blob/master/LICENSE)에 따라 라이선스됩니다.
