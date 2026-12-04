@@ -131,7 +131,8 @@ CORPUS.append(("missing s0", BASE + rec(c3 = 3).replace("S0=0 ", "", 1), False))
 CORPUS.append(("missing s1", BASE + rec(c3 = 3).replace("S1=0 ", "", 1), False))
 CORPUS.append(("missing s2", BASE + rec(c3 = 3).replace("S2=0 ", "", 1), False))
 CORPUS.append(("missing s3", BASE + rec(c3 = 3).replace("S3=0 ", "", 1), False))
-CORPUS.append(("missing hardcap", BASE + rec(c3 = 3).replace("hardcap=no ", "", 1), False))
+# 2026-12-04: hardcap is legacy-optional — BOTH sides must accept its absence.
+CORPUS.append(("missing hardcap", BASE + rec(c3 = 3).replace("hardcap=no ", "", 1), True))
 # vocabulary and value shapes
 CORPUS.append(("unknown field", BASE + rec(c3 = 3) + " rounds_actual=13", False))
 CORPUS.append(("non-integer counter", BASE + rec(c3 = 3).replace("c3=3", "c3=3x"), False))
@@ -141,7 +142,8 @@ CORPUS.append(("budget enum", BASE + rec(c3 = 3, b = "exhausted"), False))
 CORPUS.append(("hardware shape", BASE + rec(c3 = 3) + " hardware=Node_CI", False))
 # arithmetic predicates, refusing side
 CORPUS.append(("rounds=0", BASE + rec(r = 0, c = 0, c3 = 0), False))
-CORPUS.append(("rounds over cap", BASE + rec(r = 7, c = 3, c3 = 3), False))
+# 2026-12-04: no round cap — rounds=7 is legal on both sides now.
+CORPUS.append(("rounds over old cap", BASE + rec(r = 35, c = 3, c3 = 3), True))
 CORPUS.append(("clean > rounds", BASE + rec(r = 3, c = 4, c3 = 3), False))
 # ONLY the clean leg fires: 5 > rounds 4, while 4 >= max(4, c3+1) and no other leg moves.
 CORPUS.append(("clean > rounds alone", BASE + rec(r = 4, c = 5, c3 = 3), False))
@@ -152,7 +154,8 @@ CORPUS.append(("actual < rounds (with other legs)", BASE + rec(c3 = 3, actual = 
 CORPUS.append(("actual < rounds alone", BASE + rec(r = 6, c = 2, hc = "yes", c3 = 3, actual = 4), False))
 CORPUS.append(("actual < clean+1 alone", BASE + "verify: rounds=2 clean=2 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 actual=2", False))
 CORPUS.append(("actual < c3+1 alone", BASE + rec(r = 4, c = 3, c3 = 5, actual = 4), False))
-CORPUS.append(("actual over cap without hardcap", BASE + rec(c3 = 3, actual = 7), False))
+# 2026-12-04: actual has no ceiling either.
+CORPUS.append(("actual over old cap without hardcap", BASE + rec(c3 = 3, actual = 35), True))
 # c3 floor and rounds >= max(4, c3+1)
 CORPUS.append(("c3=2", BASE + rec(c3 = 2), False))
 CORPUS.append(("c3=3 but rounds=3", BASE + rec(r = 3, c = 3, c3 = 3), False))
@@ -176,7 +179,10 @@ CORPUS.append(("empty body", "", False))
 #: The bodies that flip when the mirror stops knowing ``actual``: exactly those
 #: the authority ACCEPTS while carrying the field (the refusing ones still
 #: refuse on both sides — a different reason is not a different verdict).
-ACTUAL_FLIPS = {"actual over cap under hardcap", "actual == rounds", "actual == clean+1", "actual == c3+1", "actual == cap without hardcap", "actual == cap+1 under hardcap"}
+#: 2026-12-04: the cap is gone, so the newly-accepted "actual over old cap
+#: without hardcap" body (actual=35) joins the flips; the two "cap" bodies that
+#: only ever exercised the deleted ceiling rule keep their verdicts.
+ACTUAL_FLIPS = {"actual over cap under hardcap", "actual == rounds", "actual == clean+1", "actual == c3+1", "actual == cap without hardcap", "actual == cap+1 under hardcap", "actual over old cap without hardcap"}
 
 #: The one systematic asymmetry, declared: a prose record WITH a fenced ``verify:``
 #: sample. The authority ignores the fence (a code sample beside a real record);

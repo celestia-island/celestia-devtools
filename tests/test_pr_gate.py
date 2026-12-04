@@ -185,13 +185,36 @@ class test_body:
         problems = body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=5 actual=4")
         assert any("actual=4 < c3+1=6" in p for p in problems), problems
 
-    def test_actual_over_cap_rejected_without_hardcap(self):
-        problems = body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=3 actual=7")
-        assert any("exceeds the hard cap 6 with hardcap=no" in p for p in problems), problems
+    def test_actual_over_cap_accepted_after_the_cap_was_lifted(self):
+        # 2026-12-04 user ruling: the round cap is gone, so an ``actual`` above
+        # the old cap with ``hardcap=no`` is a legal record (this is exactly the
+        # 35-round shape the ruling produced). Flipped from "rejected".
+        problems = body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=3 actual=35")
+        assert not any("exceeds the hard cap" in p for p in problems), problems
 
     def test_actual_non_integer_rejected(self):
         problems = body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=3 actual=many")
         assert any("actual='many' is not a non-negative integer" in p for p in problems), problems
+
+    def test_rounds_above_the_old_cap_accepted(self):
+        # The whole point of the 2026-12-04 ruling: rounds are unbounded and the
+        # streak is the only exit. ``hardcap`` is legacy-optional now.
+        problems = body_problems("verify: rounds=35 clean=3 S0=0 S1=0 S2=0 S3=0 gates=2 c3=3 actual=35")
+        assert not problems, problems
+
+    def test_parallel_batch_rounds_equal_c3_accepted(self):
+        problems = body_problems("verify: rounds=3 clean=3 S0=0 S1=0 S2=0 S3=2 parallel=3 parallel-kinds=123 gates=2 c3=3")
+        assert not problems, problems
+
+    def test_parallel_batch_needs_clean_ge_c3(self):
+        # ``parallel=3`` must not launder a dirty history into a streak.
+        problems = body_problems("verify: rounds=3 clean=0 S0=1 S1=2 S2=9 S3=4 parallel=3 parallel-kinds=123 gates=1 c3=3")
+        assert any("parallel=3 but clean=0 < c3=3" in p for p in problems), problems
+
+    def test_parallel_batch_needs_three_distinct_kinds(self):
+        # Three identical passes are not a streak (method diversity).
+        problems = body_problems("verify: rounds=3 clean=3 S0=0 S1=0 S2=0 S3=1 parallel=3 parallel-kinds=12 gates=2 c3=3")
+        assert any("parallel-kinds" in p for p in problems), problems
 
     def test_duplicate_field_rejected(self):
         assert body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 hardcap=no c3=3 c3=3")
