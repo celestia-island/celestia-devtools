@@ -1,35 +1,25 @@
+<!-- markdownlint-disable MD033 MD041 MD036 -->
 <p align="center"><img src="https://raw.githubusercontent.com/celestia-island/celestia-island.github.io/main/res/logos/celestia.webp" alt="celestia-devtools" width="200" /></p>
 
-<h1 align="center">celestia-devtools</h1>
+<h1 align="center">Celestia Devtools</h1>
 
-<p align="center"><strong>Scripts de build y herramientas de desarrollo compartidas para el ecosistema Celestia</strong></p>
+<p align="center"><strong>La disciplina mecánica para desarrollar la flota Celestia con muchos agentes de IA concurrentes</strong></p>
 
 <div align="center">
 
-[![License: SySL](https://img.shields.io/badge/license-SySL%201.0-blue)](../../LICENSE)
+[![License: SySL](https://img.shields.io/badge/license-SySL%201.0-blue)](https://github.com/celestia-island/celestia-devtools/blob/master/LICENSE)
 [![GitHub](https://img.shields.io/badge/github-celestia--island%2Fcelestia--devtools-blue)](https://github.com/celestia-island/celestia-devtools)
 
 </div>
 
-<div align="center">
+`celestia-devtools` es el kit de herramientas de build y devtools compartido de la familia celestia-island — y, lo que es más importante, su **capa de disciplina**. Toda la familia la desarrollan muchas sesiones de agentes de IA que se ejecutan concurrentemente en máquinas compartidas, y casi todos los incidentes en ese mundo son incidentes de concurrencia: dos builds de debug peleándose por el mismo puerto CDP, una sesión que sobrescribe el cuerpo del PR de otra vía, una verificación «verificado» que pasa en vacío sobre la mitad de la flota. Los humanos no pueden supervisar todo eso; por eso las reglas se entregan como **herramientas** — hooks de git, controles locales, auditores, contratos de proceso con identidad verificada.
 
-[English](../en/README.md) ·
-[简体中文](../zhs/README.md) ·
-[繁體中文](../zht/README.md) ·
-[日本語](../ja/README.md) ·
-[한국어](../ko/README.md) ·
-[Français](../fr/README.md) ·
-**Español** ·
-[Русский](../ru/README.md) ·
-[العربية](../ar/README.md)
+Se consume a través de justfile por `entelecheia`, `shittim-chest`, `evernight` y el resto de la familia, y funciona en dos contextos de operación:
 
-</div>
-
-## Introducción
-
-`celestia-devtools` es un conjunto de herramientas Python de scripts de build y herramientas de desarrollo compartidas para el ecosistema Celestia. Desacopla las herramientas de desarrollo de los crates individuales y es consumido por `entelecheia`, `shittim-chest`, `evernight` y otros repositorios mediante justfile.
-
-Proporciona gestión de caché de cargo (`cache-guard`), formateo de Markdown (`format-markdown`), preconfiguración de dependencias para builds sin conexión (`prefetch`), comprobación de requisitos de cross-compilación (`check-cross-deps`) y utilidades genéricas de localización de crates hermanos (`locate`).
+| Edición | Quién hace cumplir la disciplina | Empieza aquí |
+| --- | --- | --- |
+| **Edición genérica (harness)** | El kit de herramientas en sí — más la propia disciplina del agente. Nada es gratis: instala los hooks, ejecuta los controles. | [Inicio rápido (harness genérico)](../getting-started/harness-edition.md) |
+| **Edición Entelecheia** | El runtime de la plataforma ya aporta aislamiento por contenedores, límites de recursos, profundidad de seguridad y auto-iteración auditada; el kit cubre lo que el repositorio aún debe responder por sí mismo. | [Inicio rápido (entelecheia)](../getting-started/entelecheia-edition.md) |
 
 > Aún en desarrollo; los comandos y recetas pueden cambiar en el futuro.
 
@@ -42,101 +32,30 @@ pip install -e .
 # O instalar desde git
 pip install git+https://github.com/celestia-island/celestia-devtools.git
 
-# CLI unificado
-celestia-devtools cache-guard .        # gestionar el uso de disco de cargo target/
-celestia-devtools format-markdown .    # formatear y revisar archivos Markdown
-celestia-devtools prefetch .           # preconfigurar dependencias para builds sin conexión
-celestia-devtools check-cross-deps     # comprobar requisitos de cross-compilación
-celestia-devtools locate               # localizar un checkout de crate de celestia-island
-celestia-devtools commit-msg-lint check .git/COMMIT_EDITMSG  # revisar un mensaje de commit
-celestia-devtools hook install         # instalar el hook commit-msg de la organización
+# Ubicar las recetas justfile compartidas + instalar el hook commit-msg
+celestia-devtools init
+
+# Reproducir la lista de verificación de CI en local, en un solo comando
+celestia-devtools gate
 ```
 
-## Integración con justfile
+## Cómo se organiza la documentación
 
-Las recetas compartidas viven en `common.just` y se **ubican bajo demanda** en el directorio `.just/` (gitignored) de cada repositorio — nunca se commitan, por lo que nunca se desincronizan ni se duplican entre repositorios (se elimina la copia por repositorio estilo `gradlew`).
+- **Por qué** ([agents at scale](../why/agents-at-scale.md)) — los modos de fallo de concurrencia que moldearon cada control, con los incidentes reales detrás.
+- **Inicio rápido** ([quickstart](../getting-started/quickstart.md)) — instalación, `init`, hooks, primer control.
+- **Guías** ([justfile](../guides/justfile.md)) — el uso diario: recetas justfile compartidas, entornos de gateway de desarrollo, asignación de puertos por aplicación, manejo de aplicaciones de escritorio, sandboxes e2e desechables.
+- **Disciplina** ([commit governance](../discipline/commit-governance.md)) — la capa de cumplimiento: gobernanza de commits, control local, verificadores de estilo y controles de contenido (literales de cadena / registro P0 / fugas de dominio / escapes de TypeScript).
+- **CI** ([workflows](../ci/workflows.md)) — workflows reutilizables, fijado de la cadena de suministro, auditorías de flota.
+- **Operaciones** ([judge-fleet](../operations/judge-fleet.md)) — juicio de flota, notas de versión, logos de marca, despliegue en producción.
+- **Referencia** ([CLI reference](../reference/cli.md)) — todos los comandos en una sola tabla.
 
-Ejecuta `celestia-devtools init` en un repositorio. Ubica `.just/celestia-devtools.just`, añade `/.just/` a `.gitignore`, instala el hook commit-msg e imprime la línea de import. Añade cerca del inicio de tu justfile:
+## Acerca de esta página
 
-```just
-set shell := ["bash", "-c"]
-set windows-shell := ["bash.exe", "-c"]   # Git Bash; obligatorio en Windows
-set unstable
-set lists
-
-import? "./.just/celestia-devtools.just"   # `?` = opcional: se analiza antes de la ubicación
-```
-
-Luego añade una receta `fetch` para que cualquiera pueda (re)ubicar el archivo compartido:
-
-```just
-[script('bash')]
-fetch URL='':
-    #!/usr/bin/env bash
-    set -euo pipefail
-    out=.just/celestia-devtools.just; mkdir -p .just
-    if command -v celestia-devtools >/dev/null 2>&1; then cp "$(celestia-devtools include-path)" "$out"
-    else curl -fsSL "https://raw.githubusercontent.com/celestia-island/celestia-devtools/dev/src/celestia_devtools/common.just" -o "$out"; fi
-```
-
-`import?` (import opcional) permite que un checkout nuevo analice la justfile antes de la ubicación, de modo que tus propias recetas siempre funcionen. Ejecuta `just fetch` (o `celestia-devtools init`) para ubicar las recetas compartidas — `cache-guard`, `fmt-markdown`, `prefetch`, `cross-check`, `locate`, `pglite`, `wsl-ensure`, `dev-watch`, etc. Todas las recetas se pueden sobrescribir — redefine cualquiera tras la línea `import?`.
-
-**Nota para Windows:** si `bash` resuelve a WSL (`just windows-shell-check` reporta un secuestro), antepone el `usr/bin` de Git al PATH:
-
-```powershell
-[Environment]::SetEnvironmentVariable('PATH','C:\Program Files\Git\usr\bin;' + $env:PATH,'User')
-```
-
-## Gobernanza de mensajes de commit
-
-`celestia-devtools` aplica la convención gitmoji de la organización — cada commit y fusión de PR debe comenzar con un gitmoji, usar inglés en mayúsculas y terminar con un punto (`.`). Consulta `celestia-devtools commit-msg-lint check --help` para el conjunto completo de reglas.
-
-### ¿Por qué?
-
-`gh pr merge --squash --subject "..."` omite TODA validación — el asunto que escribes se convierte directamente en el commit de fusión. Sin un control, los mensajes incorrectos se cuelan.
-
-### Protección local (recomendada)
-
-Después de `pip install celestia-devtools`, ejecuta `celestia-devtools init` en tu repositorio. Esto instala un hook `commit-msg` que rechaza mensajes incorrectos al hacer `git commit`.
-
-Para la protección de fusión de PR, añade una función shell a `~/.bashrc`:
-
-```bash
-gh() { celestia-devtools gh "$@"; }
-```
-
-Después de `source ~/.bashrc`, `gh pr merge` valida el asunto antes de reenviarlo al binario `gh` real. Todos los demás comandos (`gh pr list`, `gh issue`, `gh repo`, etc.) pasan sin modificaciones. El binario real en `/usr/bin/gh` nunca se modifica.
-
-Para CI o shells no interactivos (donde `.bashrc` no se carga), usa el proxy directamente:
-
-```bash
-celestia-devtools gh pr merge --squash --subject "🐛 Fix the bug." --repo owner/repo
-```
-
-### Protección CI (opcional, opt-in)
-
-Para añadir validación automática de PR mediante GitHub Actions:
-
-```bash
-celestia-devtools init --with-workflows
-```
-
-Esto genera `.github/workflows/commit-msg-lint.yml`. Haz commit y push.
-
-Para hacerlo obligatorio, activa la protección de rama en tu rama por defecto mediante GitHub Settings → Branches → "Require status checks to pass before merging" → elige `lint-commits / Lint commit messages`.
-
-> **Nota:** los repositorios privados necesitan GitHub Team ($4/mes) para la protección de rama. Los repositorios públicos la obtienen gratis.
-
-### Todos los comandos
-
-| Comando | Propósito |
-| --- | --- |
-| `celestia-devtools init` | Desplegar justfiles + instalar hook commit-msg |
-| `celestia-devtools init --with-workflows` | También genera workflow CI (opt-in) |
-| `celestia-devtools commit-msg-lint check --subject "..."` | Validar una cadena de mensaje |
-| `celestia-devtools pr-merge --subject "..." --squash` | Validar y luego fusionar (independiente) |
-| `celestia-devtools gh pr merge --subject "..."` | Proxy gh transparente |
+**El inglés es la documentación canónica**; esta página es un resumen. Páginas detalladas traducidas:
+[Resolución de problemas de build](./build-troubleshooting.md) ·
+[Convención de mensajes de commit](./commit-message-convention.md) ·
+[Política de diagramas](./diagram-policy.md).
 
 ## Licencia
 
-Bajo la licencia [Synthetic Source License (SySL), Version 1.0](../../LICENSE).
+Bajo la licencia [Synthetic Source License (SySL), Version 1.0](https://github.com/celestia-island/celestia-devtools/blob/master/LICENSE).

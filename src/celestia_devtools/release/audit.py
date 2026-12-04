@@ -9,7 +9,7 @@ releases. The registry knew 577 versions and the repository knew 543 tags, and
 nothing compared the two, so from whichever side a human happened to inspect,
 every number looked intentional.
 
-The org rule (`docs/agent-workflow-convention.md` rule 4) is that the tag
+The org rule (`docs/en/guides/agent-workflow.md` rule 4) is that the tag
 and the published version are one release: numbered once, never reused,
 published from a tag. This command is that rule's mechanical reader. It lists
 the repository's tags with `git tag --list`, fetches the versions a
