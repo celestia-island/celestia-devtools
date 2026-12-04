@@ -409,7 +409,6 @@ def verify_links(worktree: str, main: str) -> tuple[list[str], int]:
 
 FAMILY_SCOPE = "@celestia-island/"
 
-
 def _family_manifests(worktree: str) -> list[str]:
     """Every installed ``@celestia-island/<name>/package.json`` in this worktree.
 
@@ -421,6 +420,8 @@ def _family_manifests(worktree: str) -> list[str]:
     found: list[str] = []
     scopes = [os.path.join(worktree, "node_modules", FAMILY_SCOPE.rstrip("/"))]
 
+    # Plus the deep workspace layout: pnpm hoists the `.pnpm` store and puts a
+    # real (or symlinked) copy under each workspace package's node_modules.
     try:
         packages = sorted(os.scandir(os.path.join(worktree, "packages")), key = lambda e: e.name)
     except OSError:
@@ -439,11 +440,14 @@ def _family_manifests(worktree: str) -> list[str]:
         for member in names:
             manifest = os.path.join(scope, member.name, "package.json")
 
+            # `lexists` is true for a dangling link too, so the reader decides:
+            # what matters is whether the manifest RESOLVES, not whether a
+            # directory entry exists (R2 S2-2 — a link to nothing used to be
+            # skipped by an earlier `isfile`-shaped test and read as "no drift").
             if os.path.lexists(manifest):
                 found.append(manifest)
 
     return found
-
 
 def installed_family_versions(worktree: str) -> dict[str, list[tuple[str, str]]]:
     """``{package: [(manifest path, version), ...]}`` for every family package here.
@@ -459,6 +463,12 @@ def installed_family_versions(worktree: str) -> dict[str, list[tuple[str, str]]]
     for manifest in _family_manifests(worktree):
         name = os.path.basename(os.path.dirname(manifest))
 
+        if not os.path.exists(manifest):
+            # A dangling link: the entry is there, nothing is behind it. Report
+            # it as its own state — "cannot read" is not "matches" (R2 S2-2).
+            found.setdefault(name, []).append((manifest, "<dangling symlink>"))
+            continue
+
         try:
             with open(manifest, "r", encoding = "utf-8") as handle:
                 version = json.load(handle).get("version")
@@ -472,7 +482,6 @@ def installed_family_versions(worktree: str) -> dict[str, list[tuple[str, str]]]
             found.setdefault(name, []).append((manifest, "<no version>"))
 
     return found
-
 
 def lock_resolved_family_versions(worktree: str) -> dict[str, set[str]]:
     """``{package: {versions}}`` the WORKTREE's own pnpm-lock.yaml resolves.
@@ -503,7 +512,6 @@ def lock_resolved_family_versions(worktree: str) -> dict[str, set[str]]:
 
     return resolved
 
-
 def check_installed_versions(worktree: str) -> list[str]:
     """VERSION-DRIFT lines: installed family version != the branch's lockfile.
 
@@ -526,13 +534,18 @@ def check_installed_versions(worktree: str) -> list[str]:
         wanted = resolved.get(name)
 
         for manifest, version in manifests:
-            if wanted is None or version in wanted:
+            # A dangling link is reported whether or not the lockfile names the
+            # package: the install is broken, that is all there is to say.
+            if version == "<dangling symlink>":
+                drifts.append(f"@celestia-island/{name}: <dangling symlink> " f"({os.path.relpath(manifest, worktree)}) resolves to nothing — " f"re-link or re-install before trusting any build here")
+                continue
+
+            if (wanted is None) or (version in wanted):
                 continue
 
             drifts.append(f"@celestia-island/{name}: installed {version} " f"({os.path.relpath(manifest, worktree)}) but the " f"branch lockfile resolves {', '.join(sorted(wanted))}")
 
     return drifts
-
 
 def cmd_verify(path: str, strict: bool = False) -> int:
     """Strict entrypoint for wt_new.py / doctors: never pretends success.
@@ -913,6 +926,20 @@ def cmd_selftest() -> int:
             rc = cmd_verify(wt, strict = True)
         check(rc == 1 and "VERSION-DRIFT" in se.getvalue() and "VERIFY-FAIL" in se.getvalue(),
               f"--strict must refuse on version drift: rc={rc} err={se.getvalue()!r}")
+        os.remove(os.path.join(wt, "pnpm-lock.yaml"))
+
+        # 13g (W3-1, R2 S2-2): a DANGLING symlink is a finding, not silence.
+        # The fixture replaces the manifest with a link to nothing — the shape a
+        # failed re-link leaves behind — and the detector must still speak.
+        with open(os.path.join(wt, "pnpm-lock.yaml"), "w") as fh:
+            fh.write("packages:\n\n  '@celestia-island/hikari@0.55.540':\n"
+                     "    resolution: {integrity: sha512-x}\n")
+        os.remove(os.path.join(pkg_dir, "package.json"))
+        os.symlink(os.path.join(pkg_dir, "gone", "package.json"), os.path.join(pkg_dir, "package.json"))
+        dangling = check_installed_versions(wt)
+        check(len(dangling) == 1 and "<dangling symlink>" in dangling[0],
+              f"a dangling family symlink was not reported: {dangling}")
+        os.remove(os.path.join(pkg_dir, "package.json"))
         os.remove(os.path.join(wt, "pnpm-lock.yaml"))
 
         # 14: cmd_verify — OK line format intact for wt_new's regex, drift

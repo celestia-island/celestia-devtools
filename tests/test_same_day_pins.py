@@ -32,7 +32,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from celestia_devtools.core.cli import COMMANDS
 from celestia_devtools.lint import same_day_pins
-from celestia_devtools.lint.same_day_pins import check, lock_celestia_versions, parse_workspace, prune_candidates
+from celestia_devtools.lint.same_day_pins import check, lock_celestia_versions, lock_celestia_versions_text, packages_section, parse_workspace, prune_candidates
 
 WORKSPACE = """packages:
   - 'packages/webui'
@@ -45,6 +45,21 @@ minimumReleaseAgeExclude:
 """
 
 LOCK = """lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    dependencies:
+      '@celestia-island/kirino':
+        specifier: ^0.7
+        version: 0.7.5
+
+  packages/webui:
+    dependencies:
+      '@celestia-island/hikari':
+        specifier: ^0.55
+        version: 0.55.538
+
 packages:
 
   '@celestia-island/hikari@0.55.538':
@@ -104,6 +119,26 @@ class test_parsing:
 
         with pytest.raises(ValueError, match = "nothing to check against"):
             parse_workspace(path)
+
+    def test_only_the_packages_section_is_read(self, tmp_path):
+        # MUT:packages-section — scanning the whole file reads the importers'
+        # BARE names and never checks their real `version:` line, so a same-day
+        # kirino pickup would sail through (and the bare name costs a pointless
+        # registry request that can never have a publish time).
+        pins = lock_celestia_versions(_tree(tmp_path) / "pnpm-lock.yaml")
+        assert "@celestia-island/hikari@0.55.538" in pins
+        # Indent-anchored at 3: the importers' map is deeper, so it can never
+        # be read as a resolution even if the section split were dropped.
+        assert not {"hikari", "kirino"} & pins
+        # The shipped shape: pnpm writes the packages keys at 3 spaces under a
+        # blank line — the read must see those and none of the importers' map.
+        # pnpm 11 writes the package keys at the SAME 3 spaces the single-quoted
+        # importers map sits at, so the section split is the load-bearing half.
+        shipped = lock_celestia_versions_text("lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      '@celestia-island/kirino':\n        specifier: ^0.7\n        version: 0.7.5\n\npackages:\n\n  '@celestia-island/kirino@0.7.5':\n    resolution: {integrity: sha512-z}\n")
+        assert shipped == {"@celestia-island/kirino@0.7.5"}, shipped
+
+    def test_a_lockfile_without_a_packages_section_yields_no_pins(self):
+        assert packages_section("lockfileVersion: '9.0'\nimporters:\n\n  .:\n    x: 1\n") == ""
 
     def test_a_peer_suffix_is_stripped(self, tmp_path):
         # MUT:peer-suffix — the exclude list and the registry both speak plain

@@ -59,6 +59,9 @@ from typing import Callable, Sequence
 # A line sink for WARN / report lines; ``Callable`` is imported above so the
 # alias can sit with the other module-level names.
 line_sink = Callable[[str], None]
+#: File content by name (``pnpm-lock.yaml`` / ``pnpm-workspace.yaml``) — the
+#: caller decides which snapshot answers.
+reader = Callable[[str], str]
 
 LOCK_FILE = "pnpm-lock.yaml"
 WORKSPACE_FILE = "pnpm-workspace.yaml"
@@ -95,7 +98,16 @@ class result:
         return self.ok, list(self.lines)
 
 def parse_workspace(path: Path) -> tuple[int, set[str]]:
-    """``(window_minutes, exclude_pins)`` — the release window and its exemptions.
+    """``(window_minutes, exclude_pins)`` read from a workspace file on disk."""
+    return parse_workspace_text(path.read_text(encoding = "utf-8"), label = str(path))
+
+def parse_workspace_text(text: str, *, label: str = WORKSPACE_FILE) -> tuple[int, set[str]]:
+    """``(window_minutes, exclude_pins)`` from the workspace file's TEXT.
+
+    Text rather than a path because the merge gate judges the PR HEAD's
+    snapshot (``git show <head>:pnpm-workspace.yaml``), never the working tree:
+    a checkout parked on another commit would otherwise answer for a tree
+    nobody reviewed (R2 S0). ``label`` is only what the refusal names.
 
     A missing ``minimumReleaseAge`` is an error, not a pass: without the window
     there is nothing to judge freshness against, and pnpm's own comment in the
@@ -103,13 +115,15 @@ def parse_workspace(path: Path) -> tuple[int, set[str]]:
     set. The exclude block runs until the first non-indented line; comment lines
     between the key and the first item are captured and ignored by the pin
     regex, which is why the block pattern takes every indented line.
-    """
 
-    text = path.read_text(encoding = "utf-8")
+    An exclude entry may be a bare family name (``@celestia-island/hikari``) as
+    well as an exact pin. A bare name exempts the RANGE, not any resolved
+    version: :func:`run` matches a fresh pin against the exact-pin set only.
+    """
     m = re.search(r"^minimumReleaseAge:\s*(\d+)\s*$", text, re.M)
 
     if not m:
-        raise ValueError(f"{path} has no minimumReleaseAge — nothing to check against")
+        raise ValueError(f"{label} has no minimumReleaseAge — nothing to check against")
 
     window_min = int(m.group(1))
     m = re.search(r"^minimumReleaseAgeExclude:\s*\n((?:[ \t]+.*\n?)*)", text, re.M)
@@ -130,18 +144,54 @@ def parse_workspace(path: Path) -> tuple[int, set[str]]:
 
     return window_min, exclude
 
+def packages_section(text: str) -> str:
+    """The ``packages:`` part of a pnpm lockfile, and nothing else.
+
+    pnpm writes ``importers:`` first — one entry per workspace package, each
+    listing its dependencies as **bare names** with a ``version:`` line below —
+    and only then the ``packages:`` section whose keys carry the resolved
+    ``name@version``. Scanning the whole file read an importer's bare
+    ``'@celestia-island/kirino':`` as if it were a versioned key, produced the
+    pseudo-version ``hikari`` / ``kirino``, asked the registry for its publish
+    time (it will never have one) and — the expensive half — never checked the
+    importer's REAL ``version: 0.7.5`` line, so a same-day kirino pickup could
+    sail through. Found in review (R2 S2-1) on chest's own lockfile.
+
+    Returns ``""`` when the file has no ``packages:`` section (an empty
+    workspace), which yields no pins rather than an exception: "nothing
+    resolved" is a valid answer, and the CLI's own "14 celestia entries"
+    summary is what shows the difference.
+    """
+    m = re.search(r"^packages:\s*$", text, re.M)
+
+    if not m:
+        return ""
+
+    rest = text[m.end():]
+    # The section ends at the next column-0 key (`snapshots:`, `overrides:` …).
+    end = re.search(r"^\S", rest, re.M)
+
+    return rest[: end.start()] if end else rest
+
 def lock_celestia_versions(path: Path) -> set[str]:
-    """Every ``@celestia-island/<name>@<version>`` the lockfile resolves.
+    """Every ``@celestia-island/<name>@<version>`` the ``packages:`` section resolves.
 
     Packages-section keys carry a peer-resolution suffix inside parentheses
     (``...@0.55.416(@types/three@…)``); it is stripped because the exclude list
-    and the registry both speak plain ``name@version``.
+    and the registry both speak plain ``name@version``. Keys are matched one
+    indent level in (pnpm writes them under a one-space ``packages:`` body), so
+    a deeper ``dependencies:`` map — if a future lockfile format ever nests
+    one — cannot be mistaken for a resolution either.
     """
 
-    text = path.read_text(encoding = "utf-8")
+    return lock_celestia_versions_text(path.read_text(encoding = "utf-8"))
+
+def lock_celestia_versions_text(text: str) -> set[str]:
+    """The same read from TEXT — the head snapshot the gate judges."""
+    section = packages_section(text)
     pins = set()
 
-    for raw in re.findall(r"'(@celestia-island/[^':]+)':", text):
+    for raw in re.findall(r"^[ ]{1,3}'(@celestia-island/[^':]+)':", section, re.M):
         pins.add(raw.split("(", 1)[0])
 
     return pins
@@ -181,7 +231,7 @@ def _published(registry: str, name: str, wait: line_sink | None) -> dict[str, st
 
     return times if isinstance(times, dict) else {}
 
-def check(root: Path, *, registry: str | None = None, window_minutes: int | None = None, emit: line_sink | None = None) -> tuple[int, list[str]]:
+def check(root: Path, *, registry: str | None = None, window_minutes: int | None = None, emit: line_sink | None = None, read: reader | None = None) -> tuple[int, list[str]]:
     """Run the pin check over ``root``; ``(exit code, report lines)``.
 
     ``root`` is the repository tree holding ``pnpm-lock.yaml`` and
@@ -190,16 +240,31 @@ def check(root: Path, *, registry: str | None = None, window_minutes: int | None
     npm registry base URL; ``window_minutes`` overrides the window read from
     the workspace file (the chest script's ``--window-minutes``).
     """
-    return run(root, registry = registry, window_minutes = window_minutes, emit = emit).ok_and_lines()
+    return run(root, registry = registry, window_minutes = window_minutes, emit = emit, read = read).ok_and_lines()
 
-def run(root: Path, *, registry: str | None = None, window_minutes: int | None = None, emit: line_sink | None = None) -> result:
-    """Same as :func:`check` but returns the :class:`result` with its counts."""
+def _disk_reader(name: str, label: str) -> str:
+    """Read one of the two files the GATE judges from a plain tree.
+
+    This module does not know what a review is worth — which snapshot is
+    authoritative (the working tree, a stash, a merged-tip, ``git show <head>``)
+    belongs to the caller. :func:`celestia_devtools.vcs.pr_gate` passes a
+    reader over the PR's head so the verdict describes the commit being merged;
+    the CLI passes this one. Either way a refusal names what it could not read.
+    """
+    return Path(label).read_text(encoding = "utf-8")
+
+def run(root: Path, *, registry: str | None = None, window_minutes: int | None = None, emit: line_sink | None = None, read: reader | None = None) -> result:
+    """Same as :func:`check` but returns the :class:`result` with its counts.
+
+    ``read(name)`` returns the CONTENT of one of the two files. When it is
+    omitted, ``root`` is read from disk (the CLI's lane). The merge gate
+    supplies a reader over the PR head instead — see :func:`_disk_reader`.
+    """
     root = Path(root)
-    workspace = root / WORKSPACE_FILE
-    lock = root / LOCK_FILE
+    read = read or (lambda name: _disk_reader(name, str(root / name)))
 
     try:
-        window_min, exclude = parse_workspace(workspace)
+        window_min, exclude = parse_workspace_text(read(WORKSPACE_FILE), label = f"{root}/{WORKSPACE_FILE}")
     except (OSError, UnicodeDecodeError, ValueError) as exc:
         return result(ok = 2, lines = [f"FAIL: {exc}"])
 
@@ -207,9 +272,9 @@ def run(root: Path, *, registry: str | None = None, window_minutes: int | None =
         window_min = window_minutes
 
     try:
-        lock_versions = lock_celestia_versions(lock)
+        lock_versions = lock_celestia_versions_text(read(LOCK_FILE))
     except (OSError, UnicodeDecodeError) as exc:
-        return result(ok = 2, lines = [f"FAIL: cannot read {lock}: {exc}"])
+        return result(ok = 2, lines = [f"FAIL: cannot read {root}/{LOCK_FILE}: {exc}"])
 
     base = registry or DEFAULT_REGISTRY
     by_package: dict[str, set[str]] = {}

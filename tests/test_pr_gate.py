@@ -1877,74 +1877,137 @@ class test_lockfile_gate:
     skip is LOUD in both directions, and the refusal carries the copy-pasteable
     fix.
 
-    Each refusal below is a mutation control: `MUT:lockfile-gated` — dropping
-    the ``gated.extend(...)`` call makes the negative case go green;
-    `MUT:lockfile-file-list` — dropping the file-list check makes the
-    unrelated-PR case judge a tree the PR never touched.
+    Every case below runs the REAL checkout resolver against a real git
+    repository whose HEAD is the payload's head — no ``_comment_gate_root``
+    monkeypatch. R2's S0 was exactly that stub: it made a gate that read the
+    working tree look like a gate that read the PR.
+
+    Mutations: `MUT:lockfile-gated` — dropping the ``gated.extend(...)`` call
+    makes the negative case go green; `MUT:lockfile-head-snapshot` — reading
+    the files from disk instead of ``git show <head>:`` makes the
+    tree-differs-from-head case go green.
     """
 
-    HEAD = "a" * 40
+    def _enter(self, monkeypatch, root: "Path") -> None:
+        """Point the checkout resolver at the fixture, the way its own docstring says.
 
-    def _tree(self, tmp_path, *, pinned: bool) -> "Path":
+        `_comment_gate_root` probes `_WORKSPACE_ROOT/<repo-name>` and then the
+        cwd; the cwd is moved into the fixture (git walks up to its toplevel),
+        so the REAL resolver runs against a real repository — no monkeypatched
+        root — and an unrelated family checkout can never stand in.
+        """
+        monkeypatch.setattr(pr_gate_module, "_WORKSPACE_ROOT", root.parent)
+        monkeypatch.chdir(root)
+
+    def _repo(self, tmp_path, monkeypatch, *, pinned: bool, workspace: str | None = None) -> "tuple[Path, str]":
+        """A git repository whose committed HEAD carries the fixture files."""
         root = tmp_path / "checkout"
         root.mkdir()
-        (root / "pnpm-workspace.yaml").write_text('minimumReleaseAge: 1440\nminimumReleaseAgeExclude:\n  - "@celestia-island/hikari@0.55.532"\n' + ('  - "@celestia-island/hikari@0.55.538"\n' if pinned else ""), encoding = "utf-8")
-        (root / "pnpm-lock.yaml").write_text("packages:\n\n  '@celestia-island/hikari@0.55.538':\n    resolution: {integrity: sha512-x}\n", encoding = "utf-8")
-        # The fixture commits, so it isolates the family-wide git hooks first —
-        # the same `core.hooksPath=/dev/null` the checkout fixtures in this file
-        # already use (a global pre-commit hook refuses an unclassifiable path).
-        for argv in (["init", "-q", "-b", "gate"], ["config", "core.hooksPath", "/dev/null"], ["config", "user.email", "gate@example.invalid"], ["config", "user.name", "gate"], ["add", "."], ["commit", "-qm", "x"]):
-            subprocess.run(["git", "-C", str(root), *argv], check = True, capture_output = True)
+        self._enter(monkeypatch, root)
 
-        return root
+        if workspace is None:
+            workspace = 'minimumReleaseAge: 1440\nminimumReleaseAgeExclude:\n  - "@celestia-island/hikari@0.55.532"\n'
+            workspace += '  - "@celestia-island/hikari@0.55.538"\n' if pinned else ""
+
+        if workspace:
+            (root / "pnpm-workspace.yaml").write_text(workspace, encoding = "utf-8")
+
+        (root / "pnpm-lock.yaml").write_text("packages:\n\n  '@celestia-island/hikari@0.55.538':\n    resolution: {integrity: sha512-x}\n", encoding = "utf-8")
+
+        return root, self._commit(root, "head")
+
+    def _git(self, root: "Path", *args: str) -> None:
+        subprocess.run(["git", "-C", str(root), *args], check = True, capture_output = True)
+
+    def _commit(self, root: "Path", message: str) -> str:
+        """Commit the tree and return the commit SHA (hooks isolated first)."""
+
+        if not (root / ".git").exists():
+            self._git(root, "init", "-q", "-b", "gate")
+            # A global pre-commit hook refuses an unclassifiable path; the same
+            # isolation every checkout fixture in this file uses.
+            self._git(root, "config", "core.hooksPath", "/dev/null")
+            self._git(root, "config", "user.email", "gate@example.invalid")
+            self._git(root, "config", "user.name", "gate")
+
+        self._git(root, "add", "-A")
+        self._git(root, "commit", "-q", "--allow-empty", "-m", message)
+        probe = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], check = True, capture_output = True, text = True)
+
+        return probe.stdout.strip()
 
     def _pretend_published_now(self, monkeypatch):
         monkeypatch.setattr(same_day_pins_module, "_fetch_json", lambda url: {"time": {"0.55.532": "2026-01-01T00:00:00.000Z", "0.55.538": "2099-01-01T00:00:00.000Z"}})
 
-    def _payload(self, body = None):
-        return {"state": "open", "draft": False, "mergeable": True, "title": GOOD_TITLE, "body": body if body is not None else GOOD_BODY + GOOD_RECORD, "base": {"ref": "master"}, "head": {"sha": self.HEAD, "ref": "feature"}}
+    def _payload(self, head: str, body = None):
+        # `head.ref` is empty on purpose: a fetch by branch would reach for the
+        # network, and the checkout already contains the commit
+        return {"state": "open", "draft": False, "mergeable": True, "title": GOOD_TITLE, "body": body if body is not None else GOOD_BODY + GOOD_RECORD, "base": {"ref": "master"}, "head": {"sha": head, "ref": ""}}
+
+    def _runner(self, head: str, body = None, *, files = None):
+        return diff_runner(self._payload(head, body), "@@ -1,0 +1,1 @@\n+x\n", files = files or ["pnpm-lock.yaml"])
 
     def test_a_locked_pickup_passes(self, tmp_path, monkeypatch, capsys):
-        root = self._tree(tmp_path, pinned = True)
+        _root, head = self._repo(tmp_path, monkeypatch, pinned = True)
         self._pretend_published_now(monkeypatch)
-        monkeypatch.setattr(pr_gate_module, "_comment_gate_root", lambda *a, **k: (str(root), []))
-        runner = diff_runner(self._payload(), "@@ -1,0 +1,1 @@\n+x\n", files = ["pnpm-lock.yaml"])
-        assert _gate("o/r", 1, self.HEAD, allow_cjk = False, do_merge = False, runner = runner) == 0
-        assert "lockfile-gate" in capsys.readouterr().out
+        assert _gate("o/r", 1, head, allow_cjk = False, do_merge = False, runner = self._runner(head)) == 0
+        out = capsys.readouterr().out
+        assert ("lockfile-gate: 1 celestia entries" in out) and ("all pinned" in out)
 
     def test_an_unpinned_pickup_refuses_with_the_fix(self, tmp_path, monkeypatch, capsys):
         # MUT:lockfile-gated — deleting the lockfile gate's `gated.extend` call
         # makes this green (the PR body and title are otherwise clean).
-        root = self._tree(tmp_path, pinned = False)
+        _root, head = self._repo(tmp_path, monkeypatch, pinned = False)
         self._pretend_published_now(monkeypatch)
-        monkeypatch.setattr(pr_gate_module, "_comment_gate_root", lambda *a, **k: (str(root), []))
-        runner = diff_runner(self._payload(), "@@ -1,0 +1,1 @@\n+x\n", files = ["pnpm-lock.yaml"])
-        assert _gate("o/r", 1, self.HEAD, allow_cjk = False, do_merge = False, runner = runner) == 1
+        assert _gate("o/r", 1, head, allow_cjk = False, do_merge = False, runner = self._runner(head)) == 1
         err = capsys.readouterr().err
-        assert "lockfile-gate: same-day pickup without an exact pin" in err
-        assert "@celestia-island/hikari@0.55.538" in err
+        assert "lockfile-gate: same-day pickup without an exact pin — @celestia-island/hikari@0.55.538 [MISSING PIN]" in err
         assert 'add to minimumReleaseAgeExclude: - "@celestia-island/hikari@0.55.538"' in err
         assert "MERGE REFUSED" in err
+
+    def test_the_head_snapshot_decides_not_the_working_tree(self, tmp_path, monkeypatch, capsys):
+        """R2 S0: a checkout parked on an earlier commit must not answer for the head.
+
+        The head rolls the lockfile to 0.55.538 with NO pin; the working tree is
+        then put back to the pinned 0.55.532 shape — the state a checkout sits
+        in while someone reviews an earlier commit. A gate that reads the disk
+        says "all pinned" here. MUT:lockfile-head-snapshot — replace the
+        ``git show <head>:`` reader with the disk and this case goes green.
+        """
+        root, head = self._repo(tmp_path, monkeypatch, pinned = False)
+        self._pretend_published_now(monkeypatch)
+        # The working tree (and HEAD) move back to the pinned file, so the disk
+        # is the "good" side and the PR head is the "bad" one.
+        (root / "pnpm-workspace.yaml").write_text('minimumReleaseAge: 1440\nminimumReleaseAgeExclude:\n  - "@celestia-island/hikari@0.55.532"\n  - "@celestia-island/hikari@0.55.538"\n', encoding = "utf-8")
+        self._commit(root, "parked on an older pin")
+        assert _gate("o/r", 1, head, allow_cjk = False, do_merge = False, runner = self._runner(head)) == 1
+        assert "@celestia-island/hikari@0.55.538" in capsys.readouterr().err
+
+    def test_an_unpinned_head_passes_when_the_head_itself_is_pinned(self, tmp_path, monkeypatch, capsys):
+        """The mirror image: the DISK is red, the head is clean → green."""
+        root, _old = self._repo(tmp_path, monkeypatch, pinned = True)
+        head = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], check = True, capture_output = True, text = True).stdout.strip()
+        self._pretend_published_now(monkeypatch)
+        (root / "pnpm-workspace.yaml").write_text('minimumReleaseAge: 1440\nminimumReleaseAgeExclude:\n  - "@celestia-island/hikari@0.55.532"\n', encoding = "utf-8")
+        assert _gate("o/r", 1, head, allow_cjk = False, do_merge = False, runner = self._runner(head)) == 0
+        assert "all pinned" in capsys.readouterr().out
 
     def test_a_pr_that_touches_no_lockfile_is_a_loud_skip(self, tmp_path, monkeypatch, capsys):
         # MUT:lockfile-file-list — without the file-list check this run judges a
         # tree the PR never touched, and an unrelated PR goes red for a pin
         # somebody else forgot.
-        root = self._tree(tmp_path, pinned = False)
+        _root, head = self._repo(tmp_path, monkeypatch, pinned = False)
         self._pretend_published_now(monkeypatch)
-        monkeypatch.setattr(pr_gate_module, "_comment_gate_root", lambda *a, **k: (str(root), []))
-        runner = diff_runner(self._payload(), "@@ -1,0 +1,1 @@\n+x\n", files = ["packages/webui/src/App.vue"])
-        assert _gate("o/r", 1, self.HEAD, allow_cjk = False, do_merge = False, runner = runner) == 0
+        runner = self._runner(head, files = ["packages/webui/src/App.vue"])
+        assert _gate("o/r", 1, head, allow_cjk = False, do_merge = False, runner = runner) == 0
         assert "touches no pnpm-lock.yaml" in capsys.readouterr().out
 
-    def test_a_tree_without_the_release_age_gate_is_a_loud_skip(self, tmp_path, monkeypatch, capsys):
-        # No `minimumReleaseAge` in the tree = nothing to violate: the gate says
-        # so (MUT:lockfile-reach) instead of inventing a refusal.
-        root = self._tree(tmp_path, pinned = True)
-        (root / "pnpm-workspace.yaml").unlink()
-        runner = diff_runner(self._payload(), "@@ -1,0 +1,1 @@\n+x\n", files = ["pnpm-lock.yaml"])
-        monkeypatch.setattr(pr_gate_module, "_comment_gate_root", lambda *a, **k: (str(root), []))
-        assert _gate("o/r", 1, self.HEAD, allow_cjk = False, do_merge = False, runner = runner) == 0
+    def test_a_head_without_the_release_age_gate_is_a_loud_skip(self, tmp_path, monkeypatch, capsys):
+        # A head that commits no `pnpm-workspace.yaml` has nothing to violate:
+        # the gate says so (MUT:lockfile-reach) instead of inventing a refusal.
+        _root, head = self._repo(tmp_path, monkeypatch, pinned = True, workspace = "")
+        self._pretend_published_now(monkeypatch)
+        assert _gate("o/r", 1, head, allow_cjk = False, do_merge = False, runner = self._runner(head)) == 0
         assert "no release-age gate" in capsys.readouterr().out
 
     def test_the_signed_waiver_never_covers_the_lockfile_gate(self, tmp_path, monkeypatch, capsys):
@@ -1956,15 +2019,14 @@ class test_lockfile_gate:
         the lockfile refusals were folded into `problems` instead of `gated`,
         the waiver would swallow them and this case goes green.
         """
-        root = self._tree(tmp_path, pinned = False)
+        _root, head = self._repo(tmp_path, monkeypatch, pinned = False)
         self._pretend_published_now(monkeypatch)
-        monkeypatch.setattr(pr_gate_module, "_comment_gate_root", lambda *a, **k: (str(root), []))
         alerts = tmp_path / "_alerts"
         alerts.mkdir()
         waiver = alerts / "pr-merge-waiver-r-1.md"
-        waiver.write_text("pr: 1\nhead: " + self.HEAD + "\nbasis: " + ("x" * 60) + "\nc3-not-fabricated: yes\nsigned: lead 2026-12-04\n", encoding = "utf-8")
-        runner = diff_runner(self._payload(body = GOOD_BODY + "verify: rounds=1 clean=0 S0=0 S1=0 S2=0 S3=0 hardcap=no gates=5 c3=0"), "@@ -1,0 +1,1 @@\n+x\n", files = ["pnpm-lock.yaml"])
-        assert _gate("o/r", 1, self.HEAD, allow_cjk = False, do_merge = False, runner = runner, waiver = waiver) == 1
+        waiver.write_text("pr: 1\nhead: " + head + "\nbasis: " + ("x" * 60) + "\nc3-not-fabricated: yes\nsigned: lead 2026-12-04\n", encoding = "utf-8")
+        body = GOOD_BODY + "verify: rounds=1 clean=0 S0=0 S1=0 S2=0 S3=0 hardcap=no gates=5 c3=0"
+        assert _gate("o/r", 1, head, allow_cjk = False, do_merge = False, runner = self._runner(head, body), waiver = waiver) == 1
         out, err = capsys.readouterr()
         assert "🔓 waiver" in out
         assert "lockfile-gate: same-day pickup without an exact pin" in err
@@ -1972,26 +2034,33 @@ class test_lockfile_gate:
     def test_the_pr_body_entry_is_the_only_exception(self, tmp_path, monkeypatch, capsys):
         # The one supported exception: `lockfile-gate-waiver:` in the PR body,
         # announced in the merge log (MUT:lockfile-waiver).
-        root = self._tree(tmp_path, pinned = False)
+        _root, head = self._repo(tmp_path, monkeypatch, pinned = False)
         self._pretend_published_now(monkeypatch)
-        monkeypatch.setattr(pr_gate_module, "_comment_gate_root", lambda *a, **k: (str(root), []))
         body = GOOD_BODY + GOOD_RECORD + "\nlockfile-gate-waiver: the pin lands in the follow-up commit that this merge unblocks, tracked in the build lane\n"
-        runner = diff_runner(self._payload(body = body), "@@ -1,0 +1,1 @@\n+x\n", files = ["pnpm-lock.yaml"])
-        assert _gate("o/r", 1, self.HEAD, allow_cjk = False, do_merge = False, runner = runner) == 0
+        assert _gate("o/r", 1, head, allow_cjk = False, do_merge = False, runner = self._runner(head, body)) == 0
         assert "lockfile-gate-waiver (PR body)" in capsys.readouterr().out
 
     def test_a_short_body_entry_is_refused_not_ignored(self, capsys):
-        rc = _gate("o/r", 1, self.HEAD, allow_cjk = False, do_merge = False, runner = diff_runner(self._payload(body = GOOD_BODY + GOOD_RECORD + "\nlockfile-gate-waiver: ok\n"), ""))
-        assert rc == 1
+        head = "a" * 40
+        body = GOOD_BODY + GOOD_RECORD + "\nlockfile-gate-waiver: ok\n"
+        assert _gate("o/r", 1, head, allow_cjk = False, do_merge = False, runner = diff_runner(self._payload(head, body), "")) == 1
         assert "below the" in capsys.readouterr().err
 
     def test_break_glass_flag_skips_the_gate(self, tmp_path, monkeypatch, capsys):
-        root = self._tree(tmp_path, pinned = False)
+        _root, head = self._repo(tmp_path, monkeypatch, pinned = False)
         self._pretend_published_now(monkeypatch)
-        monkeypatch.setattr(pr_gate_module, "_comment_gate_root", lambda *a, **k: (str(root), []))
-        runner = diff_runner(self._payload(), "@@ -1,0 +1,1 @@\n+x\n", files = ["pnpm-lock.yaml"])
-        assert _gate("o/r", 1, self.HEAD, allow_cjk = False, do_merge = False, runner = runner, lockfile_gate = False) == 0
+        assert _gate("o/r", 1, head, allow_cjk = False, do_merge = False, runner = self._runner(head), lockfile_gate = False) == 0
         assert "SKIPPED by --no-lockfile-gate" in capsys.readouterr().out
+
+    def test_a_head_the_checkout_does_not_contain_refuses(self, tmp_path, monkeypatch, capsys):
+        # Fail closed: a checkout that cannot produce the head's files must not
+        # fall back to the disk (that fallback WAS the S0).
+        _root, head = self._repo(tmp_path, monkeypatch, pinned = True)
+        self._pretend_published_now(monkeypatch)
+        monkeypatch.setattr(pr_gate_module, "_fetch_head", lambda *a, **k: (False, "no network in this test"))
+        missing = "b" * 40
+        assert _gate("o/r", 1, missing, allow_cjk = False, do_merge = False, runner = self._runner(missing)) == 1
+        assert "lockfile-gate" in capsys.readouterr().err
 
 class test_comment_gate_waiver:
     """`--waiver` must NOT reach the comment gate; the body entry must."""

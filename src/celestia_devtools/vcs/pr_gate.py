@@ -513,8 +513,7 @@ def split_waivable(problems: list[str]) -> tuple[list[str], list[str]]:
     """Split ``(blocking, waivable)``; the only waivable refusal is ``c3<3``.
 
     A refusal carrying the comment-gate, body-gate or lockfile-gate category is
-    NEVER waivable, whatever ``_WAIVABLE_C3_RE`` happens to say. That check lives
-    HERE
+    NEVER waivable, whatever ``_WAIVABLE_C3_RE`` happens to say. That check lives HERE
     rather than at the call site on purpose: review rounds 3 and 4 each broke
     the guarantee by editing the CALLER (widen the regex, move one statement,
     and the signed ``--waiver`` file suppressed an unanchored claim). A property
@@ -531,9 +530,9 @@ def split_waivable(problems: list[str]) -> tuple[list[str], list[str]]:
     waivable: list[str] = []
 
     for problem in problems:
-        category_prefixed = problem.startswith(COMMENT_GATE_CATEGORY) or problem.startswith(BODY_GATE_CATEGORY) or problem.startswith(LOCKFILE_GATE_CATEGORY)
-
-        if category_prefixed:
+        # The lockfile gate joins the family R2: its refusals are as structural
+        # as the comment gate's, so the signed --waiver file cannot reach them.
+        if problem.startswith(COMMENT_GATE_CATEGORY) or problem.startswith(BODY_GATE_CATEGORY) or problem.startswith(LOCKFILE_GATE_CATEGORY):
             blocking.append(problem)
         elif _WAIVABLE_C3_RE.match(problem):
             waivable.append(problem)
@@ -1521,7 +1520,7 @@ LOCKFILE_GATE_FILES = ("pnpm-lock.yaml",)
 LOCKFILE_GATE_WORKSPACE = "pnpm-workspace.yaml"
 
 def lockfile_pin_problems(repo: str, pr: int, *, runner = None, head: str = "", branch: str = "", window_minutes: int | None = None) -> list[str]:
-    """Same-day ``@celestia-island/*`` pickups in this PR that carry no pin.
+    """Same-day ``@celestia-island/*`` pickups in this PR's HEAD that carry no pin.
 
     *Why this gate exists (L14394):* on 2026-12-04 three consecutive chest
     commits piled onto a ``pnpm-lock.yaml`` that was already known-red — the
@@ -1536,21 +1535,23 @@ def lockfile_pin_problems(repo: str, pr: int, *, runner = None, head: str = "", 
 
     * a PR that touches no ``pnpm-lock.yaml`` is a LOUD SKIP — nothing can have
       moved, and a silent pass would make the green line mean nothing;
-    * a tree without ``pnpm-workspace.yaml`` (no ``minimumReleaseAge``) carries
+    * a head without ``pnpm-workspace.yaml`` (no ``minimumReleaseAge``) carries
       no release-age gate at all, so there is nothing to violate — also a loud
       skip, never a red for a repository that never opted in;
-    * the pin list is read from the tree the merge is happening in. That is the
-      same tree whose ``pnpm-workspace.yaml`` the PR would have to change, so a
-      PASS here means the exemption really is on disk — L14394 warns explicitly
-      that a shell pnpm other than the engine's answers from its own cache and
-      a comparison against that false-GREENs, so the check parses the file and
-      asks the registry by name instead of trusting any ``pnpm`` on PATH.
+    * **both files come from the PR HEAD, never from the working tree.** R2's
+      S0: the first cut read the checkout on disk, so a checkout parked on an
+      earlier commit answered "all pinned" for a head whose lockfile had rolled
+      to an unpinned release — the green line described a tree nobody reviewed.
+      The main checkout sitting on trunk is the normal state of a merge, so
+      that was not an edge case, it was the default. The snapshot is read with
+      ``git show <head>:<path>`` (the checkout must CONTAIN the head, which
+      :func:`_comment_gate_root` proves) and handed to the scanner through its
+      ``read`` parameter; the working tree is not consulted at all.
 
-    The checkout is resolved exactly like the comment gate's
-    (:func:`_comment_gate_root`): the ``--repo`` hint's checkout first, the cwd
-    second, and a checkout that cannot prove it holds the PR head is REFUSED —
-    judging another commit's workspace file is the one failure mode this gate
-    cannot survive.
+    A checkout that cannot prove it holds the PR head is REFUSED, because
+    judging another commit's file is the one failure mode this gate cannot
+    survive (and now there is nothing to fall back to: the disk is not the
+    answer either).
     """
     # py-style-ok: no-block-imports: lazy, the same contract as the other gates.
     from celestia_devtools.lint import same_day_pins
@@ -1573,34 +1574,62 @@ def lockfile_pin_problems(repo: str, pr: int, *, runner = None, head: str = "", 
         return [problem.replace(f"{COMMENT_GATE_CATEGORY}:", f"{LOCKFILE_GATE_CATEGORY}:", 1) for problem in root_problems]
 
     if root is None:
-        return [f"{LOCKFILE_GATE_CATEGORY}: cannot resolve a checkout to read {LOCKFILE_GATE_WORKSPACE} from — refusing rather than certifying a pin list it never read"]
+        return [f"{LOCKFILE_GATE_CATEGORY}: cannot resolve a checkout that contains this PR's head — refusing rather than certifying a pin list taken from a tree nobody reviewed"]
 
-    workspace_file = Path(root) / LOCKFILE_GATE_WORKSPACE
+    # Is there a release-age gate AT THE HEAD? A head that carries no
+    # `pnpm-workspace.yaml` has nothing to violate — a loud skip, said here
+    # rather than as a scanner error, because it is a fact about the repo.
+    try:
+        if not _head_blob(root, head, LOCKFILE_GATE_WORKSPACE, absent_is_empty = True).strip():
+            print(f"⏭️  {LOCKFILE_GATE_CATEGORY}: the PR head carries no {LOCKFILE_GATE_WORKSPACE} — this tree has no release-age gate, nothing to pin")
+            return []
+    except OSError as exc:
+        return [f"{LOCKFILE_GATE_CATEGORY}: cannot read the PR head's {LOCKFILE_GATE_WORKSPACE} ({exc}) — refusing rather than certifying a pin list taken from a tree nobody reviewed"]
 
-    if not workspace_file.is_file():
-        print(f"⏭️  {LOCKFILE_GATE_CATEGORY}: {root} carries no {LOCKFILE_GATE_WORKSPACE} — this tree has no release-age gate, nothing to pin")
-        return []
+    out = same_day_pins.run(Path(root), window_minutes = window_minutes, read = lambda name: _head_blob(root, head, name), emit = lambda line: print(f"   {line}"))
 
-    code, lines = same_day_pins.check(Path(root), emit = lambda line: print(f"   {line}"), window_minutes = window_minutes)
-
-    if code == 0:
-        for line in lines:
+    if out.ok == 0:
+        for line in out.lines:
             if line.startswith("ok:"):
                 print(f"✅ {LOCKFILE_GATE_CATEGORY}: {line.removeprefix('ok: ').strip()}")
 
         return []
 
-    if code == 1:
-        missing = [pin for line in lines if "[MISSING PIN]" in line for pin in re.findall(r"(@celestia-island/[^\s\[]+)", line)]
-        problems.extend(f"{LOCKFILE_GATE_CATEGORY}: same-day pickup without an exact pin — {line}" for line in missing)
+    if out.ok == 1:
+        problems.extend(f"{LOCKFILE_GATE_CATEGORY}: same-day pickup without an exact pin — {pin} [MISSING PIN]" for pin in out.missing)
         # The copy-pasteable fix, quoted from the scanner's own list so the two
         # can never drift: one `add to minimumReleaseAgeExclude: - "<pin>"`
         # line per missing pin, exactly the shape the workspace file takes.
-        problems.extend(f'{LOCKFILE_GATE_CATEGORY}: fix — add to minimumReleaseAgeExclude: - "{pin}"' for pin in missing)
+        problems.extend(f'{LOCKFILE_GATE_CATEGORY}: fix — add to minimumReleaseAgeExclude: - "{pin}"' for pin in out.missing)
 
         return problems
 
-    return [f"{LOCKFILE_GATE_CATEGORY}: the pin check could not run — " + "; ".join(lines[:3])]
+    return [f"{LOCKFILE_GATE_CATEGORY}: the pin check could not run — " + "; ".join(out.lines[:3])]
+
+def _head_blob(root: str, head: str, name: str, *, absent_is_empty: bool = False) -> str:
+    """The PR head's copy of *root*'s ``name``, straight out of git.
+
+    ``git show <head>:<name>`` reads the COMMITTED object, so an uncommitted or
+    stale working tree cannot answer for it. A path the head does not carry is
+    an empty string: for the workspace file that means "no release-age gate"
+    (reported as a loud skip) and for the lockfile "no resolutions" (reported
+    in the ``ok: 0 celestia entries`` summary), never an exception.
+    """
+    try:
+        probe = subprocess.run(["git", "-C", root, "show", f"{head}:{name}"], capture_output = True, text = True, encoding = "utf-8", errors = "replace", check = False)
+    except (OSError, ValueError) as exc:
+        raise OSError(f"git could not read {name} at {head[:12]}: {exc}") from exc
+
+    if probe.returncode != 0:
+        # "why is it missing" is the difference between a SKIP (the head never
+        # committed the file) and a REFUSAL (git could not be asked at all), so
+        # only the first is quieted — and only when the caller asked for it.
+        if absent_is_empty and "does not exist in" in (probe.stderr or ""):
+            return ""
+
+        raise OSError(f"{head[:12]} does not carry {name} ({' '.join((probe.stderr or '').split())[:160]})")
+
+    return probe.stdout
 
 def artifact_waiver(body: str) -> tuple[comment_grant | None, list[str]]:
     """Read the PR-body artifact-gate exception; ``(grant, problems)``.
@@ -1846,20 +1875,21 @@ _TRAILER_PREFIXES = ("Co-authored-by:", "Signed-off-by:", "Acked-by:", "Reviewed
 def _pull_trailers(repo: str, pr: int, runner) -> list[str]:
     """Trailer lines from every commit on the PR, deduplicated, in order.
 
-    Only the last paragraph of each commit message is scanned: that is where
-    git trailers live by convention, and a "Co-authored-by:" quoted in the
-    middle of a body is prose, not attribution.  A commit list that cannot be
-    read yields no trailers -- the merge goes ahead as it did before, with
-    GitHub's default body, rather than being blocked on a read.
+    Every line of every commit message is scanned, not just a trailing block:
+    the family's shape is `Co-authored-by` / `AI-generated with …` /
+    `Signed-off-by`, and the AI note in the middle breaks git's contiguous
+    trailer rule, so a block-only read dropped real attribution (the #333
+    incident). A line that begins with a trailer prefix is attribution wherever
+    it sits; prose that merely quotes one does not begin with it. A commit list
+    that cannot be read yields no trailers -- the merge goes ahead as it did
+    before, with GitHub's default body, rather than being blocked on a read.
     """
     status, response, _stderr = gh_api(f"repos/{repo}/pulls/{pr}/commits?per_page=100", runner = runner)
     # `gh_api` wraps a non-object JSON body as {"_raw": <value>}; a commit list
     # is an array, so that is where it is.
     commits = response.get("_raw") if isinstance(response, dict) else None
-
-    if (status != 200) or not isinstance(commits, list):
+    if status != 200 or not isinstance(commits, list):
         return []
-
     seen: set[str] = set()
     trailers: list[str] = []
 
@@ -1879,10 +1909,9 @@ def _pull_trailers(repo: str, pr: int, runner) -> list[str]:
         for line in message.splitlines():
             stripped = line.strip()
 
-            if stripped.startswith(_TRAILER_PREFIXES) and (stripped not in seen):
+            if stripped.startswith(_TRAILER_PREFIXES) and stripped not in seen:
                 seen.add(stripped)
                 trailers.append(stripped)
-
     return trailers
 
 def main(argv: list[str] | None = None) -> int:
