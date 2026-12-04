@@ -62,12 +62,17 @@ jobs:
       # fails the build unless build_status.json says the hikari shell ran.
       # Allowlist on purpose: the engine writes exactly two lane literals
       # ("webui"/"legacy" at v0.3.39), and a future third value must not
-      # count as the shell by default.
+      # count as the shell by default. Both conjuncts are load-bearing:
+      # `ok is True` rejects a build that reported a failure, and
+      # `lane == "webui"` rejects every non-shell lane. The path is anchored
+      # on $GITHUB_WORKSPACE because each `run:` step starts there — the
+      # `cd lagrange` in the build step does not persist.
       - name: Require the webui lane in build_status.json
         run: |
           python3 - <<'PY'
-          import json, sys
-          s = json.load(open("_site/build_status.json"))
+          import json, os, sys
+          path = os.path.join(os.environ["GITHUB_WORKSPACE"], "_site", "build_status.json")
+          s = json.load(open(path))
           lane, ok = s.get("lane"), s.get("ok")
           print("lane:", lane, "| ok:", ok, "| pages:", s.get("pages"))
           good = ok is True and lane == "webui"
