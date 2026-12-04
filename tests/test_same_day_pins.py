@@ -19,8 +19,9 @@ controls matter twice over. Each negative below is a mutation control:
 * `MUT:missing-pin` — the `pin not in exclude` test is deleted and the
   L14394-shape case goes green.
 
-The registry is never contacted: ``_fetch_json`` is the module's test seam, so
-a "published just now" version is a fixture rather than a network fact.
+The registry is never contacted: ``_fetch_json`` is the module's test seam
+(``MUT:fetch-seam`` — the autouse fixture pins it), so a "published just now"
+version is a fixture rather than a network fact.
 """
 
 from __future__ import annotations
