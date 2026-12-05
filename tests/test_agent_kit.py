@@ -95,6 +95,8 @@ class test_packet:
         encoded = json.dumps(schema)
         assert '"const": "high"' in encoded
         assert '"minItems": 1' in encoded
+        assert schema["properties"]["verified"]["items"]["pattern"] == "\\S"
+        assert schema["properties"]["not_verified"]["items"]["pattern"] == "\\S"
 
 class test_handoff_and_confidence:
     def test_handoff_contains_git_state_and_confidence(self, tmp_path: Path, capsys):
