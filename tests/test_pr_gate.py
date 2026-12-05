@@ -186,9 +186,12 @@ class test_body:
         problems = body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=5 actual=4")
         assert any("actual=4 < c3+1=6" in p for p in problems), problems
 
-    def test_actual_over_cap_rejected_without_hardcap(self):
+    def test_actual_over_cap_accepted_without_hardcap(self):
+        # 2026-12-04: no upper cap on actual — the over-cap/hardcap
+        # bookkeeping relation is retired together with the rounds cap
+        # itself (the parity corpus flips this body the same way).
         problems = body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=3 actual=7")
-        assert any("exceeds the hard cap 6 with hardcap=no" in p for p in problems), problems
+        assert problems == [], problems
 
     def test_actual_non_integer_rejected(self):
         problems = body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=3 actual=many")
