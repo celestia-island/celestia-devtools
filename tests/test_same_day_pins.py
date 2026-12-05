@@ -325,7 +325,7 @@ class test_check:
         # more than 4300 digits, and the sort key converted every digit
         # segment, so one garbled pin raised `ValueError` and turned the
         # report into a traceback (R4 S2). Revert the length guard and reds.
-        assert _prunable_lines({"x@" + "1" * 4301, "x@beta"}) == [f'  - "x@{"1" * 4301}, beta"']
+        assert _prunable_lines({"x@" + ("1" * 4301), "x@beta"}) == [f'  - "x@{"1" * 4301}, beta"']
 
     def test_an_at_less_pin_prints_once_as_itself(self):
         # MUT:at-less-doubled — `rpartition("@")` hands an `@`-less pin back
