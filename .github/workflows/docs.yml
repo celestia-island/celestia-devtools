@@ -37,7 +37,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: celestia-island/lagrange
-          ref: v0.3.43
+          ref: v0.3.44
           path: lagrange
 
       - uses: dtolnay/rust-toolchain@stable
@@ -67,7 +67,7 @@ jobs:
       # success. A silent fallback must not ship: the lane assertion below
       # fails the build unless build_status.json says the hikari shell ran.
       # Allowlist on purpose: the engine writes exactly three lane literals
-      # ("webui"/"legacy"/"unknown" at v0.3.43), and any further value must
+      # ("webui"/"legacy"/"unknown" at v0.3.44), and any further value must
       # not count as the shell by default. Both conjuncts are load-bearing:
       # `ok is True` rejects a build that reported a failure, and
       # `lane == "webui"` rejects every non-shell lane. The path is anchored
