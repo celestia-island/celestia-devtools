@@ -136,7 +136,7 @@ its prompt and reflection layers.
 | --- | --- |
 | `agent brief` | Print the one-page context an agent needs before editing (repo, branch, read-first, verify, do-not-touch, ask-before) |
 | `agent doctor` | Pre-flight the repo/worktree and print `READY` / `DEGRADED` / `BLOCKED` with evidence |
-| `agent packet` | Create, validate or schema a task packet (`--template`, `--check FILE`, `--schema`) |
+| `agent packet` | Create, validate or schema a task packet (`--template`, `--check FILE`, `--schema`; a template still needs goal/scope/acceptance filled before `--check`) |
 | `agent handoff` | Produce a handoff block from the current git state (changed / verified / not_verified / assumptions / next / blocked / confidence) |
 | `agent confidence` | Validate a confidence block (`high` requires verified evidence; `low` must name what is unverified or assumed) |
 | `agent prompt` | Render the lead / implementer / reviewer prompt for a packet |

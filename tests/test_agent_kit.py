@@ -90,11 +90,12 @@ class test_handoff_and_confidence:
         repo = _repo(tmp_path)
         (repo / "new.txt").write_text("x\n", encoding = "utf-8")
         out = tmp_path / "handoff.md"
-        assert main(["handoff", "--repo", str(repo), "--verified", "just gate", "--confidence", "medium", "--out", str(out)]) == 0
+        assert main(["handoff", "--repo", str(repo), "--verified", "just gate", "--not-verified", "cross-repo gate not run", "--confidence", "medium", "--out", str(out)]) == 0
         text = out.read_text(encoding = "utf-8")
         assert "new.txt" in text
         assert "confidence: medium" in text
         assert "just gate" in text
+        assert "cross-repo gate not run" in text
         assert main(["confidence", "--check", str(out)]) == 0
 
     def test_handoff_high_confidence_requires_verified(self, tmp_path: Path, capsys):
@@ -102,14 +103,14 @@ class test_handoff_and_confidence:
         assert main(["handoff", "--repo", str(repo), "--confidence", "high"]) == 1
         assert "high confidence requires" in capsys.readouterr().err
 
-    def test_confidence_low_requires_uncertainty(self, capsys):
-        packet = Path("/tmp/confidence-low.yaml")
+    def test_confidence_low_requires_uncertainty(self, tmp_path: Path, capsys):
+        packet = tmp_path / "confidence-low.yaml"
         packet.write_text("confidence: low\nverified: []\nnot_verified: []\nassumptions: []\n", encoding = "utf-8")
         assert main(["confidence", "--check", str(packet)]) == 1
         assert "low confidence must name" in capsys.readouterr().err
 
-    def test_confidence_accepts_low_with_assumption(self, capsys):
-        packet = Path("/tmp/confidence-low-ok.yaml")
+    def test_confidence_accepts_low_with_assumption(self, tmp_path: Path, capsys):
+        packet = tmp_path / "confidence-low-ok.yaml"
         packet.write_text("confidence: low\nverified: []\nnot_verified: [cross-repo]\nassumptions: [the API is stable]\n", encoding = "utf-8")
         assert main(["confidence", "--check", str(packet)]) == 0
 
@@ -142,3 +143,36 @@ class test_fleet:
         names = {row["facts"]["name"] for row in data["repos"]}
         assert names == {"alpha", "beta"}
         assert all(row["status"] in ("READY", "DEGRADED", "BLOCKED") for row in data["repos"])
+
+class test_malformed_inputs:
+    def test_brief_on_a_non_git_directory_does_not_crash(self, tmp_path: Path, capsys):
+        assert main(["brief", "--repo", str(tmp_path)]) == 0
+        assert "Not a git checkout" in capsys.readouterr().out
+
+    def test_packet_check_survives_a_boolean_yaml_key(self, tmp_path: Path, capsys):
+        packet = tmp_path / "workflow.yaml"
+        packet.write_text("on: true\ngoal: x\nrepo: demo\n", encoding = "utf-8")
+        assert main(["packet", "--check", str(packet)]) == 1
+        assert "unknown field" in capsys.readouterr().err
+
+    def test_detached_head_gets_a_readable_branch(self, tmp_path: Path):
+        repo = _repo(tmp_path)
+        _git(repo, "checkout", "--detach", "HEAD")
+        facts = collect_facts(repo)
+        assert facts["branch"].startswith("detached@")
+
+    def test_packet_rejects_scalar_scope(self, tmp_path: Path, capsys):
+        packet = tmp_path / "scalar.yaml"
+        packet.write_text("goal: x\nrepo: demo\nscope: src\nacceptance: [a]\nverify: [just gate]\nrollback: discard\n", encoding = "utf-8")
+        assert main(["packet", "--check", str(packet)]) == 1
+        assert "scope must be a list" in capsys.readouterr().err
+
+    def test_confidence_requires_all_schema_fields(self, tmp_path: Path, capsys):
+        block = tmp_path / "partial.yaml"
+        block.write_text("confidence: medium\nverified: [just gate]\n", encoding = "utf-8")
+        assert main(["confidence", "--check", str(block)]) == 1
+        assert "missing required field: not_verified" in capsys.readouterr().err
+
+    def test_missing_check_file_says_not_found(self, tmp_path: Path, capsys):
+        assert main(["packet", "--check", str(tmp_path / "nope.yaml")]) == 1
+        assert "file not found" in capsys.readouterr().err

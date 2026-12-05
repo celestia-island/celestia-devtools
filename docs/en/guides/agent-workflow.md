@@ -128,7 +128,7 @@ changes, it changes here first, and the citing files follow.
 The four rules above prevent known failure modes. They do not tell an agent
 where to start, how to know when it is done, or how to recover. The
 `celestia-devtools agent` command group fills that gap with five questions and
-five artifacts:
+seven commands:
 
 - **What is the goal, and what is out of scope?** → `agent packet`
 - **Where do I change, and who depends on it?** → `agent brief`
@@ -144,11 +144,11 @@ The smallest loop is:
 celestia-devtools agent brief --repo .
 celestia-devtools agent doctor --repo .
 celestia-devtools agent packet --repo . --goal "..." --scope ... \
-  --accept ... --verify "just gate"
+  --accept ... --verify "just gate" --out task.yaml
 celestia-devtools agent prompt --role implementer --packet task.yaml
 # ... implement, run verify ...
 celestia-devtools agent handoff --repo . --verified "just gate" \
-  --confidence high
+  --confidence high --out handoff.md
 celestia-devtools agent confidence --check handoff.md
 ```
 
@@ -163,5 +163,5 @@ prompt into a subagent brief; entelecheia can validate the same packet and
 confidence fields from its prompt and reflection layers (its reflection
 service already carries a `confidence` score; `high`/`medium`/`low` are the
 human-readable front of that idea). `agent fleet` gives a read-only readiness
-table over every sibling checkout, which is the same view a lead uses before
+table over every top-level sibling checkout, which is the same view a lead uses before
 dispatching a wave.

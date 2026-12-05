@@ -85,13 +85,12 @@ def validate_packet(data: Any) -> list[str]:
     for field in ("scope", "acceptance", "verify"):
         value = data.get(field)
 
-        if (value is not None) and not isinstance(value, (list, str)):
+        if not isinstance(value, list):
             errors.append(f"{field} must be a list of strings")
-
-        if isinstance(value, (list, str)) and not _as_list(value):
+        elif not _as_list(value):
             errors.append(f"{field} must not be empty")
 
-    unknown = sorted(set(data) - set(PACKET_FIELDS))
+    unknown = sorted(str(key) for key in set(data) - set(PACKET_FIELDS))
 
     if unknown:
         errors.append("unknown field(s): " + ", ".join(unknown))
@@ -105,6 +104,11 @@ def validate_confidence(data: Any) -> list[str]:
         return ["confidence block must be a mapping/object"]
 
     errors = []
+
+    for field in ("confidence", "verified", "not_verified", "assumptions"):
+        if field not in data:
+            errors.append(f"missing required field: {field}")
+
     level = str(data.get("confidence", "")).strip()
 
     if level not in CONFIDENCE_LEVELS:
@@ -129,7 +133,7 @@ def validate_confidence(data: Any) -> list[str]:
     if (level == "medium") and not (verified or not_verified or assumptions):
         errors.append("medium confidence must record what was and was not checked")
 
-    unknown = sorted(set(data) - set(CONFIDENCE_FIELDS))
+    unknown = sorted(str(key) for key in set(data) - set(CONFIDENCE_FIELDS))
 
     if unknown:
         errors.append("unknown field(s): " + ", ".join(unknown))

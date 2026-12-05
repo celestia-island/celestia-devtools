@@ -235,7 +235,7 @@ def _family_deps(repo: Path, package: dict, cargo_text: str) -> list[str]:
 def collect_facts(repo: Path) -> dict:
     repo = repo.resolve()
     is_git = (repo / ".git").exists()
-    facts = {"path": str(repo), "name": repo.name, "is_git": is_git, "origin": "", "branch": "", "head": "", "head_date": "", "dirty": False, "dirty_count": 0, "worktree": (repo / ".git").is_file(), "agents": (repo / "AGENTS.md").exists(), "justfile": (repo / "justfile").exists() or (repo / "Justfile").exists(), "caches": {"node_modules": (repo / "node_modules").exists(), "target": (repo / "target").exists()}, "readme_title": "", "readme_summary": "", "description": "", "recipes": [], "verify": [], "build": [], "family_deps": [], "manifests": [], "recent": []}
+    facts = {"path": str(repo), "name": repo.name, "repo_name": repo.name, "is_git": is_git, "origin": "", "branch": "", "head": "", "head_date": "", "dirty": False, "dirty_count": 0, "worktree": (repo / ".git").is_file(), "agents": (repo / "AGENTS.md").exists(), "justfile": (repo / "justfile").exists() or (repo / "Justfile").exists(), "caches": {"node_modules": (repo / "node_modules").exists(), "target": (repo / "target").exists()}, "readme_title": "", "readme_summary": "", "description": "", "recipes": [], "verify": [], "build": [], "family_deps": [], "manifests": [], "recent": []}
 
     if not is_git:
         return facts
@@ -253,6 +253,10 @@ def collect_facts(repo: Path) -> dict:
 
     facts["branch"] = _git_text(repo, "rev-parse", "--abbrev-ref", "HEAD")
     facts["head"] = _git_text(repo, "rev-parse", "--short", "HEAD")
+
+    if facts["branch"] == "HEAD":
+        facts["branch"] = f"detached@{facts['head']}"
+
     facts["head_date"] = _git_text(repo, "log", "-1", "--format=%ad", "--date=short")
     status = _git_text(repo, "status", "--porcelain")
     facts["dirty"] = bool(status)
@@ -341,7 +345,7 @@ def doctor_checks(facts: dict) -> list[tuple[str, str]]:
         checks.append(("NOTE", "no local AGENTS.md; workspace rules still apply"))
 
     if facts["verify"]:
-        checks.append(("OK", "verify: " + ", ".join(facts["verify"])))
+        checks.append(("NOTE", "verify command configured (doctor does not run it): " + ", ".join(facts["verify"])))
     else:
         checks.append(("WARN", "no fast verify command detected"))
 
@@ -415,8 +419,15 @@ def _load_mapping(path: Path) -> dict:
     return data
 
 def _read_mapping_or_fail(path: str) -> tuple[dict | None, int]:
+    candidate = Path(path)
+
+    if not candidate.exists():
+        print(f"error: file not found: {path}", file = sys.stderr)
+
+        return None, 1
+
     try:
-        return _load_mapping(Path(path)), 0
+        return _load_mapping(candidate), 0
     except (OSError, ValueError, json.JSONDecodeError, yaml.YAMLError) as exc:
         print(f"error: {exc}", file = sys.stderr)
 
