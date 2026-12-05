@@ -30,7 +30,7 @@ class test_check_duplicate_paragraphs:
         """Two language dirs with an identical long paragraph should warn."""
         long_text = "This is a sufficiently long paragraph that is identical across two language directories for testing."
 
-        for lang in ("en", "zhs"):
+        for lang in ("en", "zh-Hans"):
             d = tmp_path / "docs" / lang
             d.mkdir(parents = True)
             (d / "intro.md").write_text(long_text, encoding = "utf-8")
@@ -41,9 +41,9 @@ class test_check_duplicate_paragraphs:
     def test_different_across_langs_no_warn(self, tmp_path):
         """Different paragraphs should not warn."""
         (tmp_path / "docs" / "en").mkdir(parents = True)
-        (tmp_path / "docs" / "zhs").mkdir(parents = True)
+        (tmp_path / "docs" / "zh-Hans").mkdir(parents = True)
         (tmp_path / "docs" / "en" / "intro.md").write_text("This is the English version of a sufficiently long paragraph.", encoding = "utf-8")
-        (tmp_path / "docs" / "zhs" / "intro.md").write_text("这是中文版本的一个足够长的段落，用于测试不会产生重复段落警告的功能。", encoding = "utf-8")
+        (tmp_path / "docs" / "zh-Hans" / "intro.md").write_text("这是中文版本的一个足够长的段落，用于测试不会产生重复段落警告的功能。", encoding = "utf-8")
 
         warnings = check_duplicate_paragraphs(list((tmp_path / "docs").rglob("*.md")), tmp_path / "docs")
         assert warnings == []
@@ -72,5 +72,5 @@ class test_check_tabs:
 
 class test_known_lang_codes:
     def test_common_codes_present(self):
-        for code in ("en", "zhs", "zht", "ja", "ko", "fr", "es", "ru", "ar"):
+        for code in ("en", "zh-Hans", "zh-Hant", "ja", "ko", "fr", "es", "ru", "ar"):
             assert code in KNOWN_LANG_CODES

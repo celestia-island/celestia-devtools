@@ -1,7 +1,7 @@
 """Internationalization lint — detect untranslated paragraphs.
 
 Warns when a large paragraph is identical across two or more language-variant
-directories (e.g. ``docs/en`` vs ``docs/zhs``), which usually means a document
+directories (e.g. ``docs/en`` vs ``docs/zh-Hans``), which usually means a document
 was copied but never translated.
 """
 
@@ -9,7 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 from celestia_devtools.doc.linter._common import safe_read
 
-KNOWN_LANG_CODES = {"en", "es", "fr", "ja", "ko", "ru", "zhs", "zht", "de", "pt", "ar", "zh", "zh-CN"}
+KNOWN_LANG_CODES = {"en", "es", "fr", "ja", "ko", "ru", "zh-Hans", "zh-Hant", "de", "pt", "ar", "zh", "zh-CN"}
 
 def extract_paragraphs(content: str, min_len: int = 80) -> list[str]:
     """Extract normal paragraphs longer than min_len (skipping code fences)."""
