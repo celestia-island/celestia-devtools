@@ -72,5 +72,9 @@ class test_check_tabs:
 
 class test_known_lang_codes:
     def test_common_codes_present(self):
+        # The docs tree's locale directories and this set must move together:
+        # the zh-Hans/zh-Hant rename (MUT:zh-locale-rename) showed that a
+        # stale set does not cover the renamed dirs, and duplicate-paragraph
+        # detection then does not see the primary Chinese docs at all.
         for code in ("en", "zh-Hans", "zh-Hant", "ja", "ko", "fr", "es", "ru", "ar"):
             assert code in KNOWN_LANG_CODES
