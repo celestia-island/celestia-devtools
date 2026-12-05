@@ -327,6 +327,17 @@ class test_check:
         # report into a traceback (R4 S2). Revert the length guard and reds.
         assert _prunable_lines({"x@" + ("1" * 4301), "x@beta"}) == [f'  - "x@{"1" * 4301}, beta"']
 
+    def test_a_superscript_digit_orders_as_text_not_a_crash(self):
+        # MUT:digit-property — `isdigit()` is wider than `int()`: `²`, `①`, `⑴`
+        # and 125 more code points carry the digit property but are not
+        # decimal digits, so the old predicate admitted them and `int()`
+        # raised (R5 S2, the fourth entry into the same crash). Revert to
+        # `isdigit()` and reds. A decimal digit in any script still sorts as
+        # a number (`int("١٢٣") == 123`), which is why the predicate is
+        # `isdecimal()` and not an ASCII pattern.
+        assert _prunable_lines({"x@²", "x@7.29.1"}) == ['  - "x@7.29.1, ²"']
+        assert _prunable_lines({"x@١٢٣", "x@١٢٤"}) == ['  - "x@١٢٣, ١٢٤"']
+
     def test_an_at_less_pin_prints_once_as_itself(self):
         # MUT:at-less-doubled — `rpartition("@")` hands an `@`-less pin back
         # whole as the "version", and the printer then prefixed the group

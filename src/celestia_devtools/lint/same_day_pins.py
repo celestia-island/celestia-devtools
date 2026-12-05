@@ -423,11 +423,15 @@ _PRUNABLE_SHOWN = 5
 def _version_sort_key(version: str) -> list[tuple[int, object]]:
     """A totally-ordered key for a version string: numeric segments sort as
     numbers, anything else as text after them, and the two never meet."""
-    # CPython refuses to convert a literal of more than 4300 digits (the
-    # int-max-str-digits guard) — a hostile or garbled pin must not turn the
-    # report into a traceback (R4 S2), so an over-long numeric segment is
-    # ordered as text, where it harmlessly lands after the real numbers.
-    return [(0, int(part)) if (part.isdigit() and (len(part) <= 4300)) else (1, part) for part in re.split(r"[.\-+]", version)]
+    # The predicate must be exactly "int() will succeed", and that is
+    # `isdecimal()`, not `isdigit()`: 128 Unicode code points (`²`, `①`, `⑴`
+    # …) carry the digit property but are not decimal digits, so `isdigit()`
+    # admits them and `int()` raises (R5 S2 — the fourth entry into the same
+    # crash). `re.fullmatch(r"[0-9]+")` would be too narrow: it demotes the
+    # decimal digits `int()` does accept (`١٢٣`, `１２３`) to text order. The
+    # length guard stays beside it: CPython refuses a literal of more than
+    # 4300 digits, which `isdecimal()` alone does not catch (R4 S2).
+    return [(0, int(part)) if (part.isdecimal() and (len(part) <= 4300)) else (1, part) for part in re.split(r"[.\-+]", version)]
 
 def _prunable_lines(gone: set[str]) -> list[str]:
     """The prunable tail: one line per PACKAGE, the long tail folded.
