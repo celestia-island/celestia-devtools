@@ -191,6 +191,8 @@ class test_body:
         # batch with one reviewer of each kind relaxes the serial rounds
         # floor to rounds >= c3 — and only when the streak actually covers
         # it (a dirty parallel record is a wash switch and still refuses).
+    # MUT:parallel-clean-floor-removed — deleting the clean<c3 guard turns
+    # the dirty leg below red (delta-review-verified mutation).
         ok = body_problems("verify: rounds=3 clean=3 S0=0 S1=0 S2=0 S3=0 gates=2 hardcap=no parallel=3 parallel-kinds=123 c3=3")
         assert ok == [], ok
         dirty = body_problems("verify: rounds=3 clean=0 S0=1 S1=2 S2=9 S3=4 gates=1 hardcap=no parallel=3 parallel-kinds=123 c3=3")
