@@ -62,27 +62,24 @@ jobs:
           && cargo run --release -- build
           --src "$GITHUB_WORKSPACE/docs" --out "$GITHUB_WORKSPACE/_site"
 
-      # The engine treats a missing bundle as a warning and falls back to the
-      # legacy chrome; this site's first deploy shipped that fallback as
-      # success. A silent fallback must not ship: the lane assertion below
-      # fails the build unless build_status.json says the hikari shell ran.
-      # Allowlist on purpose: the engine writes exactly three lane literals
-      # ("webui"/"legacy"/"unknown" at v0.3.44), and any further value must
-      # not count as the shell by default. Both conjuncts are load-bearing:
-      # `ok is True` rejects a build that reported a failure, and
-      # `lane == "webui"` rejects every non-shell lane. The path is anchored
-      # on $GITHUB_WORKSPACE because each `run:` step starts there — the
-      # `cd lagrange` in the build step does not persist.
-      # Kept exactly as-is: now the second belt behind the engine's strict switch above.
-      - name: Require the webui lane in build_status.json
+      # The build must not ship a half-rendered site as a success. The lane
+      # FIELD this step used to read is gone: lagrange #240 retired the
+      # legacy chrome lane and deleted `build_status.json`'s `lane` member
+      # with it — the hikari shell is now the only surface, and the engine
+      # fails the build (with a persisted `ok:false`) when the bundle or
+      # Node is missing, so there is no fallback left to detect. What is
+      # still worth asserting is that a build actually happened and is
+      # non-trivial: `ok is True` plus a page count, which catches an empty
+      # or aborted publish without depending on a field the engine removed.
+      - name: Require a successful, non-empty build
         run: |
           python3 - <<'PY'
           import json, os, sys
           path = os.path.join(os.environ["GITHUB_WORKSPACE"], "_site", "build_status.json")
           s = json.load(open(path))
-          lane, ok = s.get("lane"), s.get("ok")
-          print("lane:", lane, "| ok:", ok, "| pages:", s.get("pages"))
-          good = ok is True and lane == "webui"
+          ok, pages = s.get("ok"), s.get("pages")
+          print("ok:", ok, "| pages:", pages, "| lane:", s.get("lane"))
+          good = ok is True and isinstance(pages, int) and pages > 0
           sys.exit(0 if good else 1)
           PY
 
