@@ -113,8 +113,8 @@ def parse_workspace_text(text: str, *, label: str = WORKSPACE_FILE) -> tuple[int
     there is nothing to judge freshness against, and pnpm's own comment in the
     chest file is explicit that the exclude list is inert unless the window is
     set. The exclude block runs until the first non-indented line; comment lines
-    between the key and the first item are captured and ignored by the pin
-    regex, which is why the block pattern takes every indented line.
+    between the key and the first item are skipped by :func:`_exclude_entries`,
+    which is why the block pattern takes every indented line.
 
     An exclude entry may be a bare family name (``@celestia-island/hikari``) as
     well as an exact pin. A bare name exempts the RANGE, not any resolved
@@ -130,19 +130,158 @@ def parse_workspace_text(text: str, *, label: str = WORKSPACE_FILE) -> tuple[int
     exclude: set[str] = set()
 
     if m:
-        # Three quoting forms, matched explicitly: the chest list mixes
-        # double-quoted exact pins with single-quoted bare family names, and a
-        # strip-the-trailing-quote shape (`"?(\S+)"?`) needs a closing quote
-        # that a bare entry does not have, so it read `'@celestia-island/x'`
-        # as the pin `'@celestia-island/x'` (quotes included) and reported it
-        # prunable on every run.
-        for line in m.group(1).splitlines():
-            pin = re.match(r"""^[ \t]+-\s*(?:"([^"]+)"|'([^']+)'|([^#\s]+))\s*(?:#.*)?$""", line)
-
-            if pin:
-                exclude.update(_selector_pins(next(group for group in pin.groups() if group is not None).strip()))
+        for entry in _exclude_entries(m.group(1)):
+            exclude.update(_selector_pins(entry))
 
     return window_min, exclude
+
+#: One ``- <value>`` entry: the dash, the rest of the line, and its indentation
+#: (which is what the block body below is measured against).
+_EXCLUDE_ITEM = re.compile(r"""^(?P<indent>[ \t]+)-[ \t]+(?P<value>.*?)[ \t]*$""")
+#: A block scalar's header: ``>-`` / ``|`` / ``>2-`` and friends, optionally
+#: followed by a comment. The chomping and indentation indicators are read (the
+#: ``-`` decides whether a trailing newline stays on the value); the header's
+#: other digits only shift the margin, which the block below derives by itself.
+_BLOCK_HEADER = re.compile(r"^(?P<folded>[>|])(?P<strip>-?)(?:\d[+-]?|[+-]\d)?(?:[ \t]+#.*)?$")
+
+def _exclude_entries(block: str) -> list[str]:
+    """Every exclude ENTRY in the ``minimumReleaseAgeExclude:`` block, joined.
+
+    A state machine rather than one regex per line, because YAML puts two very
+    different things in this block's sequence items and a line-at-a-time read
+    loses both (the #353 review found them on live data):
+
+    * **A plain scalar may carry spaces.** ``- brace-expansion@2.1.7 || 5.0.12``
+      (wowsp, 2026-12-05) is a legal unquoted entry whose ``#353`` pin regex —
+      third alternative ``[^#\\s]+`` — could not match, so the WHOLE line was
+      dropped and both pins read as absent. A plain scalar runs to a
+      space-separated ``#`` and stops; that is the only rule it needs.
+    * **A block scalar puts the value on the lines BELOW** — ``- >-`` then an
+      indented line — so the value is collected until the indentation returns
+      to the item level, then folded: ``>`` joins the lines with spaces, ``|``
+      keeps them, and the header's ``-`` drops the trailing newline. The
+      markers themselves are never a value: reading the entry as its header
+      gave the pin ``'>-'`` and ignored the selector pnpm had just accepted
+      (wowsp's ayane-shaped file), a false MISSING on real data.
+
+    The result is what pnpm's own config loader hands the release-age gate, so
+    a selector pnpm accepts is read the same way here — and one it REJECTS
+    stays rejected, which is the other half of the contract:
+    ``corepack pnpm@11.18.0 install --lockfile-only`` answers a folded block
+    that lost its separator with ``ERR_PNPM_INVALID_MINIMUM_RELEASE_AGE_EXCLUDE:
+    Invalid versions union``, so a fold may never manufacture a legal pin.
+    :func:`_is_pin_text` is where that is enforced (a space inside a segment is
+    not a pin), not here: this function reports what the file says.
+    """
+    entries: list[str] = []
+    lines = block.splitlines()
+    i = 0
+
+    while i < len(lines):
+        line = lines[i]
+        i += 1
+
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+
+        item = _EXCLUDE_ITEM.match(line)
+
+        if not item:
+            continue
+
+        value = item.group("value")
+        header = _BLOCK_HEADER.match(value)
+
+        if not header:
+            entries.append(_plain_value(value))
+            continue
+
+        item_indent = len(item.group("indent"))
+        body: list[str] = []
+
+        while i < len(lines):
+            body_line = lines[i]
+            stripped = body_line.strip()
+            indent = len(body_line) - len(body_line.lstrip())
+
+            # A comment inside the block is not content; YAML drops it.
+            if stripped and stripped.startswith("#") and (indent > item_indent):
+                i += 1
+                continue
+
+            # Back at the item level (or the next key): the block is over. A
+            # blank line is a paragraph break for `>` and nothing for `|`; it is
+            # kept and left to the fold either way.
+            if stripped and (indent <= item_indent):
+                break
+
+            body.append(stripped)
+            i += 1
+
+        if not body:
+            continue
+
+        entries.append(_fold_block(body, folded = header.group("folded") == ">", strip = header.group("strip") == "-"))
+
+    return entries
+
+def _fold_block(body: list[str], *, folded: bool, strip: bool) -> str:
+    """One block scalar's text: ``>`` folds, ``|`` keeps, ``-`` strips.
+
+    ``>` folds a line break into a space but keeps TWO of them as one, so a
+    blank line is a paragraph break — the same rule YAML's own reader applies
+    to a folded scalar.
+    """
+
+    if folded:
+        paragraphs: list[list[str]] = [[]]
+
+        for line in body:
+            if line:
+                paragraphs[-1].append(line)
+            elif paragraphs[-1]:
+                paragraphs.append([])
+
+        joined = "\n".join(" ".join(paragraph) for paragraph in paragraphs if paragraph)
+    else:
+        joined = "\n".join(body).rstrip("\n")
+
+    return joined if strip else joined + "\n"
+
+def _plain_value(raw: str) -> str:
+    """A sequence item's plain or quoted scalar, without its comment.
+
+    A ``#`` that starts a token ends a plain scalar (YAML's own rule: a comment
+    must be separated by whitespace); inside a quoted scalar it is a character.
+    """
+    value = raw.strip()
+
+    if value[:1] in ("'", '"'):
+        quote_char = value[0]
+        end = value.find(quote_char, 1)
+
+        # An escaped quote inside a double-quoted scalar: walk to the close.
+        while (quote_char == '"') and (end > 0) and (value[end - 1] == "\\"):
+            end = value.find(quote_char, end + 1)
+
+        if end > 0:
+            inner = value[1:end]
+
+            return inner.replace("''", "'") if quote_char == "'" else inner.replace('\\"', '"')
+
+        return value[1:]
+
+    return re.split(r"[ \t]#", value, maxsplit = 1)[0].strip()
+
+def _is_pin_text(segment: str) -> bool:
+    """Whether one selector segment is spelled as a single pin token.
+
+    Whitespace anywhere means it is not: a selector's segments are separated by
+    ``||`` and nothing else, so a space or a line break inside one is leftover
+    layout, never a version (see :func:`_selector_pins`).
+    """
+
+    return bool(segment) and not re.search(r"\s", segment)
 
 def _selector_pins(entry: str) -> set[str]:
     """Every exact pin one exclude entry names.
@@ -164,26 +303,52 @@ def _selector_pins(entry: str) -> set[str]:
     rejected before any gate reads it); should it ever arrive, the tail comes
     back as ``'@0.55.543'`` — an inert string that never matches — and the
     test pins that so the shape stays documented rather than surprising.
+
+    Each segment must be a single token (``_is_pin_text``): one that still
+    carries a SPACE — ``"ayane@0.3.6 0.3.7"``, the fold of a block scalar that
+    lost its separator, which pnpm refuses as ``Invalid versions union`` — names
+    no version pnpm would accept, so it is dropped rather than returned as a
+    string that can never match a lockfile version. The fold text is
+    deliberately exactly what YAML makes of it (the separator has to survive a
+    wrap, not the layout); this check is what keeps a workspace pnpm rejects
+    from reading as a pin.
+
+    A line break is the layout's, not the selector's. ``a@1 ||`` and ``a@2`` on
+    two lines are the two pins the separator names; ``|-`` over ``ayane@0.3.6``
+    and then ``0.3.7`` names the first pin and leaves the bare tail inert (it
+    is the shape pnpm rejects).
     """
-    entry = entry.strip()
+    segments: list[tuple[str, bool]] = []
 
-    if "||" not in entry:
-        return {entry}
+    for line in entry.split("\n"):
+        parts = line.split("||")
 
-    first, *rest = (part.strip() for part in entry.split("||"))
-    pins = {first}
+        for at, part in enumerate(parts):
+            # A separator keeps the pin it ends (`a@1 ||` + `a@2` is two pins,
+            # not one). A break with no separator after it split a segment from
+            # the inside: its tail belongs to no package.
+            segments.append((part.strip(), at < (len(parts) - 1)))
+
+    if len(segments) == 1:
+        return {segments[0][0]} if _is_pin_text(segments[0][0]) else set()
+
+    first, *rest = segments
+    pins = {first[0]} if _is_pin_text(first[0]) else set()
+
+    if not _is_pin_text(first[0]) or not first[1]:
+        # A tail the break split off a pin belongs to no package; it is only a
+        # version-only segment when a SEPARATOR handed it over.
+        return pins
 
     # A scoped name carries its own ``@`` — rsplit, not split.
-    if "@" in first:
-        name = first.rsplit("@", 1)[0] + "@"
+    if "@" in first[0]:
+        name = first[0].rsplit("@", 1)[0] + "@"
 
-        for part in rest:
-            if part and ("@" not in part):
-                pins.add(name + part)
-            elif part:
-                pins.add(part)
+        for part, _ in rest:
+            if _is_pin_text(part):
+                pins.add(name + part if "@" not in part else part)
     else:
-        pins.update(part for part in rest if part)
+        pins.update(part for part, _ in rest if _is_pin_text(part))
 
     return pins
 
@@ -243,6 +408,45 @@ def prune_candidates(lock_versions: set[str], exclude: set[str]) -> set[str]:
     """Exclude pins whose version is no longer in the lockfile at all."""
 
     return {pin for pin in exclude if pin not in lock_versions}
+
+#: How many versions of ONE package the prunable tail spells out before it
+#: folds the rest into ``(+N more)``.
+_PRUNABLE_SHOWN = 5
+
+def _prunable_lines(gone: set[str]) -> list[str]:
+    """The prunable tail: one line per PACKAGE, the long tail folded.
+
+    One combined exclude entry can own dozens of inert pins — wowsp's hikari
+    line carries over fifty — so listing each on its own put ~60 lines of
+    housekeeping at the end of every report. The report reads head to tail and
+    the actionable part (the MISSING block) comes first, so a wall of prunable
+    lines does not hide it; what it does do is make the useful part of the
+    output the shortest part. One line per package keeps the names, which are
+    what a prune decision needs, and folds the tail a reader has already seen
+    counted.
+
+    A pin always carries a package; should one ever not, it groups under its
+    own text rather than disappearing, because the "how many are inert" answer
+    must not change with the printing shape.
+    """
+    by_package: dict[str, list[str]] = {}
+
+    for pin in gone:
+        name, at, version = pin.rpartition("@")
+        by_package.setdefault(name if at else pin, []).append(version)
+
+    lines: list[str] = []
+
+    for name in sorted(by_package):
+        # Numeric order, so 0.55.99 reads before 0.55.100 (a plain string sort
+        # files it after 0.9 as well, which is how the pre-fold list read).
+        versions = sorted(by_package[name], key = lambda version: [int(part) if part.isdigit() else part for part in re.split(r"[.-]", version)])
+        shown = ", ".join(version for version in versions[:_PRUNABLE_SHOWN] if version) or "?"
+        more = len(versions) - _PRUNABLE_SHOWN
+        suffix = f" (+{more} more)" if more > 0 else ""
+        lines.append(f'  - "{name}@{shown}{suffix}"')
+
+    return lines
 
 def _published(registry: str, name: str, wait: line_sink | None) -> dict[str, str] | None:
     """The registry's ``time`` table for one package, or ``None`` on failure.
@@ -370,9 +574,7 @@ def run(root: Path, *, registry: str | None = None, window_minutes: int | None =
     if gone:
         out.lines.append("")
         out.lines.append("prunable (window closed, pin inert — prune at leisure):")
-
-        for pin in sorted(gone):
-            out.lines.append(f'  - "{pin}"')
+        out.lines.extend(_prunable_lines(gone))
 
     out.pins = len(lock_versions)
 
