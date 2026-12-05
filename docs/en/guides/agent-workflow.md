@@ -154,9 +154,11 @@ celestia-devtools agent confidence --check handoff.md
 
 `agent doctor` prints `READY` / `DEGRADED` / `BLOCKED` with the reasons.
 `agent handoff` records what changed, what was verified, what was not, what
-was assumed, and what is next. `agent confidence` rejects `high` without a
-verified command and rejects `low` without naming what is unverified or
-assumed; confidence is a claim with evidence, not a mood.
+was assumed, and what is next. Without evidence flags it writes
+`confidence: low` with `no evidence recorded`; add `--verified`,
+`--not-verified`, or `--assumption` to raise it. `agent confidence` rejects
+`high` without a verified command and rejects `low` without naming what is
+unverified or assumed; confidence is a claim with evidence, not a mood.
 
 The contracts are plain YAML/JSON/Markdown. DSH agents paste the rendered
 prompt into a subagent brief; entelecheia can validate the same packet and

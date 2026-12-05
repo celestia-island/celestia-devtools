@@ -131,10 +131,14 @@ def _just_recipes(repo: Path) -> list[str]:
     recipes = []
 
     for line in _read_text(path, 200000).splitlines():
-        if not line or line[0].isspace() or line.lstrip().startswith("#"):
+        if not line or line.lstrip().startswith("#"):
             continue
 
-        match = re.match(r"^([A-Za-z0-9_-]+)(?:\s+[^:]*)?:", line)
+        if line[0].isspace() and not line.startswith("\t"):
+            continue
+
+        stripped = line.lstrip("\t")
+        match = re.match(r"^([A-Za-z0-9_-]+)(?:\s+[^:]*)?:", stripped)
 
         if not match:
             continue
@@ -468,11 +472,16 @@ def render_handoff(facts: dict, args: argparse.Namespace) -> str:
         lines.append("- (no working-tree changes)")
 
     lines += ["", "## Diff stat"]
+    untracked = any(item.startswith("??") for item in changed)
 
     if diff:
         lines += [f"- {item}" for item in diff]
-    else:
+    elif staged:
+        lines.append("- (no unstaged tracked diff; see Staged diff stat)")
+    elif untracked:
         lines.append("- (no tracked diff; untracked files are listed above)")
+    else:
+        lines.append("- (no changes)")
 
     if staged:
         lines += ["", "## Staged diff stat"] + [f"- {item}" for item in staged]
@@ -580,7 +589,16 @@ def cmd_handoff(args: argparse.Namespace) -> int:
 
         return 1
 
-    confidence = {"confidence": args.confidence, "verified": args.verified or [], "not_verified": args.not_verified or [], "assumptions": args.assumption or [], "next_check": args.next_check or []}
+    confidence_level = args.confidence
+
+    if confidence_level is None:
+        confidence_level = "medium" if (args.verified or args.not_verified or args.assumption) else "low"
+
+        if (confidence_level == "low") and not (args.not_verified or args.assumption):
+            args.not_verified = ["no evidence recorded"]
+
+    args.confidence = confidence_level
+    confidence = {"confidence": confidence_level, "verified": args.verified or [], "not_verified": args.not_verified or [], "assumptions": args.assumption or [], "next_check": args.next_check or []}
     errors = contracts.validate_confidence(confidence)
 
     if errors:
@@ -664,6 +682,18 @@ def cmd_prompt(args: argparse.Namespace) -> int:
 
     return 0
 
+def _safe_is_dir(path: Path) -> bool:
+    try:
+        return path.is_dir()
+    except OSError:
+        return False
+
+def _is_git_checkout(path: Path) -> bool:
+    try:
+        return (path / ".git").exists()
+    except OSError:
+        return False
+
 def _workspace_root() -> Path:
     env = os.environ.get("CELESTIA_WORKSPACE")
 
@@ -675,9 +705,11 @@ def _workspace_root() -> Path:
     for candidate in [current, *current.parents]:
         if (candidate / "_ledger").is_dir():
             try:
-                has_repo = any((child / ".git").exists() for child in candidate.iterdir() if child.is_dir())
+                children = list(candidate.iterdir())
             except OSError:
-                has_repo = False
+                continue
+
+            has_repo = any(_is_git_checkout(child) for child in children if _safe_is_dir(child))
 
             if has_repo:
                 return candidate
@@ -689,14 +721,25 @@ def cmd_fleet(args: argparse.Namespace) -> int:
     rows = []
 
     if root.is_dir():
-        for child in sorted(root.iterdir()):
-            if not child.is_dir() or child.name.startswith((".", "_")) or (child.name in ("lost+found", "node_modules")):
+        try:
+            children = sorted(root.iterdir())
+        except OSError as exc:
+            print(f"error: cannot read {root}: {exc}", file = sys.stderr)
+
+            return 1
+
+        for child in children:
+            if not _safe_is_dir(child) or child.name.startswith((".", "_")) or (child.name in ("lost+found", "node_modules")):
                 continue
 
-            if not (child / ".git").exists():
+            if not _is_git_checkout(child):
                 continue
 
-            facts = collect_facts(child)
+            try:
+                facts = collect_facts(child)
+            except OSError:
+                continue
+
             checks = doctor_checks(facts)
             rows.append({"facts": facts, "status": doctor_status(checks)})
 
@@ -772,7 +815,7 @@ def _build_parser() -> argparse.ArgumentParser:
     handoff.add_argument("--next-check", action = "append", default = [], help = "next check (repeatable)")
     handoff.add_argument("--next-step", help = "next step after this handoff")
     handoff.add_argument("--blocked", help = "what blocks completion")
-    handoff.add_argument("--confidence", default = "medium", choices = list(contracts.CONFIDENCE_LEVELS))
+    handoff.add_argument("--confidence", default = None, choices = list(contracts.CONFIDENCE_LEVELS))
     handoff.add_argument("--out", help = "write the handoff to this file")
     handoff.add_argument("--json", action = "store_true", help = "emit JSON")
     handoff.set_defaults(func = cmd_handoff)

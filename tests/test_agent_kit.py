@@ -85,6 +85,15 @@ class test_packet:
         assert main(["packet", "--schema"]) == 0
         schema = json.loads(capsys.readouterr().out)
         assert set(schema["required"]) == set(contracts.PACKET_REQUIRED)
+        assert schema["properties"]["goal"]["pattern"] == "\\S"
+
+    def test_confidence_schema_encodes_the_evidence_rules(self, capsys):
+        assert main(["confidence", "--schema"]) == 0
+        schema = json.loads(capsys.readouterr().out)
+        assert "allOf" in schema
+        encoded = json.dumps(schema)
+        assert '"const": "high"' in encoded
+        assert '"minItems": 1' in encoded
 
 class test_handoff_and_confidence:
     def test_handoff_contains_git_state_and_confidence(self, tmp_path: Path, capsys):
@@ -99,6 +108,13 @@ class test_handoff_and_confidence:
         assert "cross-repo gate not run" in text
         assert "untracked files are listed above" in text
         assert main(["confidence", "--check", str(out)]) == 0
+
+    def test_bare_handoff_is_low_and_honest(self, tmp_path: Path, capsys):
+        repo = _repo(tmp_path)
+        assert main(["handoff", "--repo", str(repo)]) == 0
+        out = capsys.readouterr().out
+        assert "confidence: low" in out
+        assert "no evidence recorded" in out
 
     def test_handoff_high_confidence_requires_verified(self, tmp_path: Path, capsys):
         repo = _repo(tmp_path)
@@ -195,6 +211,40 @@ class test_malformed_inputs:
         block.write_text("confidence: medium\nverified: [just gate]\n", encoding = "utf-8")
         assert main(["confidence", "--check", str(block)]) == 1
         assert "missing required field: not_verified" in capsys.readouterr().err
+
+    def test_tab_indented_justfile_header_is_found(self, tmp_path: Path):
+        repo = _repo(tmp_path)
+        (repo / "justfile").write_text("\tgate:\n\t\techo gate\n", encoding = "utf-8")
+        facts = collect_facts(repo)
+        assert "gate" in facts["recipes"]
+        assert facts["verify"] == ["just gate"]
+
+    def test_fleet_skips_an_unreadable_sibling(self, tmp_path: Path, capsys):
+        _repo(tmp_path, "alpha")
+        blocked = tmp_path / "blocked"
+        blocked.mkdir()
+        (blocked / ".git").mkdir()
+        blocked.chmod(0)
+
+        try:
+            assert main(["fleet", "--root", str(tmp_path), "--json"]) == 0
+            data = json.loads(capsys.readouterr().out)
+            assert {row["facts"]["name"] for row in data["repos"]} == {"alpha"}
+        finally:
+            blocked.chmod(0o755)
+
+    def test_clean_handoff_does_not_claim_untracked_files(self, tmp_path: Path, capsys):
+        repo = _repo(tmp_path)
+        assert main(["handoff", "--repo", str(repo), "--confidence", "low", "--not-verified", "nothing checked"]) == 0
+        out = capsys.readouterr().out
+        assert "no changes" in out
+        assert "untracked files are listed above" not in out
+
+    def test_confidence_template_passes_its_own_check(self, tmp_path: Path, capsys):
+        assert main(["confidence", "--template"]) == 0
+        template = tmp_path / "template.yaml"
+        template.write_text(capsys.readouterr().out, encoding = "utf-8")
+        assert main(["confidence", "--check", str(template)]) == 0
 
     def test_missing_check_file_says_not_found(self, tmp_path: Path, capsys):
         assert main(["packet", "--check", str(tmp_path / "nope.yaml")]) == 1

@@ -41,20 +41,22 @@ context: []
 """
 
 CONFIDENCE_TEMPLATE = """# Confidence Block — what was verified, what was not, what was assumed
-confidence: medium
+confidence: low
 verified: []
-not_verified: []
-assumptions: []
+not_verified:
+  - (fill the check you did not run)
+assumptions:
+  - (fill the assumption you made)
 next_check: []
 """
 
 def packet_schema() -> dict:
     """Return the JSON Schema for a task packet (no external validator needed)."""
-    return {"type": "object", "additionalProperties": False, "required": list(PACKET_REQUIRED), "properties": {"goal": {"type": "string", "minLength": 1}, "repo": {"type": "string", "minLength": 1}, "worktree": {"type": "string"}, "branch": {"type": "string"}, "scope": {"type": "array", "items": {"type": "string"}, "minItems": 1}, "non_goals": {"type": "array", "items": {"type": "string"}}, "acceptance": {"type": "array", "items": {"type": "string"}, "minItems": 1}, "verify": {"type": "array", "items": {"type": "string"}, "minItems": 1}, "rollback": {"type": "string", "minLength": 1}, "timebox": {"type": "string"}, "ask_if": {"type": "array", "items": {"type": "string"}}, "owner": {"type": "string"}, "context": {"type": "array", "items": {"type": "string"}}}}
+    return {"type": "object", "additionalProperties": False, "required": list(PACKET_REQUIRED), "properties": {"goal": {"type": "string", "minLength": 1, "pattern": "\\S"}, "repo": {"type": "string", "minLength": 1, "pattern": "\\S"}, "worktree": {"type": "string"}, "branch": {"type": "string"}, "scope": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1}, "non_goals": {"type": "array", "items": {"type": "string"}}, "acceptance": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1}, "verify": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1}, "rollback": {"type": "string", "minLength": 1, "pattern": "\\S"}, "timebox": {"type": "string"}, "ask_if": {"type": "array", "items": {"type": "string"}}, "owner": {"type": "string"}, "context": {"type": "array", "items": {"type": "string"}}}}
 
 def confidence_schema() -> dict:
-    """Return the JSON Schema for a confidence block."""
-    return {"type": "object", "additionalProperties": False, "required": list(CONFIDENCE_FIELDS[: 4]), "properties": {"confidence": {"type": "string", "enum": list(CONFIDENCE_LEVELS)}, "verified": {"type": "array", "items": {"type": "string"}}, "not_verified": {"type": "array", "items": {"type": "string"}}, "assumptions": {"type": "array", "items": {"type": "string"}}, "next_check": {"type": "array", "items": {"type": "string"}}}}
+    """Return the JSON Schema for a confidence block, including the evidence rules."""
+    return {"type": "object", "additionalProperties": False, "required": list(CONFIDENCE_FIELDS[: 4]), "properties": {"confidence": {"type": "string", "enum": list(CONFIDENCE_LEVELS)}, "verified": {"type": "array", "items": {"type": "string"}}, "not_verified": {"type": "array", "items": {"type": "string"}}, "assumptions": {"type": "array", "items": {"type": "string"}}, "next_check": {"type": "array", "items": {"type": "string"}}}, "allOf": [{"if": {"properties": {"confidence": {"const": "high"}}}, "then": {"properties": {"verified": {"minItems": 1}}}}, {"if": {"properties": {"confidence": {"const": "low"}}}, "then": {"anyOf": [{"properties": {"not_verified": {"minItems": 1}}}, {"properties": {"assumptions": {"minItems": 1}}}]}}, {"if": {"properties": {"confidence": {"const": "medium"}}}, "then": {"anyOf": [{"properties": {"verified": {"minItems": 1}}}, {"properties": {"not_verified": {"minItems": 1}}}, {"properties": {"assumptions": {"minItems": 1}}}]}}]}
 
 def _as_list(value: Any) -> list[str]:
     if value is None:
