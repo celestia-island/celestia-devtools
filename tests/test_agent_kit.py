@@ -1,0 +1,135 @@
+"""Tests for the runtime-neutral agent confidence kit (agent/kit.py)."""
+
+from __future__ import annotations
+import json
+import subprocess
+from pathlib import Path
+from celestia_devtools.agent import contracts
+from celestia_devtools.agent.kit import main
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(repo), *args], check = True, capture_output = True, text = True)
+
+def _repo(root: Path, name: str = "demo") -> Path:
+    repo = root / name
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "master")
+    _git(repo, "config", "user.email", "agent@example.test")
+    _git(repo, "config", "user.name", "agent")
+    hooks = repo / ".git" / "hooks-empty"
+    hooks.mkdir()
+    _git(repo, "config", "core.hooksPath", str(hooks))
+    _git(repo, "remote", "add", "origin", "https://example.test/demo.git")
+    (repo / "README.md").write_text("# Demo\n\nA demo repository.\n", encoding = "utf-8")
+    (repo / "justfile").write_text("gate:\n    echo gate\n", encoding = "utf-8")
+    (repo / "Cargo.toml").write_text('[package]\nname = "demo"\nversion = "0.1.0"\n', encoding = "utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "init")
+    return repo
+
+class test_facts:
+    def test_brief_reports_repo_verify_and_readme(self, tmp_path: Path, capsys):
+        repo = _repo(tmp_path)
+        assert main(["brief", "--repo", str(repo), "--json"]) == 0
+        data = json.loads(capsys.readouterr().out)
+        assert data["name"] == "demo"
+        assert data["verify"] == ["just gate"]
+        assert data["readme_title"] == "Demo"
+        assert data["is_git"] is True
+
+    def test_doctor_blocks_a_non_repository(self, tmp_path: Path, capsys):
+        assert main(["doctor", "--repo", str(tmp_path)]) == 1
+        assert "BLOCKED" in capsys.readouterr().out
+
+    def test_doctor_reports_main_checkout_as_ready_with_note(self, tmp_path: Path, capsys):
+        repo = _repo(tmp_path)
+        assert main(["doctor", "--repo", str(repo)]) == 0
+        out = capsys.readouterr().out
+        assert "READY" in out
+        assert "main checkout is read-only" in out
+
+    def test_doctor_strict_fails_on_a_dirty_tree(self, tmp_path: Path, capsys):
+        repo = _repo(tmp_path)
+        (repo / "dirty.txt").write_text("x\n", encoding = "utf-8")
+        assert main(["doctor", "--repo", str(repo), "--strict"]) == 1
+        assert "DEGRADED" in capsys.readouterr().out
+
+class test_packet:
+    def test_packet_roundtrip(self, tmp_path: Path, capsys):
+        repo = _repo(tmp_path)
+        out = tmp_path / "task.yaml"
+        assert main(["packet", "--repo", str(repo), "--goal", "Add X", "--scope", "src", "--accept", "builds", "--out", str(out)]) == 0
+        text = out.read_text(encoding = "utf-8")
+        assert "goal: Add X" in text
+        assert "verify:" in text
+        assert "just gate" in text
+        assert main(["packet", "--check", str(out)]) == 0
+
+    def test_packet_check_rejects_missing_field(self, tmp_path: Path, capsys):
+        packet = tmp_path / "bad.yaml"
+        packet.write_text("goal: x\nrepo: demo\nscope: [src]\n", encoding = "utf-8")
+        assert main(["packet", "--check", str(packet)]) == 1
+        assert "missing required field" in capsys.readouterr().err
+
+    def test_packet_schema_has_required_fields(self, capsys):
+        assert main(["packet", "--schema"]) == 0
+        schema = json.loads(capsys.readouterr().out)
+        assert set(schema["required"]) == set(contracts.PACKET_REQUIRED)
+
+class test_handoff_and_confidence:
+    def test_handoff_contains_git_state_and_confidence(self, tmp_path: Path, capsys):
+        repo = _repo(tmp_path)
+        (repo / "new.txt").write_text("x\n", encoding = "utf-8")
+        out = tmp_path / "handoff.md"
+        assert main(["handoff", "--repo", str(repo), "--verified", "just gate", "--confidence", "medium", "--out", str(out)]) == 0
+        text = out.read_text(encoding = "utf-8")
+        assert "new.txt" in text
+        assert "confidence: medium" in text
+        assert "just gate" in text
+        assert main(["confidence", "--check", str(out)]) == 0
+
+    def test_handoff_high_confidence_requires_verified(self, tmp_path: Path, capsys):
+        repo = _repo(tmp_path)
+        assert main(["handoff", "--repo", str(repo), "--confidence", "high"]) == 1
+        assert "high confidence requires" in capsys.readouterr().err
+
+    def test_confidence_low_requires_uncertainty(self, capsys):
+        packet = Path("/tmp/confidence-low.yaml")
+        packet.write_text("confidence: low\nverified: []\nnot_verified: []\nassumptions: []\n", encoding = "utf-8")
+        assert main(["confidence", "--check", str(packet)]) == 1
+        assert "low confidence must name" in capsys.readouterr().err
+
+    def test_confidence_accepts_low_with_assumption(self, capsys):
+        packet = Path("/tmp/confidence-low-ok.yaml")
+        packet.write_text("confidence: low\nverified: []\nnot_verified: [cross-repo]\nassumptions: [the API is stable]\n", encoding = "utf-8")
+        assert main(["confidence", "--check", str(packet)]) == 0
+
+class test_prompt:
+    def test_implementer_prompt_includes_packet(self, tmp_path: Path, capsys):
+        repo = _repo(tmp_path)
+        packet = tmp_path / "task.yaml"
+        assert main(["packet", "--repo", str(repo), "--goal", "Add X", "--scope", "src", "--accept", "builds", "--out", str(packet)]) == 0
+        capsys.readouterr()
+        assert main(["prompt", "--role", "implementer", "--packet", str(packet), "--repo", str(repo)]) == 0
+        out = capsys.readouterr().out
+        assert "five questions" in out
+        assert "Add X" in out
+        assert "just gate" in out
+
+    def test_prompt_json_is_runtime_neutral(self, tmp_path: Path, capsys):
+        repo = _repo(tmp_path)
+        assert main(["prompt", "--role", "reviewer", "--repo", str(repo), "--json"]) == 0
+        data = json.loads(capsys.readouterr().out)
+        assert data["role"] == "reviewer"
+        assert "Do not trust" in data["prompt"]
+        assert data["facts"]["name"] == "demo"
+
+class test_fleet:
+    def test_fleet_scans_sibling_repos(self, tmp_path: Path, capsys):
+        _repo(tmp_path, "alpha")
+        _repo(tmp_path, "beta")
+        assert main(["fleet", "--root", str(tmp_path), "--json"]) == 0
+        data = json.loads(capsys.readouterr().out)
+        names = {row["facts"]["name"] for row in data["repos"]}
+        assert names == {"alpha", "beta"}
+        assert all(row["status"] in ("READY", "DEGRADED", "BLOCKED") for row in data["repos"])

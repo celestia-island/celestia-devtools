@@ -495,3 +495,31 @@ app-drive *ARGS='':
 #   just brand-logos verify --out /tmp/logos arona celestia     # lock check, no network
 brand-logos *ARGS:
     {{ _devtools }} brand-logos {{ARGS}}
+
+# ── Agent confidence kit ─────────────────────────────────────────────
+#
+# Fleet-wide entry points for the runtime-neutral confidence kit. The full
+# contract (five questions, packet fields, confidence rules) lives in
+# docs/en/guides/agent-workflow.md; `celestia-devtools agent --help` is the
+# authoritative command list. These recipes default to the current checkout,
+# so they work in a main checkout, a worktree, or a subagent's worktree.
+agent-brief *ARGS='':
+    {{ _devtools }} agent brief {{ARGS}}
+
+agent-doctor *ARGS='':
+    {{ _devtools }} agent doctor {{ARGS}}
+
+agent-packet *ARGS='':
+    {{ _devtools }} agent packet {{ARGS}}
+
+agent-handoff *ARGS='':
+    {{ _devtools }} agent handoff {{ARGS}}
+
+agent-confidence *ARGS='':
+    {{ _devtools }} agent confidence {{ARGS}}
+
+agent-prompt *ARGS='':
+    {{ _devtools }} agent prompt {{ARGS}}
+
+agent-fleet *ARGS='':
+    {{ _devtools }} agent fleet {{ARGS}}

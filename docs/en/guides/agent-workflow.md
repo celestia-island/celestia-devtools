@@ -122,3 +122,46 @@ stack. Rule 4's drift is machine-checkable: `celestia-devtools release-audit
 --repo . --npm <package>` reconciles the repository's tags with the registry,
 and `.github/workflows/release-audit.yml` is the reusable caller. When a rule
 changes, it changes here first, and the citing files follow.
+
+## Before you start: the confidence kit
+
+The four rules above prevent known failure modes. They do not tell an agent
+where to start, how to know when it is done, or how to recover. The
+`celestia-devtools agent` command group fills that gap with five questions and
+five artifacts:
+
+- **What is the goal, and what is out of scope?** → `agent packet`
+- **Where do I change, and who depends on it?** → `agent brief`
+- **How do I know it works in under ten minutes?** → `agent packet --verify`
+  and `agent doctor`
+- **If it breaks, how do I recover?** → the packet's `rollback` plus the
+  worktree boundary in rule 1
+- **When must I ask?** → the packet's `ask_if`, and a `blocked` handoff
+
+The smallest loop is:
+
+```bash
+celestia-devtools agent brief --repo .
+celestia-devtools agent doctor --repo .
+celestia-devtools agent packet --repo . --goal "..." --scope ... \
+  --accept ... --verify "just gate"
+celestia-devtools agent prompt --role implementer --packet task.yaml
+# ... implement, run verify ...
+celestia-devtools agent handoff --repo . --verified "just gate" \
+  --confidence high
+celestia-devtools agent confidence --check handoff.md
+```
+
+`agent doctor` prints `READY` / `DEGRADED` / `BLOCKED` with the reasons.
+`agent handoff` records what changed, what was verified, what was not, what
+was assumed, and what is next. `agent confidence` rejects `high` without a
+verified command and rejects `low` without naming what is unverified or
+assumed; confidence is a claim with evidence, not a mood.
+
+The contracts are plain YAML/JSON/Markdown. DSH agents paste the rendered
+prompt into a subagent brief; entelecheia can validate the same packet and
+confidence fields from its prompt and reflection layers (its reflection
+service already carries a `confidence` score; `high`/`medium`/`low` are the
+human-readable front of that idea). `agent fleet` gives a read-only readiness
+table over every sibling checkout, which is the same view a lead uses before
+dispatching a wave.
