@@ -102,6 +102,8 @@ def validate_packet(data: Any) -> list[str]:
             errors.append(f"{field} must be a list of strings")
         elif not all(isinstance(item, str) for item in value):
             errors.append(f"{field} entries must be strings")
+        elif any(not item.strip() for item in value):
+            errors.append(f"{field} entries must not be blank")
         elif (field in ("scope", "acceptance", "verify")) and not _as_list(value):
             errors.append(f"{field} must not be empty")
 
@@ -139,6 +141,8 @@ def validate_confidence(data: Any) -> list[str]:
             errors.append(f"{field} must be a list of strings")
         elif not all(isinstance(item, str) for item in value):
             errors.append(f"{field} entries must be strings")
+        elif any(not item.strip() for item in value):
+            errors.append(f"{field} entries must not be blank")
 
     verified = _as_list(data.get("verified"))
     not_verified = _as_list(data.get("not_verified"))
