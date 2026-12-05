@@ -186,9 +186,24 @@ class test_body:
         problems = body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=5 actual=4")
         assert any("actual=4 < c3+1=6" in p for p in problems), problems
 
-    def test_actual_over_cap_rejected_without_hardcap(self):
+    def test_parallel_batch_accepted_and_dirty_refused(self):
+        # The parallel accounting (2026-12-04 field law): a three-reviewer
+        # batch with one reviewer of each kind relaxes the serial rounds
+        # floor to rounds >= c3 — and only when the streak actually covers
+        # it (a dirty parallel record is a wash switch and still refuses).
+    # MUT:parallel-clean-floor-removed — deleting the clean<c3 guard turns
+    # the dirty leg below red (delta-review-verified mutation).
+        ok = body_problems("verify: rounds=3 clean=3 S0=0 S1=0 S2=0 S3=0 gates=2 hardcap=no parallel=3 parallel-kinds=123 c3=3")
+        assert ok == [], ok
+        dirty = body_problems("verify: rounds=3 clean=0 S0=1 S1=2 S2=9 S3=4 gates=1 hardcap=no parallel=3 parallel-kinds=123 c3=3")
+        assert any("clean=0" in p for p in dirty), dirty
+
+    def test_actual_over_cap_accepted_without_hardcap(self):
+        # 2026-12-04: no upper cap on actual — the over-cap/hardcap
+        # bookkeeping relation is retired together with the rounds cap
+        # itself (the parity corpus flips this body the same way).
         problems = body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=3 actual=7")
-        assert any("exceeds the hard cap 6 with hardcap=no" in p for p in problems), problems
+        assert problems == [], problems
 
     def test_actual_non_integer_rejected(self):
         problems = body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=3 actual=many")

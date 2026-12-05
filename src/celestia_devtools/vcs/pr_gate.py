@@ -278,11 +278,16 @@ def title_problems(title: str, *, allow_cjk: bool = False) -> list[str]:
 # which runs pre-merge (skill step 6) and post-merge every 6 hours.  Keep the
 # two in step when the record format evolves; this mirror must never be
 # LOOSER than that detector.
-_REQUIRED_FIELDS = ("rounds", "clean", "s0", "s1", "s2", "s3", "hardcap")
+# hardcap left the required set with the 2026-12-04 field law: it is
+# legacy bookkeeping, validated only when present (see the enum check below).
+_REQUIRED_FIELDS = ("rounds", "clean", "s0", "s1", "s2", "s3")
 _RECORD_RE = re.compile(r"^[ \t>#*_+.\-`]*(?:\d+[.)][ \t]+)?[*_ \t#>.`-]*(?:verify|合计)[ \t*_`]*\**[ \t]*[:：][ \t\u3000]*" r"(?=\W*[A-Za-z][\w-]*\s*=)(\S.*?)[ \t]*$", re.IGNORECASE | re.MULTILINE)
 _TOKEN_RE = re.compile(r"([A-Za-z][A-Za-z0-9_-]*)[ \t]*=[ \t]*([^\s`*（(，,；;。+]+)")
-_KNOWN_FIELDS = {"rounds", "clean", "s0", "s1", "s2", "s3", "hardcap", "gates", "post-cap", "c3", "doc-lint", "budget", "hardware", "gates-behavior", "gates-static", "actual"}
-_COUNTER_FIELDS = ("rounds", "clean", "s0", "s1", "s2", "s3", "gates", "post-cap", "c3", "doc-lint", "actual")
+# Parallel accounting (2026-12-04 field law) — the same vocabulary
+# verify_account enforces: a record may declare `parallel=3` +
+# `parallel-kinds=123` and then the serial rounds floor relaxes.
+_KNOWN_FIELDS = {"rounds", "clean", "s0", "s1", "s2", "s3", "hardcap", "gates", "post-cap", "c3", "doc-lint", "budget", "hardware", "gates-behavior", "gates-static", "actual", "parallel", "parallel-kinds"}
+_COUNTER_FIELDS = ("rounds", "clean", "s0", "s1", "s2", "s3", "gates", "post-cap", "c3", "doc-lint", "actual", "parallel", "parallel-kinds")
 _HARD_ROUND_CAP = 6
 _HARDCAP_VALUES = {"yes", "no"}
 _BUDGET_VALUES = {"ok", "exhausted@3"}
@@ -772,22 +777,25 @@ def body_problems(body: str) -> list[str]:
     if rounds < 1:
         problems.append("verify record rounds must be >= 1")
 
-    if rounds > _HARD_ROUND_CAP:
-        problems.append(f"verify record rounds={rounds} exceeds the hard cap {_HARD_ROUND_CAP} " "(post-cap rounds are listed separately, not folded in)")
-
+    # 2026-12-04: the rounds hard cap is GONE (轮次不设上限) — the authority
+    # (verify_account) dropped both the rounds cap and the actual cap when
+    # the budget/hardcap bookkeeping became legacy; this mirror follows.
     if clean > rounds:
         problems.append(f"verify record clean={clean} > rounds={rounds}")
 
-    if fields["hardcap"] not in _HARDCAP_VALUES:
+    # hardcap is OPTIONAL now (validated only when present — the same
+    # presence-conditional the authority uses); hardcap=yes is contradictory
+    # with a streak under the old cap floor, and post-cap only follows it.
+    if ("hardcap" in fields) and (fields["hardcap"] not in _HARDCAP_VALUES):
         problems.append(f"verify record hardcap={fields['hardcap']!r} must be yes or no")
 
     if ("budget" in fields) and (fields["budget"] not in _BUDGET_VALUES):
         problems.append(f"verify record budget={fields['budget']!r} must be ok or exhausted@3")
 
-    if (fields["hardcap"] == "yes") and (rounds != _HARD_ROUND_CAP):
-        problems.append(f"verify record hardcap=yes requires rounds={_HARD_ROUND_CAP}, got {rounds}")
+    if (fields.get("hardcap") == "yes") and (rounds < _HARD_ROUND_CAP):
+        problems.append(f"verify record hardcap=yes requires rounds >= {_HARD_ROUND_CAP}, got {rounds}")
 
-    if (numbers.get("post-cap", 0) > 0) and (fields["hardcap"] != "yes"):
+    if (numbers.get("post-cap", 0) > 0) and (fields.get("hardcap") != "yes"):
         problems.append("verify record post-cap>0 requires hardcap=yes (post-cap only follows the cap)")
 
     # `actual=<n>` — the total rounds actually run when they exceeded the
@@ -812,8 +820,9 @@ def body_problems(body: str) -> list[str]:
             problems.append(f"verify record actual={actual} < clean+1={clean + 1} ({clean} clean rounds cannot fit in fewer)")
         if ("c3" in fields) and (actual < numbers["c3"] + 1):
             problems.append(f"verify record actual={actual} < c3+1={numbers['c3'] + 1} (the streak must fit in the rounds really run)")
-        if (actual > _HARD_ROUND_CAP) and (fields["hardcap"] != "yes"):
-            problems.append(f"verify record actual={actual} exceeds the hard cap {_HARD_ROUND_CAP} with hardcap=no (over-cap actual is exactly what hardcap=yes bookkeeps)")
+        # 2026-12-04: no upper cap on actual — the authority dropped the
+        # over-cap/hardcap bookkeeping relation together with the rounds cap
+        # ("硬顶取消后 actual 不再有上限").
 
     if ("hardware" in fields) and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", fields["hardware"]):
         problems.append(f"verify record hardware={fields['hardware']!r} is not a registry hw-id")
@@ -837,7 +846,29 @@ def body_problems(body: str) -> list[str]:
     if c3 < 3:
         problems.append(f"verify record c3={c3} < 3")
 
-    if rounds < max(4, c3 + 1):
+    # Parallel accounting (mirror of verify_account): `parallel=3` names a
+    # three-reviewer batch covering one reviewer of each kind, and it is only
+    # honoured when the record is actually clean across the floor — a
+    # `parallel=3` on a dirty record is a wash switch, not an exemption. The
+    # batch still counts toward rounds (rounds >= c3), replacing the serial
+    # rounds >= max(4, c3+1) (whose extra +1 exists because a serial streak
+    # must include the author's own round).
+    parallel = numbers.get("parallel", 0)
+    if parallel and parallel != 3:
+        problems.append(f"verify record parallel={parallel}; the parallel batch is exactly 3")
+    if parallel == 3:
+        kinds = fields.get("parallel-kinds", "")
+        # The authority is order-blind: any digit multiset covering all three
+        # kinds accepts ("321", "1123", …), so the mirror compares sets too.
+        if set(kinds) != {"1", "2", "3"}:
+            problems.append(f"verify record parallel-kinds={kinds!r} is not one reviewer of each kind (1/2/3 in any order)")
+        if clean < c3:
+            problems.append(f"verify record parallel={parallel} with clean={clean} < c3={c3}")
+
+    if parallel:
+        if rounds < c3:
+            problems.append(f"verify record rounds={rounds} < c3={c3} (the parallel batch still counts toward rounds)")
+    elif rounds < max(4, c3 + 1):
         problems.append(f"verify record rounds={rounds} < max(4, c3+1)")
 
     return problems
