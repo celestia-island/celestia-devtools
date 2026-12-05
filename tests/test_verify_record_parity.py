@@ -127,6 +127,8 @@ CORPUS.append(("list-item record", BASE + "- verify: rounds=4 clean=3 S0=0 S1=0 
 CORPUS.append(("parallel batch accepted", BASE + rec(r = 3, c3 = 3) + " parallel=3 parallel-kinds=123", True))
 CORPUS.append(("parallel with overtime rounds", BASE + rec(r = 6, c = 4, c3 = 4) + " parallel=3 parallel-kinds=123", True))
 CORPUS.append(("parallel on a dirty streak refuses", BASE + rec(r = 3, c = 0, c3 = 3) + " parallel=3 parallel-kinds=123", False))
+CORPUS.append(("parallel kinds permuted multiset accepts", BASE + rec(r = 3, c3 = 3) + " parallel=3 parallel-kinds=321", True))
+CORPUS.append(("parallel kinds duplicated multiset accepts", BASE + rec(r = 3, c3 = 3) + " parallel=3 parallel-kinds=1123", True))
 CORPUS.append(("parallel kinds malformed refuses", BASE + rec(r = 3, c3 = 3) + " parallel=3 parallel-kinds=12", False))
 CORPUS.append(("parallel batch size refuses", BASE + rec(r = 4, c3 = 3) + " parallel=4 parallel-kinds=123", False))
 CORPUS.append(("parallel without kinds refuses", BASE + rec(r = 3, c3 = 3) + " parallel=3", False))

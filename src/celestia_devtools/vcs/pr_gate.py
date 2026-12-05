@@ -858,8 +858,10 @@ def body_problems(body: str) -> list[str]:
         problems.append(f"verify record parallel={parallel}; the parallel batch is exactly 3")
     if parallel == 3:
         kinds = fields.get("parallel-kinds", "")
-        if kinds != "123":
-            problems.append(f"verify record parallel-kinds={kinds!r} is not one reviewer of each kind (123)")
+        # The authority is order-blind: any digit multiset covering all three
+        # kinds accepts ("321", "1123", …), so the mirror compares sets too.
+        if set(kinds) != {"1", "2", "3"}:
+            problems.append(f"verify record parallel-kinds={kinds!r} is not one reviewer of each kind (1/2/3 in any order)")
         if clean < c3:
             problems.append(f"verify record parallel={parallel} with clean={clean} < c3={c3}")
 
