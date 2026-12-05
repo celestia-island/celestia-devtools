@@ -234,8 +234,14 @@ def _family_deps(repo: Path, package: dict, cargo_text: str) -> list[str]:
 
 def collect_facts(repo: Path) -> dict:
     repo = repo.resolve()
-    is_git = (repo / ".git").exists()
-    facts = {"path": str(repo), "name": repo.name, "repo_name": repo.name, "is_git": is_git, "origin": "", "branch": "", "head": "", "head_date": "", "dirty": False, "dirty_count": 0, "worktree": (repo / ".git").is_file(), "agents": (repo / "AGENTS.md").exists(), "justfile": (repo / "justfile").exists() or (repo / "Justfile").exists(), "caches": {"node_modules": (repo / "node_modules").exists(), "target": (repo / "target").exists()}, "readme_title": "", "readme_summary": "", "description": "", "recipes": [], "verify": [], "build": [], "family_deps": [], "manifests": [], "recent": []}
+    probe = _git(repo, "rev-parse", "--git-dir")
+    is_git = probe.returncode == 0
+    git_error = ""
+
+    if not is_git and (repo / ".git").exists():
+        git_error = probe.stderr.strip() or "git probe failed"
+
+    facts = {"path": str(repo), "name": repo.name, "repo_name": repo.name, "is_git": is_git, "git_error": git_error, "origin": "", "branch": "", "head": "", "head_date": "", "dirty": False, "dirty_count": 0, "worktree": (repo / ".git").is_file(), "agents": (repo / "AGENTS.md").exists(), "justfile": (repo / "justfile").exists() or (repo / "Justfile").exists(), "caches": {"node_modules": (repo / "node_modules").exists(), "target": (repo / "target").exists()}, "readme_title": "", "readme_summary": "", "description": "", "recipes": [], "verify": [], "build": [], "family_deps": [], "manifests": [], "recent": []}
 
     if not is_git:
         return facts
@@ -256,6 +262,9 @@ def collect_facts(repo: Path) -> dict:
 
     if facts["branch"] == "HEAD":
         facts["branch"] = f"detached@{facts['head']}"
+
+    if not facts["branch"]:
+        facts["branch"] = "(unborn)"
 
     facts["head_date"] = _git_text(repo, "log", "-1", "--format=%ad", "--date=short")
     status = _git_text(repo, "status", "--porcelain")
@@ -327,10 +336,17 @@ def doctor_checks(facts: dict) -> list[tuple[str, str]]:
     checks = []
 
     if not facts["is_git"]:
+        if facts.get("git_error"):
+            return [("BLOCK", "git probe failed: " + facts["git_error"])]
+
         return [("BLOCK", "not a git checkout")]
 
     checks.append(("OK", f"git checkout {facts['path']}"))
-    checks.append(("OK", f"HEAD {facts['head']} on {facts['branch']}"))
+
+    if facts["head"] and facts["branch"]:
+        checks.append(("OK", f"HEAD {facts['head']} on {facts['branch']}"))
+    else:
+        checks.append(("BLOCK", "git probe returned no HEAD; create an initial commit"))
 
     if not facts["origin"]:
         checks.append(("WARN", "no origin remote"))

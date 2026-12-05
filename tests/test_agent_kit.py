@@ -176,3 +176,25 @@ class test_malformed_inputs:
     def test_missing_check_file_says_not_found(self, tmp_path: Path, capsys):
         assert main(["packet", "--check", str(tmp_path / "nope.yaml")]) == 1
         assert "file not found" in capsys.readouterr().err
+
+class test_checkout_validity:
+    def test_broken_git_dir_blocks_instead_of_faking_a_checkout(self, tmp_path: Path, capsys):
+        broken = tmp_path / "broken"
+        broken.mkdir()
+        (broken / ".git").mkdir()
+        assert main(["doctor", "--repo", str(broken)]) == 1
+        out = capsys.readouterr().out
+        assert "BLOCKED" in out
+        assert "git probe failed" in out
+        assert main(["brief", "--repo", str(broken)]) == 0
+        assert "Not a git checkout" in capsys.readouterr().out
+        assert main(["handoff", "--repo", str(broken)]) == 1
+
+    def test_unborn_repository_blocks_without_a_head(self, tmp_path: Path, capsys):
+        repo = tmp_path / "unborn"
+        repo.mkdir()
+        _git(repo, "init", "-q", "-b", "master")
+        assert main(["doctor", "--repo", str(repo)]) == 1
+        out = capsys.readouterr().out
+        assert "BLOCKED" in out
+        assert "create an initial commit" in out
