@@ -86,6 +86,7 @@ class test_packet:
         schema = json.loads(capsys.readouterr().out)
         assert set(schema["required"]) == set(contracts.PACKET_REQUIRED)
         assert schema["properties"]["goal"]["pattern"] == "\\S"
+        assert schema["properties"]["scope"]["items"]["pattern"] == "\\S"
 
     def test_confidence_schema_encodes_the_evidence_rules(self, capsys):
         assert main(["confidence", "--schema"]) == 0
@@ -245,6 +246,14 @@ class test_malformed_inputs:
         template = tmp_path / "template.yaml"
         template.write_text(capsys.readouterr().out, encoding = "utf-8")
         assert main(["confidence", "--check", str(template)]) == 0
+
+    def test_missing_git_binary_is_blocked_not_a_traceback(self, tmp_path: Path, monkeypatch, capsys):
+        repo = _repo(tmp_path)
+        monkeypatch.setenv("PATH", "")
+        assert main(["doctor", "--repo", str(repo)]) == 1
+        out = capsys.readouterr().out
+        assert "BLOCKED" in out
+        assert "git probe failed" in out
 
     def test_missing_check_file_says_not_found(self, tmp_path: Path, capsys):
         assert main(["packet", "--check", str(tmp_path / "nope.yaml")]) == 1

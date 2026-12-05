@@ -33,7 +33,10 @@ JUST_RESERVED = {"set", "import", "export", "alias", "mod", "include"}
 TRUNK_NAMES = {"master", "main"}
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(repo), *args], capture_output = True, text = True, check = False)
+    try:
+        return subprocess.run(["git", "-C", str(repo), *args], capture_output = True, text = True, check = False)
+    except OSError as exc:
+        return subprocess.CompletedProcess(args = ["git", "-C", str(repo), *args], returncode = 127, stdout = "", stderr = str(exc))
 
 def _git_text(repo: Path, *args: str) -> str:
     proc = _git(repo, *args)
@@ -130,7 +133,7 @@ def _just_recipes(repo: Path) -> list[str]:
 
     recipes = []
 
-    for line in _read_text(path, 200000).splitlines():
+    for line in _read_text(path, 2000000).splitlines():
         if not line or line.lstrip().startswith("#"):
             continue
 
