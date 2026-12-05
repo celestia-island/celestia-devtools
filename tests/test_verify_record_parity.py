@@ -121,6 +121,18 @@ CORPUS.append(("decorated record", BASE + "**verify: rounds=4 clean=3 S0=0 S1=0 
 CORPUS.append(("whole-line backticks", BASE + "`verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=3`", True))
 CORPUS.append(("uppercase keys and values", BASE + "verify: Rounds=4 Clean=3 S0=0 S1=0 S2=0 S3=0 Gates=1 HardCap=NO Budget=OK PostCap=0 C3=3", True))
 CORPUS.append(("list-item record", BASE + "- verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=3", True))
+# Parallel accounting (2026-12-04 field law): the authority accepts
+# `parallel=3` + `parallel-kinds=123` and relaxes the serial rounds floor to
+# rounds >= c3; the mirror must agree on every direction.
+CORPUS.append(("parallel batch accepted", BASE + rec(r = 3, c3 = 3) + " parallel=3 parallel-kinds=123", True))
+CORPUS.append(("parallel with overtime rounds", BASE + rec(r = 6, c = 4, c3 = 4) + " parallel=3 parallel-kinds=123", True))
+CORPUS.append(("parallel on a dirty streak refuses", BASE + rec(r = 3, c = 0, c3 = 3) + " parallel=3 parallel-kinds=123", False))
+CORPUS.append(("parallel kinds permuted multiset accepts", BASE + rec(r = 3, c3 = 3) + " parallel=3 parallel-kinds=321", True))
+CORPUS.append(("parallel kinds duplicated multiset accepts", BASE + rec(r = 3, c3 = 3) + " parallel=3 parallel-kinds=1123", True))
+CORPUS.append(("parallel kinds malformed refuses", BASE + rec(r = 3, c3 = 3) + " parallel=3 parallel-kinds=12", False))
+CORPUS.append(("parallel batch size refuses", BASE + rec(r = 4, c3 = 3) + " parallel=4 parallel-kinds=123", False))
+CORPUS.append(("parallel without kinds refuses", BASE + rec(r = 3, c3 = 3) + " parallel=3", False))
+CORPUS.append(("serial floor unchanged without parallel", BASE + rec(r = 3, c3 = 3), False))
 CORPUS.append(("CJK alias and full-width colon", BASE + "合计：rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=3", True))
 CORPUS.append(("trailing CJK parenthesis", BASE + "verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=3（见 #1234）", True))
 CORPUS.append(("record only, no prose", rec(c3 = 3), True))
@@ -131,7 +143,7 @@ CORPUS.append(("missing s0", BASE + rec(c3 = 3).replace("S0=0 ", "", 1), False))
 CORPUS.append(("missing s1", BASE + rec(c3 = 3).replace("S1=0 ", "", 1), False))
 CORPUS.append(("missing s2", BASE + rec(c3 = 3).replace("S2=0 ", "", 1), False))
 CORPUS.append(("missing s3", BASE + rec(c3 = 3).replace("S3=0 ", "", 1), False))
-CORPUS.append(("missing hardcap", BASE + rec(c3 = 3).replace("hardcap=no ", "", 1), False))
+CORPUS.append(("missing hardcap (legal since 2026-12-04: legacy bookkeeping)", BASE + rec(c3 = 3).replace("hardcap=no ", "", 1), True))
 # vocabulary and value shapes
 CORPUS.append(("unknown field", BASE + rec(c3 = 3) + " rounds_actual=13", False))
 CORPUS.append(("non-integer counter", BASE + rec(c3 = 3).replace("c3=3", "c3=3x"), False))
@@ -141,7 +153,7 @@ CORPUS.append(("budget enum", BASE + rec(c3 = 3, b = "exhausted"), False))
 CORPUS.append(("hardware shape", BASE + rec(c3 = 3) + " hardware=Node_CI", False))
 # arithmetic predicates, refusing side
 CORPUS.append(("rounds=0", BASE + rec(r = 0, c = 0, c3 = 0), False))
-CORPUS.append(("rounds over cap", BASE + rec(r = 7, c = 3, c3 = 3), False))
+CORPUS.append(("rounds over the retired cap (legal since 2026-12-04: no rounds ceiling)", BASE + rec(r = 7, c = 3, c3 = 3), True))
 CORPUS.append(("clean > rounds", BASE + rec(r = 3, c = 4, c3 = 3), False))
 # ONLY the clean leg fires: 5 > rounds 4, while 4 >= max(4, c3+1) and no other leg moves.
 CORPUS.append(("clean > rounds alone", BASE + rec(r = 4, c = 5, c3 = 3), False))
@@ -152,7 +164,7 @@ CORPUS.append(("actual < rounds (with other legs)", BASE + rec(c3 = 3, actual = 
 CORPUS.append(("actual < rounds alone", BASE + rec(r = 6, c = 2, hc = "yes", c3 = 3, actual = 4), False))
 CORPUS.append(("actual < clean+1 alone", BASE + "verify: rounds=2 clean=2 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 actual=2", False))
 CORPUS.append(("actual < c3+1 alone", BASE + rec(r = 4, c = 3, c3 = 5, actual = 4), False))
-CORPUS.append(("actual over cap without hardcap", BASE + rec(c3 = 3, actual = 7), False))
+CORPUS.append(("actual over the retired cap without hardcap (legal since 2026-12-04)", BASE + rec(c3 = 3, actual = 7), True))
 # c3 floor and rounds >= max(4, c3+1)
 CORPUS.append(("c3=2", BASE + rec(c3 = 2), False))
 CORPUS.append(("c3=3 but rounds=3", BASE + rec(r = 3, c = 3, c3 = 3), False))
@@ -176,7 +188,14 @@ CORPUS.append(("empty body", "", False))
 #: The bodies that flip when the mirror stops knowing ``actual``: exactly those
 #: the authority ACCEPTS while carrying the field (the refusing ones still
 #: refuse on both sides — a different reason is not a different verdict).
-ACTUAL_FLIPS = {"actual over cap under hardcap", "actual == rounds", "actual == clean+1", "actual == c3+1", "actual == cap without hardcap", "actual == cap+1 under hardcap"}
+ACTUAL_FLIPS = {
+    "actual over cap under hardcap", "actual == rounds", "actual == clean+1",
+    "actual == c3+1", "actual == cap+1 under hardcap",
+    "actual == cap without hardcap",
+    # The retired-cap body is itself a 2026-12-04 law body: without
+    # `actual` in KNOWN the mirror would refuse it as an unknown field.
+    "actual over the retired cap without hardcap (legal since 2026-12-04)",
+}
 
 #: The one systematic asymmetry, declared: a prose record WITH a fenced ``verify:``
 #: sample. The authority ignores the fence (a code sample beside a real record);
