@@ -423,7 +423,11 @@ _PRUNABLE_SHOWN = 5
 def _version_sort_key(version: str) -> list[tuple[int, object]]:
     """A totally-ordered key for a version string: numeric segments sort as
     numbers, anything else as text after them, and the two never meet."""
-    return [(0, int(part)) if part.isdigit() else (1, part) for part in re.split(r"[.\-+]", version)]
+    # CPython refuses to convert a literal of more than 4300 digits (the
+    # int-max-str-digits guard) — a hostile or garbled pin must not turn the
+    # report into a traceback (R4 S2), so an over-long numeric segment is
+    # ordered as text, where it harmlessly lands after the real numbers.
+    return [(0, int(part)) if part.isdigit() and len(part) <= 4300 else (1, part) for part in re.split(r"[.\-+]", version)]
 
 def _prunable_lines(gone: set[str]) -> list[str]:
     """The prunable tail: one line per PACKAGE, the long tail folded.
@@ -445,7 +449,13 @@ def _prunable_lines(gone: set[str]) -> list[str]:
 
     for pin in gone:
         name, at, version = pin.rpartition("@")
-        by_package.setdefault(name if at else pin, []).append(version)
+        if at:
+            by_package.setdefault(name, []).append(version)
+        else:
+            # No `@` at all: the pin IS its own text — grouped under itself
+            # with an empty version, printed once (R4 S3: rpartition hands the
+            # whole string back as the "version", which doubled it).
+            by_package.setdefault(pin, []).append("")
 
     lines: list[str] = []
 
@@ -456,6 +466,12 @@ def _prunable_lines(gone: set[str]) -> list[str]:
         # `int` and `str` at one position raises `TypeError` — which turned a
         # refusal (rc 3) into a crash (R3 S2).
         versions = sorted(by_package[name], key = _version_sort_key)
+        # An `@`-less pin prints as itself, once; a package prints as
+        # `name@versions` (and a package whose only versions are empty shows
+        # `?`, the "no readable version" mark).
+        if versions == [""]:
+            lines.append(f'  - "{name}"')
+            continue
         shown = ", ".join(version for version in versions[:_PRUNABLE_SHOWN] if version) or "?"
         more = len(versions) - _PRUNABLE_SHOWN
         suffix = f" (+{more} more)" if more > 0 else ""

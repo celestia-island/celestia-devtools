@@ -320,6 +320,20 @@ class test_check:
         assert _prunable_lines({"undici@7.29.1", "undici@beta"}) == ['  - "undici@7.29.1, beta"']
         assert _prunable_lines({"x@7.29.1", "x@7.29.10", "x@7.29.1-beta.1"}) == ['  - "x@7.29.1, 7.29.1-beta.1, 7.29.10"']
 
+    def test_prunable_lines_survive_an_overlong_digit_segment(self):
+        # MUT:long-digit-segment — CPython refuses `int()` on a literal of
+        # more than 4300 digits, and the sort key converted every digit
+        # segment, so one garbled pin raised `ValueError` and turned the
+        # report into a traceback (R4 S2). Revert the length guard and reds.
+        assert _prunable_lines({"x@" + "1" * 4301, "x@beta"}) == [f'  - "x@{"1" * 4301}, beta"']
+
+    def test_an_at_less_pin_prints_once_as_itself(self):
+        # MUT:at-less-doubled — `rpartition("@")` hands an `@`-less pin back
+        # whole as the "version", and the printer then prefixed the group
+        # name again: `"undici@undici"` (R4 S3). Revert to the doubled form
+        # and this reds.
+        assert _prunable_lines({"undici", "packages/webui"}) == ['  - "packages/webui"', '  - "undici"']
+
     def test_prunable_lines_fold_per_package_and_keep_the_missing_block_on_top(self, tmp_path, monkeypatch):
         # MUT:prunable-fold — one combined hikari selector owns dozens of inert
         # pins, and listing each on its own buried the actionable part of the
