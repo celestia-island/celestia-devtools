@@ -84,11 +84,16 @@ def index_only_pollution(main_repo: Path) -> list[str] | None:
     worktree file must hash to exactly its `HEAD:` blob. One deleted file, one
     untracked file, one genuine edit → None, and the caller keeps refusing.
     """
-    status = git(["status", "--porcelain", "--untracked-files=normal", "--no-renames"], main_repo)
+    # `-z`: NUL-separated, and — the reason it is here — paths are never
+    # C-quoted. Without it a path with a space or a quote arrives as
+    # `"a b.txt"` quotes included, `HEAD:"a b.txt"` does not resolve, and the
+    # function answers None for a tree that is in fact clean — a silent
+    # refusal to auto-clean (found in review, R2 S2).
+    status = git(["status", "--porcelain", "-z", "--untracked-files=normal", "--no-renames"], main_repo)
     if status.returncode != 0:
         return None
 
-    entries = status.stdout.splitlines()
+    entries = [chunk for chunk in status.stdout.split("\0") if chunk]
     if not entries:
         return []
 
@@ -199,6 +204,31 @@ def _selftest() -> int:
               f"tree still dirty after clearing: {git(['status', '--porcelain'], repo).stdout!r}")
         check((repo / "a.txt").read_text() == "alpha\n",
               "clearing changed worktree content")
+
+    # 3b: a path git would C-quote (a space, a quote) must still be read as
+    # itself — without `-z` porcelain hands back `"a b.txt"` quotes included,
+    # `HEAD:` does not resolve, and the tree reads as None (a silent refusal
+    # to auto-clean). MUT:quoted-path — drop `-z` and this reds.
+        quoted = build(run / "quoted-path")
+        for name in ("a b.txt", 'we"ird.txt'):
+            (quoted / name).write_text("committed\n")
+        git(["add", "--", "a b.txt", 'we"ird.txt'], quoted)
+        commit_q = subprocess.run(
+            ["git", "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "✨ Add quoted fixture."],
+            cwd=quoted, capture_output=True, text=True,
+        )
+        if commit_q.returncode != 0:
+            raise RuntimeError(f"quoted fixture commit failed: {commit_q.stderr.strip()}")
+        for name in ("a b.txt", 'we"ird.txt'):
+            (quoted / name).write_text("staged intermediate\n")
+        git(["add", "--", "a b.txt", 'we"ird.txt'], quoted)
+        for name in ("a b.txt", 'we"ird.txt'):
+            (quoted / name).write_text("committed\n")
+        paths_q = index_only_pollution(quoted)
+        # `-z` strips the quotes, so the paths come back exactly as spelled;
+        # the assertion names both spellings verbatim (space sorts before quote).
+        check(isinstance(paths_q, list) and sorted(paths_q) == ["a b.txt", 'we"ird.txt'],
+              f"C-quoted paths not read as themselves: {paths_q!r}")
 
     # 4-6: a REAL change keeps refusing, whichever hand holds it
         real = build(run / "real-edit")

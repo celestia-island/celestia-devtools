@@ -50,7 +50,7 @@ Modes
                       to run their gates on a version the shared farm lacked),
                       a warning that never changes the exit code, not even
                       under --strict. Its .pnpm is deliberately not inspected.
-  selftest            offline assertions on a throwaway fixture (39; the
+  selftest            offline assertions on a throwaway fixture (43; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
