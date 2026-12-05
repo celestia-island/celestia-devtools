@@ -5,7 +5,7 @@ import json
 import subprocess
 from pathlib import Path
 from celestia_devtools.agent import contracts
-from celestia_devtools.agent.kit import main
+from celestia_devtools.agent.kit import collect_facts, main
 
 def _git(repo: Path, *args: str) -> None:
     subprocess.run(["git", "-C", str(repo), *args], check = True, capture_output = True, text = True)
@@ -53,6 +53,15 @@ class test_facts:
         (repo / "dirty.txt").write_text("x\n", encoding = "utf-8")
         assert main(["doctor", "--repo", str(repo), "--strict"]) == 1
         assert "DEGRADED" in capsys.readouterr().out
+
+class test_repo_identity:
+    def test_repo_name_comes_from_the_common_git_dir(self, tmp_path: Path):
+        repo = _repo(tmp_path)
+        linked = tmp_path / "linked"
+        _git(repo, "worktree", "add", "-q", "--detach", str(linked), "HEAD")
+        facts = collect_facts(linked)
+        assert facts["worktree"] is True
+        assert facts["repo_name"] == "demo"
 
 class test_packet:
     def test_packet_roundtrip(self, tmp_path: Path, capsys):
