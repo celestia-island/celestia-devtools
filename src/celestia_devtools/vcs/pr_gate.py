@@ -1609,7 +1609,7 @@ def lockfile_pin_problems(repo: str, pr: int, *, runner = None, head: str = "", 
     # is the scanner's `FAIL:` line, and a reviewer needs the names to tell a
     # dead mirror from an unpublished package (chest #2942 R2: with the
     # post-merge workflow gone this gate is the only net).
-    refusal = [line for line in out.lines if line.startswith("FAIL: registry unreachable")]
+    refusal = [line for line in out.lines if line.startswith("FAIL: cannot certify pins")]
 
     if refusal:
         return [f"{LOCKFILE_GATE_CATEGORY}: {refusal[0].removeprefix('FAIL: ')}"]

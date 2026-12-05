@@ -363,7 +363,7 @@ class test_check:
         assert code != 0
         assert not any(line.startswith("ok:") for line in lines)
         assert "WARN: registry query failed for @celestia-island/hikari" in text
-        assert "FAIL: registry unreachable for @celestia-island/hikari" in text
+        assert ("FAIL: cannot certify pins" in text) and ("@celestia-island/hikari: registry unreachable" in text)
         assert "cannot certify pins" in text
 
     def test_one_unreachable_package_refuses_the_whole_run(self, tmp_path, monkeypatch):
@@ -381,8 +381,8 @@ class test_check:
         text = "\n".join(lines)
         assert code == 3
         assert "all pinned" not in text
-        assert "FAIL: registry unreachable for @celestia-island/hikari" in text
-        assert "kirino" not in text.split("FAIL: registry unreachable", 1)[1]
+        assert ("FAIL: cannot certify pins" in text) and ("@celestia-island/hikari: registry unreachable" in text)
+        assert "kirino" not in text.split("FAIL: cannot certify pins", 1)[1]
 
     def test_a_missing_pin_and_a_refusal_report_both(self, tmp_path, monkeypatch):
         # Both at once — hikari answers with a fresh unpinned version, kirino is
@@ -401,13 +401,20 @@ class test_check:
         assert code == 1
         assert not any(line.startswith("ok:") for line in lines)
         assert "fresh: @celestia-island/hikari@0.55.538 [MISSING PIN]" in text
-        assert "FAIL: registry unreachable for @celestia-island/kirino" in text
+        assert ("FAIL: cannot certify pins" in text) and ("@celestia-island/kirino: registry unreachable" in text)
 
-    def test_a_version_with_no_publish_time_warns_and_skips(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(same_day_pins, "_fetch_json", _registry({"@celestia-island/hikari": {}, "@celestia-island/kirino": {"0.12.0": OLD}}))
+    def test_a_version_with_no_publish_time_refuses(self, tmp_path, monkeypatch):
+        # MUT:no-publish-time-skip — a version the lockfile resolves but the
+        # registry's `time` map does not carry is one the run cannot judge; it
+        # used to WARN and skip, so a registry that answered 200 with an empty
+        # `time` still reached `ok:` (R2 S2). Revert to WARN+skip and this reds.
+        monkeypatch.setattr(same_day_pins, "_fetch_json", _registry({"@celestia-island/hikari": {}, "@celestia-island/kirino": {"time": {"0.7.5": OLD}}}))
         code, lines = check(_tree(tmp_path))
-        assert code == 0
-        assert any("has no registry publish time" in line for line in lines)
+        text = "\n".join(lines)
+        assert code == 3
+        assert not any(line.startswith("ok:") for line in lines)
+        assert "FAIL: cannot certify pins" in text
+        assert "@celestia-island/hikari: no publish time in the registry answer" in text
 
     def test_a_tree_without_the_lockfile_is_an_error(self, tmp_path):
         (tmp_path / "pnpm-workspace.yaml").write_text(WORKSPACE, encoding = "utf-8")

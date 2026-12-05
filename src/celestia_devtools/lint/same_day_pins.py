@@ -39,8 +39,10 @@ fail-open — WARN, skip the package, still print `ok: … all pinned`, exit 0 �
 the reasoning that a registry outage must not turn every merge red. That
 reasoning stopped holding when chest #2942 removed the post-merge workflow: the
 pre-merge gate is now the only net, so `ok` with zero packages answered means a
-green line that certifies nothing. An unreachable registry (or a package with no
-publish time) therefore refuses the run, names the packages that went unjudged,
+green line that certifies nothing. Two branches therefore refuse the run and name
+the packages that went unjudged: a registry that cannot be reached, and a version
+the registry answers for but carries no publish time (either way the run has not
+judged it). Both print no `ok:` line and
 and prints no `ok:` line. `celestia-devtools same-day-pins` on a laptop without
 network reds too: it cannot tell what is fresh either.
 
@@ -547,21 +549,28 @@ def run(root: Path, *, registry: str | None = None, window_minutes: int | None =
     cutoff = datetime.now(timezone.utc) - timedelta(minutes = window_min)
     out = result()
 
-    unreachable: dict[str, str] = {}
+    unjudged: dict[str, str] = {}
 
     for name, versions in sorted(by_package.items()):
         times, why = _published(base, name)
 
         if times is None:
             out.lines.append(f"WARN: registry query failed for {name}: {why}")
-            unreachable[name] = why
+            unjudged[name] = f"registry unreachable: {why}"
             continue
 
         for version in sorted(versions):
             published_raw = times.get(version)
 
             if not published_raw:
-                out.lines.append(f"WARN: {name}@{version} has no registry publish time; skipping")
+                # A version the lockfile resolves but the registry has no
+                # publish time for is a version the run cannot judge — same
+                # verdict as an unreachable registry (R2 S2: this branch used
+                # to WARN and skip, so a package whose `time` map lacked the
+                # key still reached `ok:`). MUT:no-publish-time-skip — revert
+                # to WARN+skip and the missing-time case reds.
+                out.lines.append(f"FAIL: {name}@{version} has no registry publish time — cannot certify it")
+                unjudged[name] = "no publish time in the registry answer"
                 continue
 
             published = datetime.fromisoformat(published_raw)
@@ -596,7 +605,7 @@ def run(root: Path, *, registry: str | None = None, window_minutes: int | None =
 
     out.pins = len(lock_versions)
 
-    if unreachable:
+    if unjudged:
         # A refusal, not a note: the packages whose pins could not be judged may
         # be exactly the ones a pickup just landed on. `ok:` is never printed
         # when part of the lockfile went unread — a partial answer that reads as
@@ -604,9 +613,9 @@ def run(root: Path, *, registry: str | None = None, window_minutes: int | None =
         # keeps "the check could not run" apart from "the check ran and found
         # missing pins" (1) and "no workspace to check" (2).
         out.lines.append("")
-        out.lines.append(f"FAIL: registry unreachable for {', '.join(unreachable)} — cannot certify pins")
+        out.lines.append(f"FAIL: cannot certify pins — {', '.join(unjudged)} went unjudged (registry unreachable or no publish time)")
 
-        for name, why in unreachable.items():
+        for name, why in unjudged.items():
             out.lines.append(f"  {name}: {why}")
 
         out.lines.append("")

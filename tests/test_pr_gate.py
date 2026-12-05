@@ -2015,7 +2015,7 @@ class test_lockfile_gate:
         assert _gate("o/r", 1, head, allow_cjk = False, do_merge = False, runner = self._runner(head)) == 1
         out, err = capsys.readouterr()
         assert "all pinned" not in out
-        assert "lockfile-gate: registry unreachable for @celestia-island/hikari — cannot certify pins" in err
+        assert "lockfile-gate: cannot certify pins — @celestia-island/hikari went unjudged" in err
         assert "MERGE REFUSED" in err
 
     def test_a_pr_that_touches_no_lockfile_is_a_loud_skip(self, tmp_path, monkeypatch, capsys):
