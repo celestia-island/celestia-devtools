@@ -24,8 +24,12 @@ never opted in; ``celestia-devtools same-day-pins --root <tree>`` reports the
 same thing to a caller who asks directly.
 
 Exit codes forward verbatim: 0 clean, 1 missing pin, 2 usage / unreadable
-workspace file. A missing implementation is rc 3 (fail-closed: ``_tools/`` is
-not a checkout, so a stale main checkout is a real state and must say so).
+workspace file, 3 the check could not run. rc 3 is ambiguous on purpose and
+always fail-closed: it is what the shim exits when the implementation is
+missing (a stale main checkout is a real state and must say so), and also
+what the implementation exits when the registry cannot answer or a version
+has no publish time (since devtools #356). Read the ``FAIL:`` line to tell
+them apart — the shim's names the path, the implementation's names the packages.
 """
 import importlib.util
 import json

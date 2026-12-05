@@ -1998,6 +1998,45 @@ class test_lockfile_gate:
         assert _gate("o/r", 1, head, allow_cjk = False, do_merge = False, runner = self._runner(head)) == 0
         assert "all pinned" in capsys.readouterr().out
 
+    def test_an_unreachable_registry_refuses_the_merge(self, tmp_path, monkeypatch, capsys):
+        """Chest #2942 R2: the gate is the only net, so "could not ask" != "pinned".
+
+        With the post-merge workflow deleted, this run is what decides whether a
+        pickup may land. A registry that does not answer used to produce
+        `ok: ... all pinned` / exit 0 — a green line over packages nobody
+        judged. MUT:registry-failure turns this case green again.
+        """
+        _root, head = self._repo(tmp_path, monkeypatch, pinned = True)
+
+        def boom(url: str) -> dict:
+            raise OSError("registry unreachable")
+
+        monkeypatch.setattr(same_day_pins_module, "_fetch_json", boom)
+        assert _gate("o/r", 1, head, allow_cjk = False, do_merge = False, runner = self._runner(head)) == 1
+        out, err = capsys.readouterr()
+        assert "all pinned" not in out
+        assert "lockfile-gate: cannot certify pins — @celestia-island/hikari went unjudged" in err
+        assert "MERGE REFUSED" in err
+
+    def test_a_registry_that_answers_without_a_publish_time_refuses_the_merge(self, tmp_path, monkeypatch, capsys):
+        """The other unjudged branch at the gate: a 200 whose `time` map lacks
+        the resolved version. It used to WARN and skip, so a registry that
+        answered but knew nothing still reached `ok:`. MUT:no-publish-time-skip
+        turns this green again.
+        """
+        _root, head = self._repo(tmp_path, monkeypatch, pinned = True)
+
+        def empty_time(url: str) -> dict:
+            return {"time": {}}
+
+        monkeypatch.setattr(same_day_pins_module, "_fetch_json", empty_time)
+        assert _gate("o/r", 1, head, allow_cjk = False, do_merge = False, runner = self._runner(head)) == 1
+        out, err = capsys.readouterr()
+        assert "all pinned" not in out
+        assert "lockfile-gate: cannot certify pins — @celestia-island/hikari went unjudged" in err
+        assert "registry unreachable or no publish time" in err
+        assert "MERGE REFUSED" in err
+
     def test_a_pr_that_touches_no_lockfile_is_a_loud_skip(self, tmp_path, monkeypatch, capsys):
         # MUT:lockfile-file-list — without the file-list check this run judges a
         # tree the PR never touched, and an unrelated PR goes red for a pin
