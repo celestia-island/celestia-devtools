@@ -38,7 +38,9 @@ fetch URL='':
 staging, so your own recipes always work. Run `just fetch` (or
 `celestia-devtools init`) to stage the shared recipes — `cache-guard`,
 `fmt-markdown`, `prefetch`, `cross-check`, `locate`, `pglite`, `wsl-ensure`,
-`dev-watch`, [`devenv`](./devenv.md), etc. All recipes are overridable —
+`dev-watch`, [`devenv`](./devenv.md), `agent-brief`, `agent-doctor`,
+`agent-packet`, `agent-handoff`, `agent-confidence`, `agent-prompt`,
+`agent-fleet`, etc. All recipes are overridable —
 redefine any after the `import?` line.
 
 **Windows note:** if `bash` resolves to WSL (`just windows-shell-check`

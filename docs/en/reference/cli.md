@@ -126,6 +126,25 @@ dedicated page are marked 🔗.
 | `release-audit` | Reconcile a repository's release tags against its npm/crates registries: a published version without its tag (or the reverse) is drift; burned patch numbers only warn |
 | `npm-release` | Publish staged npm packages from `./dist` |
 
+## Agent confidence
+
+The confidence kit is runtime-neutral: DSH can paste `agent prompt` into a
+subagent brief, and entelecheia can consume the same YAML/JSON contracts from
+its prompt and reflection layers.
+
+| Command | Purpose |
+| --- | --- |
+| `agent brief` | Print the one-page context an agent needs before editing (repo, branch, read-first, verify, do-not-touch, ask-before) |
+| `agent doctor` | Pre-flight the repo/worktree and print `READY` / `DEGRADED` / `BLOCKED` with evidence |
+| `agent packet` | Create, validate or schema a task packet (`--template`, `--check FILE`, `--schema`; a template still needs goal/scope/acceptance filled before `--check`) |
+| `agent handoff` | Produce a handoff block from the current git state (changed / verified / not_verified / assumptions / next / blocked / confidence) |
+| `agent confidence` | Validate a confidence block (`high` requires verified evidence; `low` must name what is unverified or assumed) |
+| `agent prompt` | Render the lead / implementer / reviewer prompt for a packet |
+| `agent fleet` | Read-only readiness table over every sibling repo |
+
+See [Agent workflow convention](../guides/agent-workflow.md) for the five
+questions the kit answers.
+
 ## Fleet & judgement
 
 | Command | Purpose |
