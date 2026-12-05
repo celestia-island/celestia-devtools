@@ -86,7 +86,9 @@ class test_packet:
         schema = json.loads(capsys.readouterr().out)
         assert set(schema["required"]) == set(contracts.PACKET_REQUIRED)
         assert schema["properties"]["goal"]["pattern"] == "\\S"
-        assert schema["properties"]["scope"]["items"]["pattern"] == "\\S"
+
+        for field in ("scope", "non_goals", "acceptance", "verify", "ask_if", "context"):
+            assert schema["properties"][field]["items"]["pattern"] == "\\S"
 
     def test_confidence_schema_encodes_the_evidence_rules(self, capsys):
         assert main(["confidence", "--schema"]) == 0
@@ -97,6 +99,7 @@ class test_packet:
         assert '"minItems": 1' in encoded
         assert schema["properties"]["verified"]["items"]["pattern"] == "\\S"
         assert schema["properties"]["not_verified"]["items"]["pattern"] == "\\S"
+        assert schema["properties"]["assumptions"]["items"]["pattern"] == "\\S"
 
 class test_handoff_and_confidence:
     def test_handoff_contains_git_state_and_confidence(self, tmp_path: Path, capsys):
