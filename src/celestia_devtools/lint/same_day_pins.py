@@ -42,9 +42,9 @@ pre-merge gate is now the only net, so `ok` with zero packages answered means a
 green line that certifies nothing. Two branches therefore refuse the run and name
 the packages that went unjudged: a registry that cannot be reached, and a version
 the registry answers for but carries no publish time (either way the run has not
-judged it). Both print no `ok:` line and
-and prints no `ok:` line. `celestia-devtools same-day-pins` on a laptop without
-network reds too: it cannot tell what is fresh either.
+judged it). Both print no `ok:` line, exit 3, and name the packages;
+`celestia-devtools same-day-pins` on a laptop without network reds too: it
+cannot tell what is fresh either.
 
 *Exit codes:* ``0`` clean, ``1`` missing pin(s), ``2`` usage / unreadable
 workspace file (no window to check against), ``3`` a registry query failed —
@@ -420,6 +420,11 @@ def prune_candidates(lock_versions: set[str], exclude: set[str]) -> set[str]:
 #: folds the rest into ``(+N more)``.
 _PRUNABLE_SHOWN = 5
 
+def _version_sort_key(version: str) -> list[tuple[int, object]]:
+    """A totally-ordered key for a version string: numeric segments sort as
+    numbers, anything else as text after them, and the two never meet."""
+    return [(0, int(part)) if part.isdigit() else (1, part) for part in re.split(r"[.\-+]", version)]
+
 def _prunable_lines(gone: set[str]) -> list[str]:
     """The prunable tail: one line per PACKAGE, the long tail folded.
 
@@ -445,9 +450,12 @@ def _prunable_lines(gone: set[str]) -> list[str]:
     lines: list[str] = []
 
     for name in sorted(by_package):
-        # Numeric order, so 0.55.99 reads before 0.55.100 (a plain string sort
-        # files it after 0.9 as well, which is how the pre-fold list read).
-        versions = sorted(by_package[name], key = lambda version: [int(part) if part.isdigit() else part for part in re.split(r"[.-]", version)])
+        # Numeric order, so 0.55.99 reads before 0.55.100, and every key is
+        # comparable: a prerelease tail (`7.29.1-beta.1`) or a quoted selector
+        # that survived into a pin makes a segment non-numeric, and mixing
+        # `int` and `str` at one position raises `TypeError` — which turned a
+        # refusal (rc 3) into a crash (R3 S2).
+        versions = sorted(by_package[name], key = _version_sort_key)
         shown = ", ".join(version for version in versions[:_PRUNABLE_SHOWN] if version) or "?"
         more = len(versions) - _PRUNABLE_SHOWN
         suffix = f" (+{more} more)" if more > 0 else ""

@@ -43,7 +43,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from celestia_devtools.core.cli import COMMANDS
 from celestia_devtools.lint import same_day_pins
-from celestia_devtools.lint.same_day_pins import _selector_pins, check, lock_celestia_versions, lock_celestia_versions_text, packages_section, parse_workspace, prune_candidates
+from celestia_devtools.lint.same_day_pins import _prunable_lines, _selector_pins, check, lock_celestia_versions, lock_celestia_versions_text, packages_section, parse_workspace, prune_candidates
 
 WORKSPACE = """packages:
   - 'packages/webui'
@@ -309,6 +309,16 @@ class test_check:
         code, lines = check(_tree(tmp_path))
         assert code == 0
         assert any("prunable" in line for line in lines)
+
+    def test_prunable_lines_sort_mixed_segments_without_crashing(self):
+        # MUT:mixed-segment-sort — a prerelease tail (`7.29.1-beta.1`) or a
+        # quoted selector that survived into a pin puts a non-numeric segment
+        # at a position its siblings fill with digits; the old key built
+        # `[int, str]` lists and `sorted` raised `TypeError`, turning a
+        # refusal (rc 3) into a crash (R3 S2). Revert to the mixed key and
+        # this reds with the TypeError.
+        assert _prunable_lines({"undici@7.29.1", "undici@beta"}) == ['  - "undici@7.29.1, beta"']
+        assert _prunable_lines({"x@7.29.1", "x@7.29.10", "x@7.29.1-beta.1"}) == ['  - "x@7.29.1, 7.29.1-beta.1, 7.29.10"']
 
     def test_prunable_lines_fold_per_package_and_keep_the_missing_block_on_top(self, tmp_path, monkeypatch):
         # MUT:prunable-fold — one combined hikari selector owns dozens of inert
