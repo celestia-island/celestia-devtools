@@ -130,7 +130,7 @@ def _just_recipes(repo: Path) -> list[str]:
 
     recipes = []
 
-    for line in _read_text(path, 20000).splitlines():
+    for line in _read_text(path, 200000).splitlines():
         if not line or line[0].isspace() or line.lstrip().startswith("#"):
             continue
 
@@ -472,7 +472,7 @@ def render_handoff(facts: dict, args: argparse.Namespace) -> str:
     if diff:
         lines += [f"- {item}" for item in diff]
     else:
-        lines.append("- (unstaged diff empty)")
+        lines.append("- (no tracked diff; untracked files are listed above)")
 
     if staged:
         lines += ["", "## Staged diff stat"] + [f"- {item}" for item in staged]

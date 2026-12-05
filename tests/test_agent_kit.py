@@ -47,6 +47,7 @@ class test_facts:
         out = capsys.readouterr().out
         assert "READY" in out
         assert "main checkout is read-only" in out
+        assert "doctor does not run it" in out
 
     def test_doctor_strict_fails_on_a_dirty_tree(self, tmp_path: Path, capsys):
         repo = _repo(tmp_path)
@@ -96,6 +97,7 @@ class test_handoff_and_confidence:
         assert "confidence: medium" in text
         assert "just gate" in text
         assert "cross-repo gate not run" in text
+        assert "untracked files are listed above" in text
         assert main(["confidence", "--check", str(out)]) == 0
 
     def test_handoff_high_confidence_requires_verified(self, tmp_path: Path, capsys):
@@ -160,6 +162,27 @@ class test_malformed_inputs:
         _git(repo, "checkout", "--detach", "HEAD")
         facts = collect_facts(repo)
         assert facts["branch"].startswith("detached@")
+
+    def test_packet_rejects_non_string_goal(self, tmp_path: Path, capsys):
+        packet = tmp_path / "nonstring.yaml"
+        packet.write_text("goal: 456\nrepo: demo\nscope: [src]\nacceptance: [a]\nverify: [just gate]\nrollback: discard\n", encoding = "utf-8")
+        assert main(["packet", "--check", str(packet)]) == 1
+        assert "goal must be a string" in capsys.readouterr().err
+
+    def test_confidence_rejects_scalar_verified(self, tmp_path: Path, capsys):
+        block = tmp_path / "scalar.yaml"
+        block.write_text("confidence: high\nverified: just gate\nnot_verified: []\nassumptions: []\n", encoding = "utf-8")
+        assert main(["confidence", "--check", str(block)]) == 1
+        assert "verified must be a list of strings" in capsys.readouterr().err
+
+    def test_large_justfile_keeps_the_tail_recipe(self, tmp_path: Path, capsys):
+        repo = _repo(tmp_path)
+        justfile = repo / "justfile"
+        justfile.write_text("# padding\n" + ("# filler\n" * 3000) + "test:\n    echo test\n", encoding = "utf-8")
+        assert justfile.stat().st_size > 20000
+        facts = collect_facts(repo)
+        assert "test" in facts["recipes"]
+        assert facts["verify"] == ["just test"]
 
     def test_packet_rejects_scalar_scope(self, tmp_path: Path, capsys):
         packet = tmp_path / "scalar.yaml"

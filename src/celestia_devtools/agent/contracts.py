@@ -82,12 +82,25 @@ def validate_packet(data: Any) -> list[str]:
         if (value is None) or (isinstance(value, str) and not value.strip()):
             errors.append(f"missing required field: {field}")
 
-    for field in ("scope", "acceptance", "verify"):
+    for field in ("goal", "repo", "rollback"):
+        if (field in data) and not isinstance(data[field], str):
+            errors.append(f"{field} must be a string")
+
+    for field in ("worktree", "branch", "timebox", "owner"):
+        if (field in data) and not isinstance(data[field], str):
+            errors.append(f"{field} must be a string")
+
+    for field in ("scope", "non_goals", "acceptance", "verify", "ask_if", "context"):
         value = data.get(field)
+
+        if field not in data:
+            continue
 
         if not isinstance(value, list):
             errors.append(f"{field} must be a list of strings")
-        elif not _as_list(value):
+        elif not all(isinstance(item, str) for item in value):
+            errors.append(f"{field} entries must be strings")
+        elif (field in ("scope", "acceptance", "verify")) and not _as_list(value):
             errors.append(f"{field} must not be empty")
 
     unknown = sorted(str(key) for key in set(data) - set(PACKET_FIELDS))
@@ -117,8 +130,13 @@ def validate_confidence(data: Any) -> list[str]:
     for field in ("verified", "not_verified", "assumptions", "next_check"):
         value = data.get(field)
 
-        if (value is not None) and not isinstance(value, (list, str)):
+        if field not in data:
+            continue
+
+        if not isinstance(value, list):
             errors.append(f"{field} must be a list of strings")
+        elif not all(isinstance(item, str) for item in value):
+            errors.append(f"{field} entries must be strings")
 
     verified = _as_list(data.get("verified"))
     not_verified = _as_list(data.get("not_verified"))
