@@ -575,6 +575,11 @@ def cmd_handoff(args: argparse.Namespace) -> int:
 
         return 1
 
+    if not facts["head"]:
+        print("error: git has no HEAD commit", file = sys.stderr)
+
+        return 1
+
     confidence = {"confidence": args.confidence, "verified": args.verified or [], "not_verified": args.not_verified or [], "assumptions": args.assumption or [], "next_check": args.next_check or []}
     errors = contracts.validate_confidence(confidence)
 

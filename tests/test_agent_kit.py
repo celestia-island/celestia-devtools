@@ -198,3 +198,5 @@ class test_checkout_validity:
         out = capsys.readouterr().out
         assert "BLOCKED" in out
         assert "create an initial commit" in out
+        assert main(["handoff", "--repo", str(repo)]) == 1
+        assert "no HEAD" in capsys.readouterr().err
