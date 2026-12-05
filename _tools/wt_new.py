@@ -1,0 +1,543 @@
+#!/usr/bin/env python3
+"""wt-new — the only sanctioned way to create a workspace worktree.
+
+Invariants (AGENTS [[worktree]]):
+  1. The main checkout `/mnt/codespace/<repo>` is read-only and stays on
+     its trunk branch.  Its only permitted mutation is a fast-forward update.
+  2. Every task gets a *new* worktree at `_worktree/<repo>/<slug>` on a new
+     branch created from `origin/<trunk>`.  Reusing a path or branch is
+     refused.  The trunk is derived from `origin/HEAD` (fallback `master`);
+     most repos trunk on `master`, GitHub Pages repos on `main`.
+  3. Cache symlinks (node_modules + target/*/deps) are created and strictly
+     verified before the command reports success.  A half-created worktree is
+     removed rather than left behind.
+  4. Generated artifacts that fresh worktrees cannot materialize (gitignored
+      build outputs in the main checkout — SEED_ARTIFACTS below) are seeded
+      as symlinks best effort; a seed failure warns instead of rolling back.
+
+Usage:
+  python3 _tools/wt_new.py <repo> <slug> [--no-fetch] [--dry-run] [--require-links]
+
+Exit codes: 0 success / 1 refused or failed / 2 usage.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+# Canonical spelling = /mnt/codespace (AGENTS-documented main checkout and
+# worktree root). /mnt/work/codespace is a same-inode second spelling of the
+# same tree; git string-compares the worktree's forward `.git` pointer against
+# the git dir of the repo a later `worktree remove` runs in — and every
+# recycle flow runs from the canonical main checkout. Creating with the other
+# spelling shipped worktrees that needed `git worktree repair` before removal
+# (three incidents: chest #2280 / #2281 / #2286 recycles, 2026-11-08/09).
+WORKSPACE = Path("/mnt/codespace")
+WORKTREES = WORKSPACE / "_worktree"
+WT_LINK = WORKSPACE / "_tools" / "wt_link.py"
+# Repository names may start with a dot: the org's own community-health repo is
+# `.github`, and before this an agent had to fall back to a hand-made worktree
+# for it — exactly the bypass the workspace forbids. The remaining rules
+# (`..` and `/` checks below) still keep the name path-safe.
+SLUG_RE = re.compile(r"^[.]?[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+# Generated artifacts that fresh worktrees need but cannot materialize on
+# their own: they are gitignored build outputs living only in the main
+# checkout's install face, and tests/typecheck import them (the chest webui
+# protocol metas broke LoginView/RegisterView at import resolution twice,
+# 2026-11-07). Seeded as symlinks into the main checkout — the same sharing
+# semantics as the node_modules links, so regenerations in the main checkout
+# propagate. Missing in the main checkout → skipped silently (the repo has
+# not been installed yet; the agent can run the generating command or copy
+# manually, exactly as before this table existed).
+SEED_ARTIFACTS: dict[str, tuple[str, ...]] = {
+    "shittim-chest": ("packages/webui/.generated",),
+}
+
+
+def git(args: list[str], cwd: Path, timeout: int = 120) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["git", *args], cwd=cwd, capture_output=True, text=True, timeout=timeout
+    )
+
+
+def fail(msg: str) -> int:
+    print(f"wt-new: {msg}", file=sys.stderr)
+    return 1
+
+
+def index_only_pollution(main_repo: Path) -> list[str] | None:
+    """Paths whose dirtiness is index-only, or None when anything is real dirt.
+
+    The shape this exists for (2026-12-05): a session edited files in the main
+    checkout and ran `git add`, then a fast-forward restored the CONTENT while
+    the index kept the staged intermediate blobs. `git status` shows 62 `MM`
+    entries, every worktree file byte-identical to `HEAD`, and `wt_new.py`
+    fail-closes on a tree that in fact holds no changes at all.
+
+    Rule: EVERY entry must be `MM` (staged hand, unstaged hand) AND the
+    worktree file must hash to exactly its `HEAD:` blob. One deleted file, one
+    untracked file, one genuine edit → None, and the caller keeps refusing.
+    """
+    status = git(["status", "--porcelain", "--untracked-files=normal", "--no-renames"], main_repo)
+    if status.returncode != 0:
+        return None
+
+    entries = status.stdout.splitlines()
+    if not entries:
+        return []
+
+    paths: list[str] = []
+    for entry in entries:
+        code, _, path = entry[:2], entry[2:3], entry[3:]
+        # `MM` is the only index-only shape; `??`, ` D`, `AD`, `TT`, `A ` and
+        # friends all mean something the worktree really holds (or lost).
+        if code != "MM":
+            return None
+        paths.append(path)
+
+    for path in paths:
+        head = git(["rev-parse", f"HEAD:{path}"], main_repo)
+        if head.returncode != 0:
+            return None
+        work = git(["hash-object", "--", path], main_repo)
+        if work.returncode != 0 or work.stdout.strip() != head.stdout.strip():
+            return None
+
+    # Every path hashed identical to HEAD, so the unstaged hand provably carries
+    # no change. Requiring the INDEX to still differ from HEAD is the second,
+    # kind-agnostic guard: `MM` only says "something sits in the index", and a
+    # staged-then-`git add`-restored file reports `M ` while its index EQUALS
+    # HEAD. Resetting such a path would be a formatting-only accident on a
+    # tree that has nothing to clean, so it stays refused.
+    for path in paths:
+        staged = git(["rev-parse", f":{path}"], main_repo)
+        head = git(["rev-parse", f"HEAD:{path}"], main_repo)
+        if staged.returncode != 0 or head.returncode != 0:
+            return None
+        if staged.stdout.strip() == head.stdout.strip():
+            return None
+
+    return paths
+
+
+def _selftest() -> int:
+    """Offline assertions on throwaway repos (no network, no real checkout).
+
+    Two lanes, because the whole point is the boundary: index-only pollution is
+    cleared and goes on, while ANY real change still refuses. A check that only
+    proved the first lane would turn `wt_new.py` into an auto-discarder of
+    other people's work.
+    """
+    import shutil
+    import tempfile
+
+    ok = fail_count = 0
+
+    def check(cond: bool, msg: str) -> None:
+        nonlocal ok, fail_count
+        if cond:
+            ok += 1
+        else:
+            fail_count += 1
+            print(f"  FAIL: {msg}")
+
+    def build(root: Path) -> Path:
+        repo = root / "mainrepo"
+        repo.mkdir(parents=True, exist_ok=True)
+        for args in (
+            ["init", "-q", "-b", "selftest"],
+            ["config", "user.email", "selftest@localhost"],
+            ["config", "user.name", "wt-new selftest"],
+        ):
+            git(args, repo)
+        (repo / "a.txt").write_text("alpha\n")
+        (repo / "b.txt").write_text("beta\n")
+        git(["add", "a.txt", "b.txt"], repo)
+        # The shared global hooks would refuse a commit in an unclassifiable
+        # path (the documented sandbox rule); the fixture only needs the tree.
+        commit = subprocess.run(
+            ["git", "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "✨ Add fixture."],
+            cwd=repo, capture_output=True, text=True,
+        )
+        if commit.returncode != 0:
+            raise RuntimeError(f"fixture commit failed: {commit.stderr.strip()}")
+        return repo
+
+    def pollute(repo: Path) -> None:
+        """The 2026-12-05 shape: edit, `git add`, then restore the content.
+
+        A DISTINCT marker per file, because staging and then restoring the very
+        same text leaves git reporting nothing at all — the incident needs the
+        intermediate blob to differ from HEAD for the index to hold an entry.
+        """
+        (repo / "a.txt").write_text("staged intermediate A\n")
+        (repo / "b.txt").write_text("staged intermediate B\n")
+        git(["add", "a.txt", "b.txt"], repo)
+        (repo / "a.txt").write_text("alpha\n")
+        (repo / "b.txt").write_text("beta\n")
+
+    run = Path(tempfile.mkdtemp(prefix="wt-new-selftest-"))
+    try:
+        # 1-3: index-only pollution is detected, cleared, and the tree goes clean
+        repo = build(run / "only-index")
+        check(index_only_pollution(repo) == [], "clean tree misread as index-only")
+        pollute(repo)
+        status = git(["status", "--porcelain"], repo).stdout.strip().splitlines()
+        paths = index_only_pollution(repo)
+        # Exactly the incident set: both files, neither more nor fewer.
+        check(isinstance(paths, list) and sorted(paths) == ["a.txt", "b.txt"],
+              f"index-only pollution not recognised: {paths}")
+        check(clear_index_only_pollution(repo, "fixture") is True,
+              "index-only pollution was not cleared")
+        check(git(["status", "--porcelain"], repo).stdout.strip() == "",
+              f"tree still dirty after clearing: {git(['status', '--porcelain'], repo).stdout!r}")
+        check((repo / "a.txt").read_text() == "alpha\n",
+              "clearing changed worktree content")
+
+    # 4-6: a REAL change keeps refusing, whichever hand holds it
+        real = build(run / "real-edit")
+        (real / "a.txt").write_text("genuinely new\n")
+        git(["add", "a.txt"], real)
+        check(index_only_pollution(real) is None,
+              "a genuine staged edit was read as index-only")
+        check(clear_index_only_pollution(real, "fixture") is False,
+              "a genuine staged edit was cleared")
+        check((real / "a.txt").read_text() == "genuinely new\n",
+              "a genuine edit lost its content")
+
+        # 7: the same with the edit only in the worktree (unstaged)
+        unstaged = build(run / "unstaged")
+        (unstaged / "b.txt").write_text("genuinely new\n")
+        check(index_only_pollution(unstaged) is None,
+              "an unstaged edit was read as index-only")
+
+        # 8: a deletion is never index-only
+        deleted = build(run / "deleted")
+        git(["add", "a.txt"], deleted)
+        (deleted / "a.txt").unlink()
+        git(["rm", "--cached", "-q", "a.txt"], deleted)
+        check(index_only_pollution(deleted) is None,
+              "a deletion was read as index-only")
+
+        # 9: an untracked file is never index-only
+        untracked = build(run / "untracked")
+        (untracked / "c.txt").write_text("new\n")
+        check(index_only_pollution(untracked) is None,
+              "an untracked file was read as index-only")
+    finally:
+        shutil.rmtree(run, ignore_errors=True)
+
+    # 10: the actionable end of the *accept-any-status* mutation — a clean
+    # `M  b.txt` entry has content identical to HEAD yet is NOT proof of an
+    # index-only accident. An "accept anything" detector answers True here and
+    # the worktree below absorbs it; we require False and the content intact.
+    half_indexed = build(run / "half-indexed")
+    (half_indexed / "b.txt").write_text("genuinely new\n")
+    git(["add", "b.txt"], half_indexed)
+    check(index_only_pollution(half_indexed) is None,
+          "a half-indexed entry was read as index-only")
+    check(clear_index_only_pollution(half_indexed, "fixture") is False,
+          "a half-indexed entry was cleared")
+    check((half_indexed / "b.txt").read_text() == "genuinely new\n",
+          "a half-indexed entry lost its content")
+
+    # 11: a clean `M ` whose WORKTREE side was then reverted to HEAD is still
+    # not index-only (the staged hand differs) — the guard is the MM shape,
+    # not the content compare.
+    # 12: reverting a staged edit with `git checkout --` gives `MM` (which the
+    # detector DOES clear — that shape is indistinguishable from the incident),
+    # but a filesystem-level revert — the edit replaced without touching the
+    # index — leaves the working side matching something other than the staged
+    # blob. Either way the CONTENT COMPARE is what separates "the worktree
+    # really holds this" from "only the index moved", so a detector that skips
+    # it must still refuse the MM shape whose worktree content differs from
+    # HEAD. Pinned below via a genuine edit that is then half-reverted.
+    partial = build(run / "partial")
+    (partial / "a.txt").write_text("staged intermediate\n")
+    git(["add", "a.txt"], partial)
+    # Both hands now differ from HEAD, but only one file is polluted.
+    (partial / "a.txt").write_text("worktree only\n")
+    check(index_only_pollution(partial) is None,
+          "a partly-staged edit was read as index-only")
+    check(clear_index_only_pollution(partial, "fixture") is False,
+          "a partly-staged edit was cleared")
+    check((partial / "a.txt").read_text() == "worktree only\n",
+          "a partly-staged edit lost content")
+
+    # 13-15: the refusals survive the other polluting shapes, so clearing never
+    # becomes a general "reset and carry on".
+    for name, mutate in (
+        ("untracked-dir", lambda p: (p / "sub").mkdir() or (p / "sub" / "x.txt").write_text("x\n")),
+        ("deleted-worktree", lambda p: (p / "a.txt").unlink()),
+    ):
+        repo_shape = build(run / name)
+        pollute(repo_shape)
+        mutate(repo_shape)
+        check(index_only_pollution(repo_shape) is None,
+              f"{name}: pollution still cleared alongside a real change")
+
+    # Witness for the two shape guards (`MM`, index != HEAD): the incident
+    # fixture is accepted, so both guards ARE satisfiable by it. Without this
+    # an "accept everything" detector HIDES these guards instead of failing
+    # them — the baseline accept below is what makes that mutation visible.
+
+    # 16-17: the CONTENT compare is the guard that separates "the worktree
+    # really holds this" from "only the index moved". Hostile on purpose: the
+    # fixture is the INCIDENT shape (both hands look clearable) but one file's
+    # worktree side was then written with same-length different bytes, so a
+    # size-only or non-comparing detector would reset it away.
+    content_guard = build(run / "content-guard")
+    (content_guard / "d.txt").write_text("delta\n")
+    (content_guard / "e.txt").write_text("epsilon\n")
+    git(["add", "d.txt", "e.txt"], content_guard)
+    subprocess.run(
+        ["git", "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "\u2728 Add d e."],
+        cwd=content_guard, capture_output=True, text=True,
+    )
+    (content_guard / "d.txt").write_text("staged intermediate D\n")
+    (content_guard / "e.txt").write_text("staged intermediate E\n")
+    git(["add", "d.txt", "e.txt"], content_guard)
+    (content_guard / "d.txt").write_text("delta\n")       # restored
+    (content_guard / "e.txt").write_text("epsilOn\n")     # same length, edited
+    check(index_only_pollution(content_guard) is None,
+          "a differing worktree file was read as index-only")
+    check(clear_index_only_pollution(content_guard, "fixture") is False,
+          "a differing worktree file was cleared")
+    check((content_guard / "e.txt").read_text() == "epsilOn\n",
+          "a differing worktree file lost content")
+
+    print(f"wt-new selftest: {ok} ok, {fail_count} fail")
+    return 0 if fail_count == 0 else 1
+
+
+def clear_index_only_pollution(main_repo: Path, repo: str) -> bool:
+    """Reset the index when the dirt is index-only. True when cleared."""
+    paths = index_only_pollution(main_repo)
+    if not paths:
+        return False
+    # `--mixed` touches the index only: the worktree files already equal HEAD,
+    # so this cannot lose content (the 2026-12-05 incident was exactly this
+    # cleanup performed by hand).
+    reset = git(["reset", "--mixed", "-q"], main_repo)
+    if reset.returncode != 0:
+        print(f"wt-new: WARN index reset failed: {reset.stderr.strip()}", file=sys.stderr)
+        return False
+    print(
+        f"[wt-new] cleared index-only pollution on {repo} "
+        f"({len(paths)} entries; worktree == HEAD)"
+    )
+    return True
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(prog="wt-new")
+    ap.add_argument("repo")
+    ap.add_argument("slug")
+    ap.add_argument("--no-fetch", action="store_true", help="skip git fetch (offline)")
+    ap.add_argument("--dry-run", action="store_true", help="print the plan, change nothing")
+    ap.add_argument("--require-links", action="store_true",
+                    help="fail if the main checkout has no node_modules/target caches")
+    ap.add_argument("--selftest", action="store_true",
+                    help="run the offline assertions instead of creating a worktree")
+    # --selftest needs no repo/slug.
+    if "--selftest" in sys.argv[1:]:
+        a = ap.parse_args(["fixture", "fixture", "--selftest"])
+        return _selftest()
+    a = ap.parse_args()
+
+    if not SLUG_RE.match(a.repo) or ".." in a.repo or "/" in a.repo:
+        return fail(f"非法 repo：{a.repo!r}（只允许字母数字 . _ -）")
+    if not SLUG_RE.match(a.slug) or ".." in a.slug or "/" in a.slug:
+        return fail(f"非法 slug：{a.slug!r}（只允许字母数字 . _ -）")
+    if a.slug in ("master", "main"):
+        return fail("worktree 分支不能叫 master/main")
+
+    main_repo = (WORKSPACE / a.repo).resolve() if (WORKSPACE / a.repo).is_symlink() else WORKSPACE / a.repo
+    if not (main_repo / ".git").is_dir():
+        return fail(f"主 checkout 不存在：{main_repo}")
+    target = WORKTREES / a.repo / a.slug
+    if target.exists() or target.is_symlink():
+        return fail(f"worktree 已存在：{target}（新建模式禁止复用；换 slug 或先清理）")
+
+    top = git(["rev-parse", "--show-toplevel"], main_repo)
+    if top.returncode != 0 or Path(top.stdout.strip()) != main_repo:
+        return fail(f"不是预期的主 checkout：{main_repo}（{top.stderr.strip()}）")
+
+    # Trunk branch = the remote's default (origin/HEAD); fall back to master.
+    # Both master-trunk and main-trunk repos must pass the same invariants.
+    trunk = "master"
+    head_ref = git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], main_repo)
+    if head_ref.returncode != 0:
+        # origin/HEAD is unset after some clone flows (easy-hydro-stations-2
+        # shipped without it). Local-only derivation: when the remote tracks
+        # exactly one trunk-ish branch, that is the trunk. (`remote show`
+        # would name it too, but it is a network call — wt_new must work
+        # offline with --no-fetch.)
+        refs = git(
+            ["for-each-ref", "refs/remotes/origin/", "--format=%(refname:short)"],
+            main_repo,
+        )
+        if refs.returncode == 0:
+            names = [line.strip() for line in refs.stdout.splitlines() if line.strip()]
+            trunks = [n[len("origin/"):] for n in names if n[len("origin/"):] in ("master", "main")]
+            if len(trunks) == 1:
+                trunk = trunks[0]
+    else:
+        candidate = head_ref.stdout.strip()
+        if candidate.startswith("origin/") and candidate[len("origin/"):]:
+            trunk = candidate[len("origin/"):]
+
+    branch = git(["symbolic-ref", "--short", "HEAD"], main_repo)
+    if branch.returncode != 0 or branch.stdout.strip() != trunk:
+        return fail(
+            f"主 checkout 必须在 {trunk}（origin/HEAD），当前为 {branch.stdout.strip() or 'detached'}；"
+            f"先 `git -C {main_repo} checkout {trunk}`"
+        )
+
+    dirty = git(["status", "--porcelain", "--untracked-files=normal"], main_repo)
+    if dirty.returncode != 0:
+        return fail(f"无法读取主 checkout 状态：{dirty.stderr.strip()}")
+    if dirty.stdout.strip():
+        # Index-only pollution (a stray `git add` whose content a later
+        # fast-forward restored) is not a dirty tree: clear it and continue.
+        # Anything a worktree really holds — or really lost — still refuses.
+        if not clear_index_only_pollution(main_repo, a.repo):
+            dirty = git(["status", "--porcelain", "--untracked-files=normal"], main_repo)
+            return fail(
+                "主 checkout 必须干净（含未跟踪文件）；改动一律放到 worktree：\n"
+                + "\n".join(dirty.stdout.splitlines()[:10])
+            )
+
+    if not a.no_fetch and not a.dry_run:
+        fetched = git(["fetch", "origin", "--prune"], main_repo, timeout=180)
+        if fetched.returncode != 0:
+            detail = (
+                fetched.stderr.strip().splitlines()[-1]
+                if fetched.stderr.strip()
+                else "git fetch failed"
+            )
+            print(
+                f"wt-new: WARN git fetch 失败，继续使用本地 origin/{trunk}：{detail}",
+                file=sys.stderr,
+            )
+
+    remote = git(["rev-parse", "--verify", f"refs/remotes/origin/{trunk}"], main_repo)
+    if remote.returncode != 0:
+        return fail(f"找不到 origin/{trunk}；先 fetch 或检查 remote")
+
+    counts = git(["rev-list", "--left-right", "--count", f"{trunk}...origin/{trunk}"], main_repo)
+    if counts.returncode != 0:
+        return fail(f"无法比较 {trunk}/origin/{trunk}：{counts.stderr.strip()}")
+    ahead, behind = (int(x) for x in counts.stdout.split())
+    if ahead:
+        return fail(f"主 checkout 的 {trunk} 有 {ahead} 个本地提交；主仓禁止提交，请人工处理")
+    if behind:
+        if a.dry_run:
+            print(f"wt-new: DRY-RUN 会先 fast-forward {trunk}（落后 {behind} 个提交）")
+        else:
+            ff = git(["merge", "--ff-only", f"origin/{trunk}"], main_repo)
+            if ff.returncode != 0:
+                return fail(f"{trunk} fast-forward 失败：{ff.stderr.strip()}")
+
+    if git(["show-ref", "--verify", "--quiet", f"refs/heads/{a.slug}"], main_repo).returncode == 0:
+        return fail(f"本地分支已存在：{a.slug}（新建模式禁止复用；换 slug）")
+
+    if a.dry_run:
+        print(f"wt-new: DRY-RUN 将创建 {target}（branch {a.slug} from origin/{trunk}）")
+        return 0
+
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return fail(f"无法创建 worktree 父目录 {target.parent}: {exc}")
+    added = git(["worktree", "add", "-b", a.slug, str(target), f"origin/{trunk}"], main_repo)
+    if added.returncode != 0:
+        return fail(f"git worktree add 失败：{added.stderr.strip()}")
+
+    # Registration spelling guard: the forward `<target>/.git` pointer must
+    # name THIS repo's git dir exactly as spelled above — `worktree remove`
+    # string-compares it against the git dir of the invoking checkout (the
+    # canonical /mnt/codespace main checkout, where every recycle flow runs).
+    # Normalize at birth and verify through git's own view; any failure rolls
+    # back into the existing half-created-worktree path below.
+    expected_gitdir_line = f"gitdir: {main_repo / '.git' / 'worktrees' / a.slug}\n"
+    dot_git_file = target / ".git"
+    try:
+        actual = dot_git_file.read_text(encoding="utf-8")
+        if actual != expected_gitdir_line:
+            dot_git_file.write_text(expected_gitdir_line, encoding="utf-8")
+            print("wt-new: normalized worktree registration spelling", file=sys.stderr)
+    except OSError as exc:
+        git(["worktree", "remove", "--force", str(target)], main_repo)
+        git(["branch", "-D", a.slug], main_repo)
+        return fail(f"worktree 注册指针不可读写，已回滚：{exc}")
+    listed = git(["worktree", "list", "--porcelain"], main_repo)
+    if listed.returncode != 0 or f"worktree {target}\n" not in listed.stdout:
+        git(["worktree", "remove", "--force", str(target)], main_repo)
+        git(["branch", "-D", a.slug], main_repo)
+        return fail("worktree 注册校验失败（git worktree list 未按写入拼写解析），已回滚")
+
+    # Mandatory cache links + strict verification.  The post-checkout hook also
+    # runs, but this step is the contract: success means verified, not "hook ran".
+    linked = subprocess.run(
+        [sys.executable, str(WT_LINK), "worktree", str(target)],
+        capture_output=True, text=True, timeout=180,
+    )
+    if linked.stdout.strip():
+        print(linked.stdout.strip())
+    if linked.stderr.strip():
+        print(linked.stderr.strip(), file=sys.stderr)
+    verified = subprocess.run(
+        [sys.executable, str(WT_LINK), "verify", str(target)],
+        capture_output=True, text=True, timeout=180,
+    )
+    print(verified.stdout.strip())
+    if verified.returncode != 0:
+        print(verified.stderr.strip(), file=sys.stderr)
+        # Do not leave a half-usable worktree behind.
+        git(["worktree", "remove", "--force", str(target)], main_repo)
+        git(["branch", "-D", a.slug], main_repo)
+        return fail(f"缓存软链验证失败，已回滚 {target}")
+
+    source_match = re.search(r"(\d+) cache link\(s\) verified", verified.stdout)
+    source_count = int(source_match.group(1)) if source_match else 0
+    if a.require_links and source_count == 0:
+        git(["worktree", "remove", "--force", str(target)], main_repo)
+        git(["branch", "-D", a.slug], main_repo)
+        return fail("主 checkout 没有可链接缓存；先在主 checkout install 再重试")
+
+    # Seed generated artifacts (best effort — a failure here is a warning,
+    # not a rollback: the affected tests fail loudly at import resolution and
+    # the agent can copy manually, which is what happened before the table).
+    seeded: list[str] = []
+    for rel in SEED_ARTIFACTS.get(a.repo, ()):
+        src = main_repo / rel
+        dst = target / rel
+        if dst.exists() or dst.is_symlink():
+            continue
+        if not src.exists():
+            continue
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            dst.symlink_to(src, target_is_directory=True)
+            seeded.append(rel)
+        except OSError as exc:
+            print(f"⚠️ 生成物播种失败（可手动拷贝 {src} → {dst}）: {exc}", file=sys.stderr)
+    if seeded:
+        print(f"   seeds: {', '.join(seeded)} (from {main_repo})")
+
+    head = git(["rev-parse", "--short", "HEAD"], target)
+    print(f"✅ worktree ready: {target}")
+    print(f"   branch {a.slug} @ {head.stdout.strip()} (origin/{trunk})")
+    print(f"   caches: {verified.stdout.strip() or '0 sources (main not installed?)'}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

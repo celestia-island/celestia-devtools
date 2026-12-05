@@ -35,12 +35,28 @@ Modes
                       #190 R4: the verified 0.55.540 had been replaced by
                       the main checkout's 0.55.539 and the gates went green
                       on a state that lasted until the next install).
-                      `--strict` upgrades VERSION-DRIFT to a refusal.
-  selftest            offline assertions on a throwaway fixture (27; the
+                      `--strict` upgrades VERSION-DRIFT to a refusal. (c)
+                      cross-tree links: every worktree-local
+                      @celestia-island/* symlink is realpath'd and checked
+                      against <main>/node_modules/.pnpm/; a link resolving
+                      there is CROSS-TREE-LINK — pnpm verify-deps-before-run
+                      rewrote it, so the worktree's gates run on the main
+                      checkout's farm and the answer stops being about this
+                      worktree (erp #404 R2). VERSION-DRIFT cannot see this
+                      when both sides name the same version, which is why it
+                      is a check of its own; `--strict` upgrades it too.
+                      A REAL root node_modules is not a failure: it is
+                      IN-PLACE-INSTALL (arona #612 / erp #404 really installed
+                      to run their gates on a version the shared farm lacked),
+                      a warning that never changes the exit code, not even
+                      under --strict. Its .pnpm is deliberately not inspected.
+  selftest            offline assertions on a throwaway fixture (39; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
-                      warn-by-default, refuse under --strict).
+                      warn-by-default, refuse under --strict. The cross-tree,
+                      in-place and consistent lanes pin the three states
+                      verify now distinguishes).
 
 Install mutex (W2-7, L52 lesson: a concurrent install/link-npm-siblings
 once rewrote the shared main-checkout node_modules farm and gates
@@ -387,9 +403,17 @@ def check_fingerprint(worktree: str, main: str) -> list[str]:
 
 
 def verify_links(worktree: str, main: str) -> tuple[list[str], int]:
-    """Strict verification: every source must be a symlink to the main copy."""
+    """Every source must be a symlink to the main copy, or an in-place install.
+
+    ``problems`` holds refusals only. A REAL root ``node_modules`` is not one:
+    it is the legitimate in-place-install forensic state (see
+    ``in_place_install``), reported separately by ``IN-PLACE-INSTALL``. Other
+    real directories where a link is expected keep failing, because there is no
+    legitimate reading of a package-level real dir under a shared farm.
+    """
     problems: list[str] = []
     sources = scan_sources(main)
+    in_place = in_place_install(worktree)
 
     for src in sources:
         rel = os.path.relpath(src, main)
@@ -398,11 +422,104 @@ def verify_links(worktree: str, main: str) -> tuple[list[str], int]:
         if not os.path.lexists(dst):
             problems.append(f"missing: {rel}")
         elif not os.path.islink(dst):
+            # Only the worktree ROOT is a sanctioned real dir; anything deeper
+            # would mean part of the farm is duplicated inside the worktree.
+            if in_place and rel == "node_modules":
+                continue
+
             problems.append(f"not a symlink: {rel}")
         elif os.path.realpath(dst) != os.path.realpath(src) and not _same_real_file(dst, src):
             problems.append(f"wrong target: {rel} -> {os.readlink(dst)} (expected {src})")
 
     return problems, len(sources)
+
+
+def in_place_install(worktree: str) -> bool:
+    """True when the worktree's root ``node_modules`` is a REAL directory.
+
+    That is a legitimate forensic state, not a disease: an author who really
+    installed inside the worktree (arona #612 / erp #404 both ran the gates on
+    a real 543) leaves a real dir where the cache link would be. ``verify``
+    used to call it ``not a symlink`` and FAIL, which rejected the very state
+    the evidence runs needed.
+
+    Deliberately shallow: nothing inside a real install is inspected. Its
+    ``.pnpm`` is the worktree's OWN store, so there is no cross-tree link to
+    find there, and walking it would drag the whole store into every verify.
+    """
+    root = os.path.join(worktree, "node_modules")
+    return os.path.isdir(root) and not os.path.islink(root)
+
+
+def _family_link_entries(worktree: str) -> list[tuple[str, str]]:
+    """``[(scope dir, member name)]`` for every ``@celestia-island/*`` entry.
+
+    The same two layouts the version-identity check probes: a hoisted install
+    keeps the scope at the worktree root, a pnpm workspace install keeps one
+    under each workspace package. Unlike that check this one only needs the
+    DIRECTORY ENTRIES, because what it judges is the link, not the manifest.
+    """
+    scopes = [os.path.join(worktree, "node_modules", FAMILY_SCOPE.rstrip("/"))]
+
+    try:
+        packages = sorted(os.scandir(os.path.join(worktree, "packages")), key = lambda e: e.name)
+    except OSError:
+        packages = []
+
+    for package in packages:
+        if package.is_dir():
+            scopes.append(os.path.join(package.path, "node_modules", FAMILY_SCOPE.rstrip("/")))
+
+    entries: list[tuple[str, str]] = []
+    for scope in scopes:
+        try:
+            names = sorted(os.scandir(scope), key = lambda e: e.name)
+        except OSError:
+            continue
+
+        for member in names:
+            entries.append((scope, member.name))
+
+    return entries
+
+
+def check_cross_tree_links(worktree: str, main: str) -> list[str]:
+    """CROSS-TREE-LINK lines: a family link that resolves into MAIN's ``.pnpm``.
+
+    pnpm's verify-deps-before-run rewrites a worktree's package-level family
+    links into ABSOLUTE paths into the main checkout's virtual store (erp #404
+    R2: three links flipped to the main 540 store between 02:11 and 03:09
+    because someone ran ``pnpm ls`` in the main checkout; the same hook family
+    as ayane #91 R3 pointing links back at 537).
+
+    VERSION-DRIFT cannot see this when both sides happen to name the SAME
+    version — the numbers agree while the gates actually run on somebody else's
+    tree. That tree changes the moment the main checkout is re-installed, and
+    it drifts the moment the main lockfile moves, so the worktree's result stops
+    being about the worktree.
+
+    Detection is read-only and lexical after ``realpath``: the resolved path
+    must start with ``<main>/node_modules/.pnpm/``. Both the bind-mount
+    spellings of MAIN (``/mnt/codespace`` and ``/mnt/work/codespace``) collapse
+    to the same realpath, so one comparison covers both.
+    """
+    farm = os.path.realpath(os.path.join(main, "node_modules", ".pnpm"))
+    crosses: list[str] = []
+
+    for scope, name in _family_link_entries(worktree):
+        link = os.path.join(scope, name)
+
+        # Only LINES are interesting: a real directory is an in-place install,
+        # and a dangling line resolves nowhere (VERSION-DRIFT reports it as a
+        # dangling symlink instead — that is a different disease).
+        if not os.path.islink(link):
+            continue
+
+        resolved = os.path.realpath(link)
+        if resolved == farm or resolved.startswith(farm + os.sep):
+            crosses.append(f"{name}: {os.path.relpath(link, worktree)} -> {resolved}")
+
+    return crosses
 
 
 # ------------------------------------------- installed-version identity (W3-1)
@@ -550,12 +667,19 @@ def check_installed_versions(worktree: str) -> list[str]:
 def cmd_verify(path: str, strict: bool = False) -> int:
     """Strict entrypoint for wt_new.py / doctors: never pretends success.
 
-    ``strict`` upgrades VERSION-DRIFT from a warning to a refusal. The default is
-    a warning on purpose: a branch that bumps a family package and has not been
-    re-installed yet is a LEGITIMATE intermediate state, and refusing it would
-    make every bump PR fail its own worktree check. The warning still exists
-    because the same state, left unnoticed until the gates run, is how
-    easy-hydro #190 R4 went green on a version that had already been replaced.
+    ``strict`` upgrades VERSION-DRIFT and CROSS-TREE-LINK from a warning to a
+    refusal. The default is a warning on purpose: a branch that bumps a family
+    package and has not been re-installed yet is a LEGITIMATE intermediate
+    state, and refusing it would make every bump PR fail its own worktree
+    check. The warning still exists because the same state, left unnoticed until
+    the gates run, is how easy-hydro #190 R4 went green on a version that had
+    already been replaced.
+
+    ``IN-PLACE-INSTALL`` is a warning and not a refusal even under ``--strict``:
+    a worktree that really installed (arona #612 kept this state deliberately)
+    is a legitimate forensic mode, not a defect. What ``--strict`` refuses is a
+    state that ships somebody else's tree — a family link resolving into the
+    main checkout's ``.pnpm`` farm.
     """
     main, reason = classify_worktree(path)
     if main is None:
@@ -573,17 +697,35 @@ def cmd_verify(path: str, strict: bool = False) -> int:
         print(f"[wt-link] FINGERPRINT-DRIFT {path}: {d} — the shared cache "
               f"farm was re-installed since this worktree was linked; "
               f"node_modules may not match the recorded lockfiles", file=sys.stderr)
+    if in_place_install(path):
+        # Legitimate forensic state (a real install inside the worktree), so it
+        # never changes the exit code — not even under --strict. The real store
+        # inside is deliberately not inspected.
+        print(f"[wt-link] IN-PLACE-INSTALL {path}: node_modules is a real "
+              f"directory, not a link to {main}; this worktree runs on its own "
+              f"install (legitimate when a gate needs a version the shared farm "
+              f"does not carry) — the farm's contents are not checked here",
+              file=sys.stderr)
     drifts = check_installed_versions(path)
     for d in drifts:
         # warning by default; `--strict` upgrades it to a refusal
         print(f"[wt-link] VERSION-DRIFT {path}: {d} — the branch's lockfile "
               f"and the installed (symlinked) copy disagree; a re-install or a "
               f"re-link decides the state the gates test", file=sys.stderr)
-    if problems or (strict and drifts):
+    crosses = check_cross_tree_links(path, main)
+    for c in crosses:
+        # warning by default; `--strict` upgrades it to a refusal
+        print(f"[wt-link] CROSS-TREE-LINK {path}: {c} — pnpm "
+              f"verify-deps-before-run rewrote it; the worktree's gates run on "
+              f"the main checkout's farm", file=sys.stderr)
+    if problems or (strict and (drifts or crosses)):
         for p in problems:
             print(f"[wt-link] VERIFY-FAIL {path}: {p}", file=sys.stderr)
         if strict and drifts:
             print(f"[wt-link] VERIFY-FAIL {path}: {len(drifts)} VERSION-DRIFT "
+                  f"line(s) under --strict", file=sys.stderr)
+        if strict and crosses:
+            print(f"[wt-link] VERIFY-FAIL {path}: {len(crosses)} CROSS-TREE-LINK "
                   f"line(s) under --strict", file=sys.stderr)
         return 1
     print(f"[wt-link] OK {path}: {total} cache link(s) verified against {main}")
@@ -941,6 +1083,116 @@ def cmd_selftest() -> int:
               f"a dangling family symlink was not reported: {dangling}")
         os.remove(os.path.join(pkg_dir, "package.json"))
         os.remove(os.path.join(wt, "pnpm-lock.yaml"))
+
+        # 13h-13n: CROSS-TREE-LINK and IN-PLACE-INSTALL, three lanes on fresh
+        # worktrees of the same fixture main (a lane that mutates the root farm
+        # or the root link must not leak into the next one).
+        #   (a) cross-tree: a package-level family link is an ABSOLUTE path into
+        #       the MAIN checkout's `.pnpm` farm — what pnpm's
+        #       verify-deps-before-run leaves behind (erp #404 R2 rewrote three
+        #       links to the main 540 store). Both sides deliberately name the
+        #       SAME version: that is the blind spot #349's version compare has,
+        #       so VERSION-DRIFT stays silent and only this lane can speak.
+        #   (b) consistent: the same link pointing into the worktree's OWN store
+        #       is what a healthy install looks like — silent, even under
+        #       --strict.
+        #   (c) in-place: a REAL root node_modules is a legitimate forensic mode
+        #       (arona #612 / erp #404 ran their gates on a real 543 and verify
+        #       answered "not a symlink", 3 x FAIL). Warning, never a refusal —
+        #       not even under --strict. What lives inside is not inspected.
+        main_store = os.path.join(
+            main, "node_modules", ".pnpm", "@celestia-island+hikari@0.55.539",
+            "node_modules", FAMILY_SCOPE.rstrip("/"), "hikari")
+        os.makedirs(main_store, exist_ok = True)
+        with open(os.path.join(main_store, "package.json"), "w") as fh:
+            json.dump({"name": "@celestia-island/hikari", "version": "0.55.539"}, fh)
+        lock_text = ("packages:\n\n  '@celestia-island/hikari@0.55.539':\n"
+                     "    resolution: {integrity: sha512-x}\n")
+
+        def _fresh_lane(slug: str) -> str:
+            lane = os.path.join(run, "base", "mainrepo", slug)
+            _g(["worktree", "add", "-q", "-b", slug, lane], main)
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                cmd_worktree(lane)
+            return lane
+
+        def _family_link(lane: str) -> str:
+            scope = os.path.join(lane, "packages", "webui", "node_modules",
+                                 FAMILY_SCOPE.rstrip("/"))
+            os.makedirs(scope, exist_ok = True)
+            link = os.path.join(scope, "hikari")
+            if os.path.lexists(link):
+                os.remove(link)
+            return link
+
+        # (a) cross-tree link: absolute into the main checkout's farm
+        lane_x = _fresh_lane("slug-cross")
+        Path(os.path.join(lane_x, "pnpm-lock.yaml")).write_text(lock_text)
+        cross_link = _family_link(lane_x)
+        # The ABSOLUTE target is the point of this lane: build the string here,
+        # the farm paths above are the untranslated ones on purpose.
+        os.symlink(os.path.abspath(main_store), cross_link)
+        check(check_installed_versions(lane_x) == [],
+              f"same-version fixture must not drift: {check_installed_versions(lane_x)}")
+        crosses = check_cross_tree_links(lane_x, main)
+        check(len(crosses) == 1 and crosses[0].startswith("hikari: ")
+              and os.path.join(".pnpm", "") in crosses[0],
+              f"cross-tree link not reported: {crosses}")
+        with redirect_stdout(io.StringIO()) as so, redirect_stderr(io.StringIO()) as se:
+            rc = cmd_verify(lane_x)
+        check(rc == 0 and "CROSS-TREE-LINK" in se.getvalue()
+              and "verify-deps-before-run" in se.getvalue()
+              and "cache link(s) verified" in so.getvalue(),
+              f"cross-tree link must warn on stderr and keep rc 0: rc={rc} err={se.getvalue()!r}")
+        with redirect_stdout(io.StringIO()) as _so, redirect_stderr(io.StringIO()) as se:
+            rc = cmd_verify(lane_x, strict = True)
+        check(rc == 1 and "CROSS-TREE-LINK" in se.getvalue()
+              and "VERIFY-FAIL" in se.getvalue(),
+              f"--strict must refuse on a cross-tree link: rc={rc} err={se.getvalue()!r}")
+
+        # (b) consistent: same version, but resolving inside the worktree itself
+        lane_ok = _fresh_lane("slug-own")
+        Path(os.path.join(lane_ok, "pnpm-lock.yaml")).write_text(lock_text)
+        own_link = _family_link(lane_ok)
+        # The lane's root node_modules is the shared farm link, so the
+        # worktree's OWN store goes under its package dir — writing it through
+        # the root link would land in the main checkout and poison every lane.
+        own_store = os.path.join(
+            lane_ok, "packages", "webui", "node_modules", ".pnpm",
+            "@celestia-island+hikari@0.55.539", "node_modules",
+            FAMILY_SCOPE.rstrip("/"), "hikari")
+        os.makedirs(own_store, exist_ok = True)
+        with open(os.path.join(own_store, "package.json"), "w") as fh:
+            json.dump({"name": "@celestia-island/hikari", "version": "0.55.539"}, fh)
+        os.symlink(os.path.abspath(own_store), own_link)
+        check(check_cross_tree_links(lane_ok, main) == [],
+              f"own-store link flagged as cross-tree: {check_cross_tree_links(lane_ok, main)}")
+        with redirect_stdout(io.StringIO()) as so, redirect_stderr(io.StringIO()) as se:
+            rc = cmd_verify(lane_ok, strict = True)
+        check(rc == 0 and "CROSS-TREE-LINK" not in se.getvalue()
+              and "cache link(s) verified" in so.getvalue(),
+              f"own-store link must be silent even under --strict: rc={rc} err={se.getvalue()!r}")
+
+        # (c) in-place install: a real root node_modules instead of the link
+        lane_ip = _fresh_lane("slug-inplace")
+        root_link = os.path.join(lane_ip, "node_modules")
+        check(os.path.islink(root_link), f"fixture root link missing: {root_link}")
+        os.remove(root_link)
+        os.makedirs(os.path.join(root_link, ".pnpm"), exist_ok = True)
+        check(in_place_install(lane_ip),
+              "real root node_modules not recognised as in-place")
+        problems, _t = verify_links(lane_ip, main)
+        check(not any("not a symlink: node_modules" in p for p in problems),
+              f"in-place install still refused: {problems}")
+        with redirect_stdout(io.StringIO()) as so, redirect_stderr(io.StringIO()) as se:
+            rc = cmd_verify(lane_ip)
+        check(rc == 0 and "IN-PLACE-INSTALL" in se.getvalue()
+              and "cache link(s) verified" in so.getvalue(),
+              f"in-place install must warn on stderr and keep rc 0: rc={rc} err={se.getvalue()!r}")
+        with redirect_stdout(io.StringIO()) as _so, redirect_stderr(io.StringIO()) as se:
+            rc = cmd_verify(lane_ip, strict = True)
+        check(rc == 0 and "IN-PLACE-INSTALL" in se.getvalue(),
+              f"--strict must NOT refuse an in-place install: rc={rc} err={se.getvalue()!r}")
 
         # 14: cmd_verify — OK line format intact for wt_new's regex, drift
         # warns on stderr without changing rc (fingerprint still stale)
