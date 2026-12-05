@@ -1998,6 +1998,26 @@ class test_lockfile_gate:
         assert _gate("o/r", 1, head, allow_cjk = False, do_merge = False, runner = self._runner(head)) == 0
         assert "all pinned" in capsys.readouterr().out
 
+    def test_an_unreachable_registry_refuses_the_merge(self, tmp_path, monkeypatch, capsys):
+        """Chest #2942 R2: the gate is the only net, so "could not ask" != "pinned".
+
+        With the post-merge workflow deleted, this run is what decides whether a
+        pickup may land. A registry that does not answer used to produce
+        `ok: ... all pinned` / exit 0 — a green line over packages nobody
+        judged. MUT:registry-failure turns this case green again.
+        """
+        _root, head = self._repo(tmp_path, monkeypatch, pinned = True)
+
+        def boom(url: str) -> dict:
+            raise OSError("registry unreachable")
+
+        monkeypatch.setattr(same_day_pins_module, "_fetch_json", boom)
+        assert _gate("o/r", 1, head, allow_cjk = False, do_merge = False, runner = self._runner(head)) == 1
+        out, err = capsys.readouterr()
+        assert "all pinned" not in out
+        assert "lockfile-gate: registry unreachable for @celestia-island/hikari — cannot certify pins" in err
+        assert "MERGE REFUSED" in err
+
     def test_a_pr_that_touches_no_lockfile_is_a_loud_skip(self, tmp_path, monkeypatch, capsys):
         # MUT:lockfile-file-list — without the file-list check this run judges a
         # tree the PR never touched, and an unrelated PR goes red for a pin

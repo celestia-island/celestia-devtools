@@ -34,14 +34,19 @@ states are *fresh* (inside the window), *missing* (fresh without its pin) and
 *prunable* (pinned but no longer resolved); ``--window-minutes`` overrides the
 window read from ``pnpm-workspace.yaml``.
 
-*Failure copes with the network:* a registry query that fails, or a version
-with no publish time, prints a WARN and is skipped. That is fail-open by
-deliberate choice — the check exists to catch a pickup nobody pinned, and a
-registry outage must not turn every merge red. The WARN lines are the evidence
-that a green line may not have covered everything.
+*A registry the check cannot reach is a REFUSAL, not a skip.* This used to be
+fail-open — WARN, skip the package, still print `ok: … all pinned`, exit 0 — on
+the reasoning that a registry outage must not turn every merge red. That
+reasoning stopped holding when chest #2942 removed the post-merge workflow: the
+pre-merge gate is now the only net, so `ok` with zero packages answered means a
+green line that certifies nothing. An unreachable registry (or a package with no
+publish time) therefore refuses the run, names the packages that went unjudged,
+and prints no `ok:` line. `celestia-devtools same-day-pins` on a laptop without
+network reds too: it cannot tell what is fresh either.
 
 *Exit codes:* ``0`` clean, ``1`` missing pin(s), ``2`` usage / unreadable
-workspace file (no window to check against — never a silent pass).
+workspace file (no window to check against), ``3`` a registry query failed —
+pins could not be certified (never a silent pass).
 """
 
 from __future__ import annotations
@@ -448,12 +453,24 @@ def _prunable_lines(gone: set[str]) -> list[str]:
 
     return lines
 
-def _published(registry: str, name: str, wait: line_sink | None) -> dict[str, str] | None:
-    """The registry's ``time`` table for one package, or ``None`` on failure.
+#: What a failed registry query raises: the exception is returned alongside the
+#: ``None`` so the caller can say WHY, rather than folding every failure into
+#: one sentence (`Connection refused` and `404 for an unpublished name` are
+#: different problems for whoever has to fix them).
+def _published(registry: str, name: str) -> tuple[dict[str, str] | None, str]:
+    """``(time table, "")`` for one package, or ``(None, why)`` on failure.
 
     ONE request per package name — the fresh/missing decision needs only the
     publish times of the versions the lockfile already names, and the packument
     carries every one of them.
+
+    A failure is RETURNED, not swallowed. It used to be a WARN plus a skip: the
+    run then went on to print `ok: N celestia entries, 0 fresh, all pinned` and
+    exit 0, so an unreachable registry certified "nothing fresh" and the merge
+    gate let the PR through (chest #2942 R2 found this after it deleted the
+    post-merge workflow — the gate is now the only net). A check that could not
+    reach the registry has not checked anything, and saying so is the whole
+    difference between a green line and a green line that means something.
     """
 
     # A scoped name keeps its leading ``@``, which the registry spells as
@@ -468,15 +485,12 @@ def _published(registry: str, name: str, wait: line_sink | None) -> dict[str, st
         else:
             with urllib.request.urlopen(url, timeout = 30) as resp:  # noqa: S310 - fixed https registry
                 meta = json.load(resp)
-    except Exception as exc:  # noqa: BLE001 — the check must say WHY it skips
-        if wait is not None:
-            wait(f"WARN: registry query failed for {name}: {exc}")
-
-        return None
+    except Exception as exc:  # noqa: BLE001 — any failure is a refusal, named
+        return None, f"{type(exc).__name__}: {exc}"
 
     times = meta.get("time") if isinstance(meta, dict) else None
 
-    return times if isinstance(times, dict) else {}
+    return (times if isinstance(times, dict) else {}), ""
 
 def check(root: Path, *, registry: str | None = None, window_minutes: int | None = None, emit: line_sink | None = None, read: reader | None = None) -> tuple[int, list[str]]:
     """Run the pin check over ``root``; ``(exit code, report lines)``.
@@ -533,10 +547,14 @@ def run(root: Path, *, registry: str | None = None, window_minutes: int | None =
     cutoff = datetime.now(timezone.utc) - timedelta(minutes = window_min)
     out = result()
 
+    unreachable: dict[str, str] = {}
+
     for name, versions in sorted(by_package.items()):
-        times = _published(base, name, out.lines.append)
+        times, why = _published(base, name)
 
         if times is None:
+            out.lines.append(f"WARN: registry query failed for {name}: {why}")
+            unreachable[name] = why
             continue
 
         for version in sorted(versions):
@@ -578,7 +596,23 @@ def run(root: Path, *, registry: str | None = None, window_minutes: int | None =
 
     out.pins = len(lock_versions)
 
-    if out.missing:
+    if unreachable:
+        # A refusal, not a note: the packages whose pins could not be judged may
+        # be exactly the ones a pickup just landed on. `ok:` is never printed
+        # when part of the lockfile went unread — a partial answer that reads as
+        # a whole one is worse than no answer (MUT:registry-failure). Exit 3
+        # keeps "the check could not run" apart from "the check ran and found
+        # missing pins" (1) and "no workspace to check" (2).
+        out.lines.append("")
+        out.lines.append(f"FAIL: registry unreachable for {', '.join(unreachable)} — cannot certify pins")
+
+        for name, why in unreachable.items():
+            out.lines.append(f"  {name}: {why}")
+
+        out.lines.append("")
+        out.lines.append("Those packages went unjudged; refusing rather than reporting ok. Retry when the registry answers.")
+        out.ok = 1 if out.missing else 3
+    elif out.missing:
         out.ok = 1
     else:
         out.lines.append("")

@@ -1604,6 +1604,16 @@ def lockfile_pin_problems(repo: str, pr: int, *, runner = None, head: str = "", 
 
         return problems
 
+    # Any other code is "the check could not speak to the registry". Say WHICH
+    # packages went unjudged: the WARN lines lead the report, but the verdict
+    # is the scanner's `FAIL:` line, and a reviewer needs the names to tell a
+    # dead mirror from an unpublished package (chest #2942 R2: with the
+    # post-merge workflow gone this gate is the only net).
+    refusal = [line for line in out.lines if line.startswith("FAIL: registry unreachable")]
+
+    if refusal:
+        return [f"{LOCKFILE_GATE_CATEGORY}: {refusal[0].removeprefix('FAIL: ')}"]
+
     return [f"{LOCKFILE_GATE_CATEGORY}: the pin check could not run — " + "; ".join(out.lines[:3])]
 
 def _head_blob(root: str, head: str, name: str, *, absent_is_empty: bool = False) -> str:

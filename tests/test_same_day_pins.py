@@ -26,7 +26,9 @@ controls matter twice over. Each negative below is a mutation control:
 * `MUT:folded-separator` — a line break hands the next line to the pin before
   it, so the shape pnpm rejects reads as two legal pins;
 * `MUT:plain-comment` — a plain scalar's trailing `# …` joins the pin;
-* `MUT:prunable-fold` — the prunable tail goes back to one line per pin.
+* `MUT:prunable-fold` — the prunable tail goes back to one line per pin;
+* `MUT:registry-failure` — a failed registry query is skipped again and the
+  `ok:` line goes green over packages nobody answered for.
 
 The registry is never contacted: ``_fetch_json`` is the module's test seam
 (``MUT:fetch-seam`` — the autouse fixture pins it), so a "published just now"
@@ -345,16 +347,61 @@ class test_check:
         # Two hikari versions, ONE request: the packument carries every time.
         assert same_day_pins._fetch_json.seen == ["@celestia-island/hikari", "@celestia-island/kirino"]
 
-    def test_a_registry_failure_warns_and_skips(self, tmp_path, monkeypatch):
-        # Fail-open by design (a registry outage must not red every merge), and
-        # the WARN line is the evidence that the green line did not cover it.
+    def test_a_registry_failure_refuses_and_never_prints_ok(self, tmp_path, monkeypatch):
+        # MUT:registry-failure — this was fail-open: WARN, skip, `ok: … all
+        # pinned`, exit 0. Once chest #2942 deleted the post-merge workflow the
+        # merge gate is the only net, so a run that reached no package answered
+        # nothing while certifying everything (lead reproduced it with
+        # `--registry http://127.0.0.1:59999`). The WARN stays — it is what
+        # makes the failure diagnosable — but the verdict is a refusal.
         def boom(url: str) -> dict:
             raise OSError("registry unreachable")
 
         monkeypatch.setattr(same_day_pins, "_fetch_json", boom)
         code, lines = check(_tree(tmp_path))
-        assert code == 0
-        assert any(line.startswith("WARN: registry query failed") for line in lines)
+        text = "\n".join(lines)
+        assert code != 0
+        assert not any(line.startswith("ok:") for line in lines)
+        assert "WARN: registry query failed for @celestia-island/hikari" in text
+        assert "FAIL: registry unreachable for @celestia-island/hikari" in text
+        assert "cannot certify pins" in text
+
+    def test_one_unreachable_package_refuses_the_whole_run(self, tmp_path, monkeypatch):
+        # Partial answers are the dangerous shape: kirino answers and is pinned,
+        # hikari does not answer at all — exactly the package a pickup lands on.
+        # A run that reported the half it saw would read as a whole check.
+        def half(url: str) -> dict:
+            if "kirino" in url:
+                return {"time": {"0.12.0": OLD}}
+
+            raise OSError("registry unreachable")
+
+        monkeypatch.setattr(same_day_pins, "_fetch_json", half)
+        code, lines = check(_tree(tmp_path))
+        text = "\n".join(lines)
+        assert code == 3
+        assert "all pinned" not in text
+        assert "FAIL: registry unreachable for @celestia-island/hikari" in text
+        assert "kirino" not in text.split("FAIL: registry unreachable", 1)[1]
+
+    def test_a_missing_pin_and_a_refusal_report_both(self, tmp_path, monkeypatch):
+        # Both at once — hikari answers with a fresh unpinned version, kirino is
+        # unreachable. The exit code is 1 because there IS a fix to hand over,
+        # and the refusal is printed beside it; `ok:` is the one thing neither
+        # branch may print.
+        def half(url: str) -> dict:
+            if "kirino" in url:
+                raise OSError("registry unreachable")
+
+            return {"time": {"0.55.538": FRESH}}
+
+        monkeypatch.setattr(same_day_pins, "_fetch_json", half)
+        code, lines = check(_tree(tmp_path))
+        text = "\n".join(lines)
+        assert code == 1
+        assert not any(line.startswith("ok:") for line in lines)
+        assert "fresh: @celestia-island/hikari@0.55.538 [MISSING PIN]" in text
+        assert "FAIL: registry unreachable for @celestia-island/kirino" in text
 
     def test_a_version_with_no_publish_time_warns_and_skips(self, tmp_path, monkeypatch):
         monkeypatch.setattr(same_day_pins, "_fetch_json", _registry({"@celestia-island/hikari": {}, "@celestia-island/kirino": {"0.12.0": OLD}}))
