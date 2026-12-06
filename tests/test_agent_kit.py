@@ -213,11 +213,13 @@ class test_malformed_inputs:
         assert main(["packet", "--check", str(packet)]) == 1
         assert "scope must be a list" in capsys.readouterr().err
 
-    def test_blank_list_entries_are_rejected(self, tmp_path: Path, capsys):
+    def test_packet_blank_list_entries_are_rejected(self, tmp_path: Path, capsys):
         packet = tmp_path / "blank.yaml"
         packet.write_text("goal: x\nrepo: demo\nscope: ['src', '  ']\nacceptance: [a]\nverify: [just gate]\nrollback: discard\n", encoding = "utf-8")
         assert main(["packet", "--check", str(packet)]) == 1
         assert "scope entries must not be blank" in capsys.readouterr().err
+
+    def test_confidence_blank_evidence_is_rejected(self, tmp_path: Path, capsys):
         block = tmp_path / "blank-confidence.yaml"
         block.write_text("confidence: high\nverified: ['just gate']\nnot_verified: ['  ']\nassumptions: []\n", encoding = "utf-8")
         assert main(["confidence", "--check", str(block)]) == 1
@@ -287,6 +289,7 @@ class test_checkout_validity:
         assert main(["brief", "--repo", str(broken)]) == 0
         assert "Not a git checkout" in capsys.readouterr().out
         assert main(["handoff", "--repo", str(broken)]) == 1
+        assert "not a git repository" in capsys.readouterr().err
 
     def test_unborn_repository_blocks_without_a_head(self, tmp_path: Path, capsys):
         repo = tmp_path / "unborn"

@@ -583,7 +583,10 @@ def cmd_handoff(args: argparse.Namespace) -> int:
     facts = collect_facts(Path(args.repo))
 
     if not facts["is_git"]:
-        print("error: not a git checkout", file = sys.stderr)
+        if facts.get("git_error"):
+            print(f"error: not a git checkout ({facts['git_error']})", file = sys.stderr)
+        else:
+            print("error: not a git checkout", file = sys.stderr)
 
         return 1
 

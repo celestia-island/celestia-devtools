@@ -13,6 +13,13 @@ that same idea).
 Nothing here knows about DSH, entelecheia, git, or the filesystem beyond the
 schemas and renderers.  The CLI in :mod:`celestia_devtools.agent.kit` is one
 implementation; the contracts are the product.
+
+Division of labour between the two halves of a contract: the ``validate_*``
+functions are the kit's enforcement path, and the ``*_schema`` functions
+publish the same rules to external runtimes that validate on their side.
+They are kept in lockstep by tests that assert field by field, not by a
+shared implementation — a schema change without the matching validator
+change (or the reverse) is exactly what those tests exist to catch.
 """
 
 from __future__ import annotations
@@ -51,11 +58,23 @@ next_check: []
 """
 
 def packet_schema() -> dict:
-    """Return the JSON Schema for a task packet (no external validator needed)."""
+    """Return the JSON Schema for a task packet.
+
+    A published contract for external runtimes, not the enforcement path:
+    :func:`validate_packet` decides what the kit itself accepts.  Blank list
+    entries are rejected here by the item ``pattern`` for the same reason
+    they are rejected there.
+    """
     return {"type": "object", "additionalProperties": False, "required": list(PACKET_REQUIRED), "properties": {"goal": {"type": "string", "minLength": 1, "pattern": "\\S"}, "repo": {"type": "string", "minLength": 1, "pattern": "\\S"}, "worktree": {"type": "string"}, "branch": {"type": "string"}, "scope": {"type": "array", "items": {"type": "string", "minLength": 1, "pattern": "\\S"}, "minItems": 1}, "non_goals": {"type": "array", "items": {"type": "string", "minLength": 1, "pattern": "\\S"}}, "acceptance": {"type": "array", "items": {"type": "string", "minLength": 1, "pattern": "\\S"}, "minItems": 1}, "verify": {"type": "array", "items": {"type": "string", "minLength": 1, "pattern": "\\S"}, "minItems": 1}, "rollback": {"type": "string", "minLength": 1, "pattern": "\\S"}, "timebox": {"type": "string"}, "ask_if": {"type": "array", "items": {"type": "string", "minLength": 1, "pattern": "\\S"}}, "owner": {"type": "string"}, "context": {"type": "array", "items": {"type": "string", "minLength": 1, "pattern": "\\S"}}}}
 
 def confidence_schema() -> dict:
-    """Return the JSON Schema for a confidence block, including the evidence rules."""
+    """Return the JSON Schema for a confidence block.
+
+    The item ``pattern`` carries the blank rule (an entry must have visible
+    content); the ``allOf`` arms carry only cardinality — which evidence list
+    must be non-empty for the block's level.  Enforcement lives in
+    :func:`validate_confidence`.
+    """
     return {"type": "object", "additionalProperties": False, "required": list(CONFIDENCE_FIELDS[: 4]), "properties": {"confidence": {"type": "string", "enum": list(CONFIDENCE_LEVELS)}, "verified": {"type": "array", "items": {"type": "string", "pattern": "\\S"}}, "not_verified": {"type": "array", "items": {"type": "string", "pattern": "\\S"}}, "assumptions": {"type": "array", "items": {"type": "string", "pattern": "\\S"}}, "next_check": {"type": "array", "items": {"type": "string", "pattern": "\\S"}}}, "allOf": [{"if": {"properties": {"confidence": {"const": "high"}}}, "then": {"properties": {"verified": {"minItems": 1}}}}, {"if": {"properties": {"confidence": {"const": "low"}}}, "then": {"anyOf": [{"properties": {"not_verified": {"minItems": 1}}}, {"properties": {"assumptions": {"minItems": 1}}}]}}, {"if": {"properties": {"confidence": {"const": "medium"}}}, "then": {"anyOf": [{"properties": {"verified": {"minItems": 1}}}, {"properties": {"not_verified": {"minItems": 1}}}, {"properties": {"assumptions": {"minItems": 1}}}]}}]}
 
 def _as_list(value: Any) -> list[str]:
