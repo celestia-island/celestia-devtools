@@ -26,6 +26,7 @@ def fake_docs(tmp_path):
 
     # one language missing the security doc on purpose
     (root / "docs" / "zh-Hans" / "meta" / "security.md").unlink()
+
     return root
 
 class test_resolve_docs_root:
@@ -74,11 +75,20 @@ class test_generate:
         repo = fake_docs.parent / "repo"
         out = tmp_path / "out" / "protocols"
         count = generate(repo, fake_docs, out_dir = out, verbose = False)
-
-        # 5 types × en (5 docs) + zh-Hans (4 docs, security missing) = 9
-        assert count == 9
-
         vendor = out / "vendor"
+
+        # 7 types × en (7 docs) + zh-Hans (6 docs, security missing) = 13
+        # MUT:count-and-pair — dropping a type from TYPE_FILES drops this
+        # count and the two consent-pair assertions below go red.
+        assert count == 13
+        # The consent pair the register gate links must vendor for BOTH
+        # languages, not just the English fallback.
+        for lang in ("en", "zh-Hans"):
+            for doc_type in ("terms", "privacy"):
+                assert (vendor / f"{doc_type}.{lang}.md").is_file(), (
+                    f"{doc_type}.{lang}.md is missing from the vendor tree"
+                )
+
         assert (vendor / "license.en.md").is_file()
         assert (vendor / "license.zh-Hans.md").is_file()
         assert (vendor / "security.en.md").is_file()
@@ -94,6 +104,8 @@ class test_generate:
         assert meta["license"]["en"]["file"] == "license.en.md"
         assert "zh-Hans" not in meta["security"]
         assert "lastRevised" in meta["license"]["en"]
+        assert meta["terms"]["en"]["file"] == "terms.en.md"
+        assert meta["privacy"]["zh-Hans"]["file"] == "privacy.zh-Hans.md"
 
     def test_empty_docs_yields_zero(self, tmp_path):
         root = tmp_path / "docs.celestia.world"
@@ -105,6 +117,46 @@ class test_generate:
     def test_collect_languages_orders_by_canonical_list(self, fake_docs):
         langs = collect_languages(fake_docs)
         assert langs == ["en", "zh-Hans"]
+
+class test_type_table:
+    """The type table is the contract both sides read.
+
+    The webui carries its own ``ProtocolType`` union + ``PROTOCOL_TYPES``
+    list; nothing at build time compares the two, so the shape pinned here
+    (order included) is what the chest-side test mirrors.
+    """
+
+    def test_consent_pair_and_open_source_set(self):
+        # MUT:type-table — removing terms/privacy (or reordering them away
+        # from the head) reddens this assertion.
+        assert list(TYPE_FILES) == [
+            "terms",
+            "privacy",
+            "license",
+            "cla",
+            "code-of-conduct",
+            "security",
+            "contributing",
+        ]
+
+    def test_every_type_maps_to_a_meta_page(self):
+        for doc_type, rel in TYPE_FILES.items():
+            assert rel.startswith("meta/"), f"{doc_type} -> {rel}"
+            assert rel.endswith(".md"), f"{doc_type} -> {rel}"
+
+    def test_consent_pair_pages_exist_in_every_language(self):
+        """All eleven shipped languages carry both consent pages.
+
+        Skips when the real docs.celestia.world checkout is not on this
+        machine — the vendoring command needs it anyway, so the skip is a
+        local-environment fact, never a pass.
+        """
+        docs_root = Path(__file__).resolve().parents[3] / "docs.celestia.world"
+        if not (docs_root / "justfile").is_file():
+            pytest.skip(f"docs.celestia.world checkout not found at {docs_root}")
+        for doc_type in ("terms", "privacy"):
+            missing = [lang for lang in pb.ALL_LANGS if not (docs_root / "docs" / lang / TYPE_FILES[doc_type]).is_file()]
+            assert not missing, f"{doc_type} missing for {missing}"
 
 def _git(cwd: Path, *args: str) -> None:
     subprocess.run(["git", "-C", str(cwd), *args], check = True, capture_output = True, env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null"})
