@@ -1,5 +1,6 @@
 [site]
 title = "Celestia Devtools"
+logo = "https://celestia.world/logos/celestia.webp"
 description = "Mechanical discipline for developing the Celestia fleet with many concurrent AI agents"
 
 cname = "dev.docs.celestia.world"
