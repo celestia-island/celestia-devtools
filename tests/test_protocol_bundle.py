@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from celestia_devtools.doc import protocol_bundle as pb
 from celestia_devtools.doc.protocol_bundle import (TYPE_FILES, collect_languages, generate, resolve_docs_root)
+from celestia_devtools.repo.locate import sibling_candidates
 import shutil
 
 @pytest.fixture
@@ -78,8 +79,7 @@ class test_generate:
         vendor = out / "vendor"
 
         # 7 types × en (7 docs) + zh-Hans (6 docs, security missing) = 13
-        # MUT:count-and-pair — dropping a type from TYPE_FILES drops this
-        # count and the two consent-pair assertions below go red.
+        # MUT:type-table — dropping terms from TYPE_FILES makes this 11.
         assert count == 13
         # The consent pair the register gate links must vendor for BOTH
         # languages, not just the English fallback.
@@ -129,6 +129,9 @@ class test_type_table:
     def test_consent_pair_and_open_source_set(self):
         # MUT:type-table — removing terms/privacy (or reordering them away
         # from the head) reddens this assertion.
+        # MUT:privacy-path — this only pins the key order, not the mapped
+        # page, so a wrong privacy target stays green here (see the
+        # every-language test below, which is the one that catches it).
         assert list(TYPE_FILES) == [
             "terms",
             "privacy",
@@ -151,9 +154,21 @@ class test_type_table:
         machine — the vendoring command needs it anyway, so the skip is a
         local-environment fact, never a pass.
         """
-        docs_root = Path(__file__).resolve().parents[3] / "docs.celestia.world"
-        if not (docs_root / "justfile").is_file():
-            pytest.skip(f"docs.celestia.world checkout not found at {docs_root}")
+        # MUT:privacy-path — pointing privacy at meta/privacy-policy.md
+        # reddens the assertion below for all eleven languages, because this
+        # test reads the real checkout rather than the fixture. That is also
+        # why it must not skip silently in a worktree: a skip here would hide
+        # exactly the defect it exists to catch.
+        # Resolve through the same helper the command uses: a plain sibling
+        # (main checkout) and the workspace layout (``_worktree/<repo>/<slug>``
+        # → siblings under the workspace root) are different shapes, and a
+        # second hand-rolled ``parents[N]`` guess here would silently skip in
+        # every worktree while the command itself resolved fine.
+        repo_root = Path(__file__).resolve().parents[1]
+        candidates = sibling_candidates(repo_root, pb.DOCS_REPO)
+        docs_root = next((c for c in candidates if (c / pb.DOCS_MARKER).is_file()), None)
+        if docs_root is None:
+            pytest.skip(f"docs.celestia.world checkout not found in {[str(c) for c in candidates]}")
         for doc_type in ("terms", "privacy"):
             missing = [lang for lang in pb.ALL_LANGS if not (docs_root / "docs" / lang / TYPE_FILES[doc_type]).is_file()]
             assert not missing, f"{doc_type} missing for {missing}"
