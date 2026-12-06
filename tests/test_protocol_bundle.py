@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from celestia_devtools.doc import protocol_bundle as pb
 from celestia_devtools.doc.protocol_bundle import (TYPE_FILES, collect_languages, generate, resolve_docs_root)
+from celestia_devtools.repo.locate import sibling_candidates
 import shutil
 
 @pytest.fixture
@@ -26,6 +27,7 @@ def fake_docs(tmp_path):
 
     # one language missing the security doc on purpose
     (root / "docs" / "zh-Hans" / "meta" / "security.md").unlink()
+
     return root
 
 class test_resolve_docs_root:
@@ -74,11 +76,19 @@ class test_generate:
         repo = fake_docs.parent / "repo"
         out = tmp_path / "out" / "protocols"
         count = generate(repo, fake_docs, out_dir = out, verbose = False)
-
-        # 5 types × en (5 docs) + zh-Hans (4 docs, security missing) = 9
-        assert count == 9
-
         vendor = out / "vendor"
+
+        # 7 types × en (7 docs) + zh-Hans (6 docs, security missing) = 13
+        # MUT:type-table — dropping terms from TYPE_FILES makes this 11.
+        assert count == 13
+        # The consent pair the register gate links must vendor for BOTH
+        # languages, not just the English fallback.
+        for lang in ("en", "zh-Hans"):
+            for doc_type in ("terms", "privacy"):
+                assert (vendor / f"{doc_type}.{lang}.md").is_file(), (
+                    f"{doc_type}.{lang}.md is missing from the vendor tree"
+                )
+
         assert (vendor / "license.en.md").is_file()
         assert (vendor / "license.zh-Hans.md").is_file()
         assert (vendor / "security.en.md").is_file()
@@ -94,6 +104,8 @@ class test_generate:
         assert meta["license"]["en"]["file"] == "license.en.md"
         assert "zh-Hans" not in meta["security"]
         assert "lastRevised" in meta["license"]["en"]
+        assert meta["terms"]["en"]["file"] == "terms.en.md"
+        assert meta["privacy"]["zh-Hans"]["file"] == "privacy.zh-Hans.md"
 
     def test_empty_docs_yields_zero(self, tmp_path):
         root = tmp_path / "docs.celestia.world"
@@ -105,6 +117,61 @@ class test_generate:
     def test_collect_languages_orders_by_canonical_list(self, fake_docs):
         langs = collect_languages(fake_docs)
         assert langs == ["en", "zh-Hans"]
+
+class test_type_table:
+    """The type table is the contract both sides read.
+
+    The webui carries its own ``ProtocolType`` union + ``PROTOCOL_TYPES``
+    list; nothing at build time compares the two, so the shape pinned here
+    (order included) is what the chest-side test mirrors.
+    """
+
+    def test_consent_pair_and_open_source_set(self):
+        # MUT:type-table — removing terms/privacy (or reordering them away
+        # from the head) reddens this assertion.
+        # MUT:privacy-path — this only pins the key order, not the mapped
+        # page, so a wrong privacy target stays green here (see the
+        # every-language test below, which is the one that catches it).
+        assert list(TYPE_FILES) == [
+            "terms",
+            "privacy",
+            "license",
+            "cla",
+            "code-of-conduct",
+            "security",
+            "contributing",
+        ]
+
+    def test_every_type_maps_to_a_meta_page(self):
+        for doc_type, rel in TYPE_FILES.items():
+            assert rel.startswith("meta/"), f"{doc_type} -> {rel}"
+            assert rel.endswith(".md"), f"{doc_type} -> {rel}"
+
+    def test_consent_pair_pages_exist_in_every_language(self):
+        """All eleven shipped languages carry both consent pages.
+
+        Skips when the real docs.celestia.world checkout is not on this
+        machine — the vendoring command needs it anyway, so the skip is a
+        local-environment fact, never a pass.
+        """
+        # MUT:privacy-path — pointing privacy at meta/privacy-policy.md
+        # reddens the assertion below for all eleven languages, because this
+        # test reads the real checkout rather than the fixture. That is also
+        # why it must not skip silently in a worktree: a skip here would hide
+        # exactly the defect it exists to catch.
+        # Resolve through the same helper the command uses: a plain sibling
+        # (main checkout) and the workspace layout (``_worktree/<repo>/<slug>``
+        # → siblings under the workspace root) are different shapes, and a
+        # second hand-rolled ``parents[N]`` guess here would silently skip in
+        # every worktree while the command itself resolved fine.
+        repo_root = Path(__file__).resolve().parents[1]
+        candidates = sibling_candidates(repo_root, pb.DOCS_REPO)
+        docs_root = next((c for c in candidates if (c / pb.DOCS_MARKER).is_file()), None)
+        if docs_root is None:
+            pytest.skip(f"docs.celestia.world checkout not found in {[str(c) for c in candidates]}")
+        for doc_type in ("terms", "privacy"):
+            missing = [lang for lang in pb.ALL_LANGS if not (docs_root / "docs" / lang / TYPE_FILES[doc_type]).is_file()]
+            assert not missing, f"{doc_type} missing for {missing}"
 
 def _git(cwd: Path, *args: str) -> None:
     subprocess.run(["git", "-C", str(cwd), *args], check = True, capture_output = True, env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null"})
