@@ -27,6 +27,8 @@ controls matter twice over. Each negative below is a mutation control:
   it, so the shape pnpm rejects reads as two legal pins;
 * `MUT:plain-comment` — a plain scalar's trailing `# …` joins the pin;
 * `MUT:prunable-fold` — the prunable tail goes back to one line per pin;
+* `MUT:scoped-bare-name` — a pin is split with `rpartition("@")` again and two
+  scoped BARE names fold into one pseudo-line (0721 PR #83 R2);
 * `MUT:registry-failure` — a failed registry query is skipped again and the
   `ok:` line goes green over packages nobody answered for.
 
@@ -344,6 +346,53 @@ class test_check:
         # name again: `"undici@undici"` (R4 S3). Revert to the doubled form
         # and this reds.
         assert _prunable_lines({"undici", "packages/webui"}) == ['  - "packages/webui"', '  - "undici"']
+
+    def test_scoped_bare_names_do_not_collapse_into_one_pseudo_line(self):
+        # MUT:scoped-bare-name — 0721 PR #83 R2. A scoped BARE exclude entry
+        # (`@celestia-island/hikari`) has an `@` at position 0, and rpartition
+        # reads it as the separator: package `""`, "version"
+        # `"celestia-island/hikari"`. Two such names then shared the empty
+        # package and folded into ONE line whose text was
+        #   - "@celestia-island/hikari, celestia-island/tairitsu-transport"
+        # — two naked names a reader would take for prunable bare pins. Revert
+        # to the rpartition split and this reds on the exact pseudo-line.
+        lines = _prunable_lines({"@celestia-island/hikari", "@celestia-island/tairitsu-transport"})
+        assert lines == ['  - "@celestia-island/hikari"', '  - "@celestia-island/tairitsu-transport"']
+        assert not any(", celestia-island/" in line for line in lines)
+
+        # A scope pin keeps its scope AND its version: the split is on the
+        # VERSION `@`, so `@celestia-island/hikari@0.55.548` is one pin of
+        # package `@celestia-island/hikari`, never a bare-name group.
+        assert _prunable_lines({"@celestia-island/hikari@0.55.548"}) == ['  - "@celestia-island/hikari@0.55.548"']
+        # A bare name and a pin of the SAME package fold together — one
+        # package, one line — which is the fold's whole point, not a pseudo-item.
+        assert _prunable_lines({"@celestia-island/hikari@0.55.548", "@celestia-island/hikari"}) == ['  - "@celestia-island/hikari@0.55.548"']
+
+    def test_the_0721_shape_reports_the_real_prunable_names(self, tmp_path, monkeypatch):
+        # The live 0721 workspace, reshaped onto this fixture's lockfile: two
+        # bare family names (inert, hence prunable) plus one exact pin the
+        # lockfile still resolves (NOT prunable). The old split printed
+        #   - "@celestia-island/hikari, celestia-island/kirino"
+        # for the two bare names while the genuine 0.55.538 pin vanished into
+        # the same pseudo-line's "version" text.
+        workspace = (
+            "minimumReleaseAge: 1440\n"
+            "minimumReleaseAgeExclude:\n"
+            "  - '@celestia-island/hikari'\n"
+            "  - '@celestia-island/kirino'\n"
+            "  - '@celestia-island/hikari@0.55.538'\n"
+        )
+        monkeypatch.setattr(same_day_pins, "_fetch_json", _registry({"@celestia-island/hikari": {"0.55.538": OLD}, "@celestia-island/kirino": {"0.12.0": OLD}}))
+        code, lines = check(_tree(tmp_path, workspace))
+        prunable = lines[next(at for at, line in enumerate(lines) if "prunable (window closed" in line):]
+        assert code == 0
+        # Both bare names are listed, each as its own honest line...
+        assert '  - "@celestia-island/hikari"' in prunable
+        assert '  - "@celestia-island/kirino"' in prunable
+        # ...and no line splices two names together.
+        assert not any(", @celestia-island/" in line or ", celestia-island/" in line for line in prunable)
+        # The exact pin the lockfile still resolves is NOT prunable.
+        assert not any("0.55.538" in line for line in prunable)
 
     def test_prunable_lines_fold_per_package_and_keep_the_missing_block_on_top(self, tmp_path, monkeypatch):
         # MUT:prunable-fold — one combined hikari selector owns dozens of inert
