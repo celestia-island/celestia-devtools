@@ -496,10 +496,22 @@ def _prunable_lines(gone: set[str]) -> list[str]:
             lines.append(f'  - "{name}"')
             continue
 
-        shown = ", ".join(version for version in versions[:_PRUNABLE_SHOWN] if version) or "?"
-        more = len(versions) - _PRUNABLE_SHOWN
-        suffix = f" (+{more} more)" if more > 0 else ""
-        lines.append(f'  - "{name}@{shown}{suffix}"')
+        # A bare name is not a version, so it must never fold into the
+        # version slots. Grouping by the correct package name put a bare name
+        # in the same bucket as its exact pins, where the empty version slot
+        # vanished behind the `if version` filter — the bare name disappeared
+        # from the prunable tail entirely (and `(+N more)` counted it).
+        # MUT:bare-name-folded-into-versions and MUT:bare-name-counted redden
+        # the width assertions in the printer's tests.
+        bare = "" in versions
+        versions = [version for version in versions if version]
+        if versions:
+            shown = ", ".join(versions[:_PRUNABLE_SHOWN])
+            more = len(versions) - _PRUNABLE_SHOWN
+            suffix = f" (+{more} more)" if more > 0 else ""
+            lines.append(f'  - "{name}@{shown}{suffix}"')
+        if bare:
+            lines.append(f'  - "{name}"')
 
     return lines
 
