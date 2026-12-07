@@ -365,9 +365,13 @@ class test_check:
         # MUT:name-guard-removed reds the pseudo-line this note replaces;
         # package `@celestia-island/hikari`, never a bare-name group.
         assert _prunable_lines({"@celestia-island/hikari@0.55.548"}) == ['  - "@celestia-island/hikari@0.55.548"']
-        # A bare name and a pin of the SAME package fold together — one
-        # package, one line — which is the fold's whole point, not a pseudo-item.
-        assert _prunable_lines({"@celestia-island/hikari@0.55.548", "@celestia-island/hikari"}) == ['  - "@celestia-island/hikari@0.55.548"']
+        # A bare name and a pin of the SAME package print as two lines: the
+        # bare name is NOT a version and must stay visible next to the exact
+        # pins (MUT:bare-name-folded-into-versions reddens this).
+        assert _prunable_lines({"@celestia-island/hikari@0.55.548", "@celestia-island/hikari"}) == [
+            '  - "@celestia-island/hikari@0.55.548"',
+            '  - "@celestia-island/hikari"',
+        ]
 
     def test_the_0721_shape_reports_the_real_prunable_names(self, tmp_path, monkeypatch):
         # The live 0721 workspace, reshaped onto this fixture's lockfile: two
