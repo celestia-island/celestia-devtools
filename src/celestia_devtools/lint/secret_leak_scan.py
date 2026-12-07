@@ -69,6 +69,7 @@ import hashlib
 import json
 import os
 import re
+import stat as stat_mod
 import subprocess
 import sys
 import tempfile
@@ -184,8 +185,10 @@ def load_table(path: Path, *, required: bool = True, allow_insecure: bool = Fals
             if (not isinstance(n, int)) or isinstance(n, bool):
                 raise table_error(f"{path} has a malformed prefix n under {entry['label']!r}")
 
-            if not isinstance(item.get("fp"), str) or not item["fp"]:
-                raise table_error(f"{path} has a malformed prefix fp under {entry['label']!r}")
+            pfp = item.get("fp")
+
+            if (not isinstance(pfp, str)) or (not re.fullmatch(r"[0-9a-f]{64}", pfp)):
+                raise table_error(f"{path} has a malformed prefix fp under {entry['label']!r} (want 64 lowercase hex)")
 
     return data
 
@@ -210,7 +213,15 @@ def read_secret(args: argparse.Namespace) -> bytes:
     if args.from_file:
         source = Path(args.from_file)
 
-        if (source.stat().st_mode & 0o077) and not sys.stdin.isatty():
+        try:
+            mode = source.stat().st_mode
+        except OSError as exc:
+            raise usage_error(f"--from-file {args.from_file}: {exc.strerror}")
+
+        if not stat_mod.S_ISREG(mode):
+            raise usage_error(f"--from-file {args.from_file}: not a regular file")
+
+        if (mode & 0o077) and not sys.stdin.isatty():
             print(f"warning: {args.from_file} is group/world readable", file = sys.stderr)
 
         raw = source.read_bytes()
@@ -250,7 +261,11 @@ def derived_variants(token: bytes) -> list[bytes]:
     return out
 
 def iter_files(targets: list[str], exclude: list[str]) -> list[Path]:
-    skip_re = [re.compile(rx) for rx in exclude]
+    try:
+        skip_re = [re.compile(rx) for rx in exclude]
+    except re.error as exc:
+        raise usage_error(f"--exclude {exc.pattern!r}: {exc.msg}")
+
     out: list[Path] = []
 
     for target in targets:
@@ -272,6 +287,11 @@ def iter_files(targets: list[str], exclude: list[str]) -> list[Path]:
                 candidate = Path(dirpath) / filename
 
                 if any(rx.search(str(candidate)) for rx in skip_re):
+                    continue
+
+                if not candidate.is_file():
+                    # fifos/devices would block read_bytes() forever; a dead
+                    # symlink is unreadable anyway - both are skipped
                     continue
 
                 out.append(candidate)
@@ -299,21 +319,26 @@ def token_views(token: bytes) -> list[bytes]:
     (a run keeps its / and = so destructive sub-splitting cannot break it)."""
     views = [token]
     decoded = unquote_to_bytes(token)
+    bases = [token]
 
     if decoded != token:
         views.append(decoded)
+        bases.append(decoded)
 
-    for run_match in B64_RUN_RE.finditer(token):
-        run = run_match.group(0)
+    # harvest base64 runs from BOTH views so a run whose +/- / are
+    # percent-encoded inside the raw token still decodes
+    for base in bases:
+        for run_match in B64_RUN_RE.finditer(base):
+            run = run_match.group(0)
 
-        if (len(run) % 4) == 0:
-            try:
-                b64 = base64.b64decode(run, validate = True)
-            except Exception:
-                continue
+            if (len(run) % 4) == 0:
+                try:
+                    b64 = base64.b64decode(run, validate = True)
+                except Exception:
+                    continue
 
-            if b64:
-                views.append(b64)
+                if b64:
+                    views.append(b64)
 
     return views
 
@@ -401,6 +426,9 @@ def cmd_register(args: argparse.Namespace) -> int:
     table = load_table(path, required = False)
     value = read_secret(args)
     label = args.label.strip()
+
+    if len(value) < 6:
+        raise usage_error("secret must be at least 6 bytes (short secrets turn the window scan into a false-positive storm)")
 
     if not label:
         raise usage_error("label must be a non-empty name")
@@ -523,7 +551,12 @@ def selftest() -> int:
         def run(argv: list[str], stdin: bytes | None = None, table: Path = table_a) -> tuple[int, str]:
             env = os.environ.copy()
             env[TABLE_ENV] = str(table)
-            proc = subprocess.run([sys.executable, str(Path(__file__)), *argv], input = stdin, capture_output = True, env = env)
+
+            try:
+                proc = subprocess.run([sys.executable, str(Path(__file__)), *argv], input = stdin, capture_output = True, env = env, timeout = 60)
+            except subprocess.TimeoutExpired:
+                return 124, "TIMEOUT (a scan hung - fail loudly)"
+
             return proc.returncode, (proc.stdout + proc.stderr).decode("utf-8", "replace")
 
         rc, out = run(["register", "--label", "t-root", "--prefix", "10"], stdin = secret + b"\n")
@@ -584,8 +617,9 @@ def selftest() -> int:
         rc, _ = run(["scan", str(spaced_bare)])
         ok(rc == 0, "same spaced value unquoted -> not caught (documented boundary)")
 
-        # MUT:subtoken-split - dropping the SUBTOKEN_SPLIT/PCT_ESCAPE emission in
-        # token_candidates reds all three DSN/pct assertions below
+        # The SUBTOKEN_SPLIT/PCT_ESCAPE machinery feeds prefix candidates only
+        # (DSN whole-matching lives in the window views above), so no mutation
+        # of it can red the DSN assertions below - they are window-arm hits.
         dsn_raw = root / "dsn-raw.txt"
         dsn_raw.write_text("POSTGRES_DSN=postgresql://app:probeTokenAlpha9@db/x\n")
         rc, out = run(["scan", str(dsn_raw)])
@@ -602,9 +636,10 @@ def selftest() -> int:
         rc, _ = run(["scan", str(url_pos)])
         ok(rc == 1, "url-encoded whole-token value -> rc 1")
 
-        # MUT:window-view - removing a token view or the window scan in
-        # window_label reds all five assertions below (delimiters inside the
-        # secret defeat split-based matching; only windows survive them)
+        # MUT:window-view - killing window_label reds the window-only arms
+        # (delimiter / pct-delimiter / b64-embedded + labelled twins and the
+        # quoted arms); plain-DSN / pct-DSN / url-token survive via whole-token
+        # views, which is why those assertions are NOT in this anchor
         run(["register", "--label", "t-delims"], stdin = b"delim/it:ed=sec\n")
         dsn_delim = root / "dsn-delims.txt"
         dsn_delim.write_text("DATABASE_URL=postgresql://app:delim/it:ed=sec@db/prod\n")
@@ -623,6 +658,11 @@ def selftest() -> int:
         rc, _ = run(["scan", str(b64_embedded)])
         ok(rc == 1, "base64-encoded secret embedded in a DSN -> rc 1")
 
+        pct_b64 = root / "pct-b64.txt"
+        pct_b64.write_text("URL=postgres://app:%2B%2F%2F%2BYWIxMg%3D%3D@db/x\n")
+        rc, _ = run(["scan", str(pct_b64)])
+        ok(rc == 1, "percent-encoded base64 run inside a DSN -> rc 1")
+
         # MUT:quoted-backref - reverting the two-branch quote regex reds the
         # apostrophe assertions below (this fixture is the single-quote branch;
         # whole-token candidates cannot satisfy it)
@@ -635,8 +675,6 @@ def selftest() -> int:
 
         # MUT:plaintext-row - persisting the raw value reds the plaintext
         # assertions above; this is the row the PR table names
-        # (MUT:prefix-branch and MUT:b64-arm anchor their rows at the fixtures
-        # below: "registered prefix leak" and "base64 leak")
         # same secret on two lines -> two hits (per-line dedupe)
         multiline = root / "multiline.txt"
         multiline.write_text("probeTokenAlpha9 here\nand probeTokenAlpha9 there\n")
@@ -651,13 +689,28 @@ def selftest() -> int:
         hex64 = "a" * 64
         m_null = '{"version":1,"algo":"sha256","entries":[{"label":"x","len":5,"fp":"' + hex64 + '","prefixes":null}]}'
         m_nstr = '{"version":1,"algo":"sha256","entries":[{"label":"x","len":5,"fp":"' + hex64 + '","prefixes":[{"n":"zz","fp":"b"}]}]}'
-        fixtures = [("m-prefixes-null", m_null), ("m-entries-missing", '{"version":1,"algo":"sha256"}'), ("m-entries-int", '{"version":1,"algo":"sha256","entries":5}'), ("m-prefix-n-str", m_nstr), ("m-no-fp", '{"version":1,"algo":"sha256","entries":[{"label":"x","len":5}]}')]
+        fixtures = [("m-prefixes-null", m_null, "malformed prefixes"), ("m-entries-missing", '{"version":1,"algo":"sha256"}', "has no usable entries list"), ("m-entries-int", '{"version":1,"algo":"sha256","entries":5}', "has no usable entries list"), ("m-prefix-n-str", m_nstr, "malformed prefix n"), ("m-no-fp", '{"version":1,"algo":"sha256","entries":[{"label":"x","len":5}]}', "malformed fp")]
 
-        for name, payload in fixtures:
+        for name, payload, want in fixtures:
             bad = root / (name + ".json")
             bad.write_text(payload)
-            rc, _ = run(["scan", str(clean), "--table", str(bad)])
-            ok(rc == 3, f"malformed table {name} -> rc 3")
+            os.chmod(bad, 0o600)
+            # 0600 on purpose: the mode gate must not shadow the entries
+            # validation, so the assertion binds the intended branch by text
+            rc, out = run(["scan", str(clean), "--table", str(bad)])
+            ok((rc == 3) and (want in out), f"malformed table {name} -> rc 3 via {want!r}")
+
+        upper = root / "upper-fp.json"
+        upper.write_text('{"version":1,"algo":"sha256","entries":[{"label":"x","len":8,"fp":"' + ("A" * 64) + '","prefixes":[]}]}')
+        os.chmod(upper, 0o600)
+        rc, _ = run(["scan", str(clean), "--table", str(upper)])
+        ok(rc == 3, "uppercase whole fp -> rc 3 (strictness pin)")
+
+        pfx_bad = root / "pfx-badfp.json"
+        pfx_bad.write_text('{"version":1,"algo":"sha256","entries":[{"label":"x","len":8,"fp":"' + hex64 + '","prefixes":[{"n":6,"fp":"' + ("B" * 64) + '"}]}]}')
+        os.chmod(pfx_bad, 0o600)
+        rc, _ = run(["scan", str(clean), "--table", str(pfx_bad)])
+        ok(rc == 3, "garbage prefix fp -> rc 3")
 
         # remove is case-insensitive (register uniqueness is casefolded)
         run(["register", "--label", "Foo", "--table", str(table_b)], stdin = other + b"\n")
@@ -712,6 +765,35 @@ def selftest() -> int:
 
         rc, _ = run(["register", "--label", "t-short", "--prefix", "6"], stdin = b"abc\n")
         ok(rc == 2, "prefix on a 3-byte secret -> rc 2")
+
+        # MUT:fail-closed-io - dropping the regular-file gate in iter_files or
+        # the usage_error wrapping in read_secret reds the assertions below
+        # (round-3 R8: these paths tracebacked with rc 1 = "hits", and a fifo
+        # in a scanned tree hung the scan forever)
+        rc, _ = run(["register", "--label", "t-3b"], stdin = b"abc\n")
+        ok(rc == 2, "3-byte secret refused outright -> rc 2")
+
+        rc, out = run(["register", "--label", "t-d1", "--from-file", str(root)])
+        ok(rc == 2, "from-file on a directory -> rc 2")
+
+        rc, out = run(["register", "--label", "t-d2", "--from-file", str(root / "absent-sec.txt")])
+        ok(rc == 2, "from-file missing -> rc 2")
+
+        secpipe = root / "secpipe"
+        os.mkfifo(secpipe)
+        rc, out = run(["register", "--label", "t-d3", "--from-file", str(secpipe)])
+        ok(rc == 2, "from-file on a fifo -> rc 2")
+
+        rc, out = run(["scan", str(clean), "--exclude", "["])
+        ok(rc == 2, "bad --exclude regex -> rc 2")
+
+        run(["register", "--label", "t-fifo"], stdin = b"fifoTreeLeak77\n")
+        fifo_dir = root / "tree"
+        fifo_dir.mkdir()
+        (fifo_dir / "real.txt").write_text("secret fifoTreeLeak77 here\n")
+        os.mkfifo(fifo_dir / "pipe")
+        rc, out = run(["scan", str(fifo_dir)])
+        ok((rc == 1) and ("t-fifo" in out), f"fifo in tree skipped, leak still found (rc={rc})")
 
         prefix_leak = root / "prefix.txt"
         prefix_leak.write_text("the log only shows probeToken then truncates\n")

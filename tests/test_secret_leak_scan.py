@@ -11,7 +11,7 @@ from pathlib import Path
 from celestia_devtools.lint import secret_leak_scan as sls
 
 MODULE = Path(sls.__file__)
-EXPECTED_SELFTEST_ASSERTIONS = 62
+EXPECTED_SELFTEST_ASSERTIONS = 71
 
 def test_selftest_passes():
     proc = subprocess.run([sys.executable, str(MODULE), "--selftest"], capture_output = True, text = True)
