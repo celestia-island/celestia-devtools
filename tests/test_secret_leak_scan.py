@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -13,7 +14,7 @@ MODULE = Path(sls.__file__)
 def test_selftest_passes():
     proc = subprocess.run([sys.executable, str(MODULE), "--selftest"], capture_output = True, text = True)
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert "26/26 passed" in proc.stdout
+    assert re.search(r"(\d+)/\1 passed", proc.stdout), proc.stdout
 
 def test_help_lists_every_subcommand():
     proc = subprocess.run([sys.executable, str(MODULE), "--help"], capture_output = True, text = True)

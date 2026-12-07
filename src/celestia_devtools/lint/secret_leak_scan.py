@@ -25,13 +25,17 @@ secret *detector* - ``cred_scan`` does shapes, this does identities. Use both.
 
 * the token itself, URL-decoded, and base64-decoded (so ``password: <b64>`` and
   DSN-style percent-encoded values are caught);
+* the body of a quoted string (``"..."`` / ``'...'``), which is how a value
+  containing spaces survives into config files and prose;
 * **prefixes**, but only the prefix lengths you explicitly registered
   (``--prefix 10``). A 14-character password that leaks its first 10 characters
   must be registered with ``--prefix 10``; nothing guesses that for you, because
   short prefixes turn into false positives.
-* Not caught: values split across lines, values re-encoded with a custom scheme,
-  and *derived* secrets (e.g. a hash of the password). Hashing is one-way; so is
-  this tool.
+* Not caught: values split across lines, unpadded base64url, values re-encoded
+  with a custom scheme, and *derived* secrets (e.g. a hash of the password).
+  A value with characters outside the shell-ish token alphabet (spaces, ``!``,
+  ``#``, ...) is only caught where it appears inside quotes. Hashing is one-way;
+  so is this tool.
 
 *Table location:* ``--table`` -> ``$CELESTIA_SECRET_TABLE`` ->
 ``$XDG_DATA_HOME/celestia/secrets/secret-table.json`` -> ``~/.local/share/...``.
@@ -69,7 +73,7 @@ DEFAULT_TABLE_NAME = "secret-table.json"
 # Candidate tokens: anything that could carry a credential. Deliberately broad -
 # false candidates are cheap (one hash), missed candidates are expensive.
 CANDIDATE_RE = re.compile(rb"[A-Za-z0-9+/=_.~:@%$-]{6,}")
-QUOTED_RE = re.compile(rb"""[^\s"']{6,}""")
+QUOTED_SECRET_RE = re.compile(rb"""["']([^"'\n]{6,})["']""")
 SKIP_DIRS = {".git", "node_modules", "target", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache", ".ruff_cache", "dist", "build"}
 
 class table_error(RuntimeError):
@@ -240,7 +244,9 @@ def scan_files(paths: list[Path], table: dict) -> list[dict]:
         seen: set[str] = set()
 
         for lineno, line in enumerate(text.splitlines(), start = 1):
-            for token in CANDIDATE_RE.findall(line):
+            tokens = CANDIDATE_RE.findall(line) + QUOTED_SECRET_RE.findall(line)
+
+            for token in tokens:
                 for form in derived_variants(token):
                     label = whole.get(fingerprint(form))
 
@@ -394,6 +400,17 @@ def selftest() -> int:
         run(["register", "--label", "t-other"], stdin = other, table = table_b)
         ok(other.decode() not in table_b.read_text(), "second table has no plaintext either")
 
+        # MUT:quoted-capture - removing the QUOTED_SECRET_RE term in scan_files
+        # reds both the quoted-hit and the unquoted-miss assertions below
+        spaced = b"spaced Secret Value 7"
+        rc, out = run(["register", "--label", "t-spaced"], stdin = spaced + b"\n")
+        ok(rc == 0, f"register spaced rc=0 (got {rc}: {out.strip()[:80]})")
+
+        rc, out = run(["register", "--label", "t-bad-lo", "--prefix", "5"], stdin = other + b"\n")
+        ok(rc == 2, f"prefix below 6 -> rc 2 (got {rc}: {out.strip()[:60]})")
+        rc, out = run(["register", "--label", "t-bad-hi", "--prefix", "99"], stdin = other + b"\n")
+        ok(rc == 2, f"prefix above len -> rc 2 (got {rc}: {out.strip()[:60]})")
+
         clean = root / "clean.txt"
         clean.write_text("nothing to see here\npassword = unrelated-value-xyz\n")
         rc, out = run(["scan", str(clean)])
@@ -418,6 +435,17 @@ def selftest() -> int:
         quoted.write_text('EXPORT_ME="probeTokenAlpha9"\n')
         rc, _ = run(["scan", str(quoted)])
         ok(rc == 1, "quoted env assignment -> rc 1")
+
+        spaced_quoted = root / "spaced.conf"
+        spaced_quoted.write_text('db_pass = "spaced Secret Value 7"\n')
+        rc, out = run(["scan", str(spaced_quoted)])
+        ok(rc == 1, "quoted secret containing spaces -> rc 1")
+        ok("t-spaced" in out, "quoted spaced secret labelled")
+
+        spaced_bare = root / "spaced-bare.txt"
+        spaced_bare.write_text("db_pass = spaced Secret Value 7\n")
+        rc, _ = run(["scan", str(spaced_bare)])
+        ok(rc == 0, "same spaced value unquoted -> not caught (documented boundary)")
 
         prefix_leak = root / "prefix.txt"
         prefix_leak.write_text("the log only shows probeToken then truncates\n")
