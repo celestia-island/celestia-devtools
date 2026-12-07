@@ -501,7 +501,8 @@ def _prunable_lines(gone: set[str]) -> list[str]:
         # in the same bucket as its exact pins, where the empty version slot
         # vanished behind the `if version` filter — the bare name disappeared
         # from the prunable tail entirely (and `(+N more)` counted it).
-        # MUT:bare-name-folded-into-versions reddens the width matrix.
+        # MUT:bare-name-folded-into-versions and MUT:bare-name-counted redden
+        # the width assertions in the printer's tests.
         bare = "" in versions
         versions = [version for version in versions if version]
         if versions:

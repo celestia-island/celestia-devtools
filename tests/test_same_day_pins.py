@@ -372,6 +372,14 @@ class test_check:
             '  - "@celestia-island/hikari@0.55.548"',
             '  - "@celestia-island/hikari"',
         ]
+        # The `(+N more)` count must exclude the bare name too: with nine
+        # exact pins and a bare name, five print and four are counted — the
+        # bare name is a separate line, never a version (MUT:bare-name-counted).
+        pkg = "@celestia-island/hikari"
+        assert _prunable_lines({pkg} | {f"{pkg}@0.0.{i}" for i in range(9)}) == [
+            '  - "@celestia-island/hikari@0.0.0, 0.0.1, 0.0.2, 0.0.3, 0.0.4 (+4 more)"',
+            '  - "@celestia-island/hikari"',
+        ]
 
     def test_the_0721_shape_reports_the_real_prunable_names(self, tmp_path, monkeypatch):
         # The live 0721 workspace, reshaped onto this fixture's lockfile: two
