@@ -362,6 +362,7 @@ class test_check:
 
         # A scope pin keeps its scope AND its version: the split is on the
         # VERSION `@`, so `@celestia-island/hikari@0.55.548` is one pin of
+        # MUT:name-guard-removed reds the pseudo-line this note replaces;
         # package `@celestia-island/hikari`, never a bare-name group.
         assert _prunable_lines({"@celestia-island/hikari@0.55.548"}) == ['  - "@celestia-island/hikari@0.55.548"']
         # A bare name and a pin of the SAME package fold together — one
