@@ -23,31 +23,35 @@ secret *detector* - ``cred_scan`` does shapes, this does identities. Use both.
 
 *What it can and cannot see.* Matched forms per candidate token:
 
-* the token itself, URL-decoded, and base64-decoded (so ``password: <b64>`` and
-  DSN-style percent-encoded values are caught);
-* the body of a quoted string (``"..."`` / ``'...'``), which is how a value
-  containing spaces survives into config files and prose;
+* the token itself, URL-decoded, and base64-decoded;
+* tokens are additionally **split at ``/ : @ $ =`` and at percent-escapes**, so
+  a value inside a connection string is caught both plain
+  (``postgres://app:<secret>@db/x``) and percent-encoded (``...<secret>%21@...``);
+* the body of a quoted string (``"..."`` / ``'...'``, closed by the same quote
+  char), which is how a value containing spaces or quotes survives into config
+  files and prose; YAML doubled-apostrophe escaping (``'it''s'``) is NOT
+  supported;
 * **prefixes**, but only the prefix lengths you explicitly registered
-  (``--prefix 10``). A 14-character password that leaks its first 10 characters
-  must be registered with ``--prefix 10``; nothing guesses that for you, because
-  short prefixes turn into false positives.
+  (``--prefix 10``). A prefix fires on ANY token starting with those bytes
+  (including longer unrelated tokens) and counts raw bytes (spaces included),
+  so it is an opt-in trade: recall against false positives.
 * Not caught: values split across lines, unpadded base64url, values re-encoded
   with a custom scheme, and *derived* secrets (e.g. a hash of the password).
-  A value with characters outside the shell-ish token alphabet (spaces, ``!``,
-  ``#``, ...) is only caught where it appears inside quotes. Hashing is one-way;
-  so is this tool.
+  Hashing is one-way; so is this tool.
 
 *Table location:* ``--table`` -> ``$CELESTIA_SECRET_TABLE`` ->
 ``$XDG_DATA_HOME/celestia/secrets/secret-table.json`` -> ``~/.local/share/...``.
 The directory is created 0700 and the file 0600. There is **no shared or
 committed table** by design: a table is a per-user asset, and a checked-in table
-would turn a public repository into a "is X one of our secrets" oracle. If you
-want two of your own machines to share one, copy the file; do not publish it.
+would turn a public repository into a "is X one of our secrets" oracle. **Any
+fingerprint table confirms offline guesses - that is its function - so register
+only high-entropy secrets**, keep the file 0600 and off shared paths, and copy
+it between your own machines instead of publishing it.
 
 *Opt-in:* nothing runs automatically. Wire ``scan --staged`` into a git hook or a
 CI job if you want it enforced on your own tree.
 
-Exit codes: 0 clean / 1 hits / 2 usage / 3 no usable table / 4 insecure table.
+Exit codes: 0 clean / 1 hits / 2 usage / 3 no usable table (missing or insecure mode).
 """
 
 from __future__ import annotations
@@ -66,14 +70,26 @@ from urllib.parse import unquote_to_bytes
 
 VERSION = 1
 ALGO = "sha256"
-FP_HEX = 32  # 128 bits of the digest: collision-free for this purpose, still not invertible
+FP_HEX = 64  # full sha256 hex. A fingerprint table always confirms offline
+# guesses (see the table-location note above); truncation would only make
+# accidental collisions thinkable, so keep the whole digest.
 TABLE_ENV = "CELESTIA_SECRET_TABLE"
 DEFAULT_TABLE_NAME = "secret-table.json"
 
 # Candidate tokens: anything that could carry a credential. Deliberately broad -
 # false candidates are cheap (one hash), missed candidates are expensive.
 CANDIDATE_RE = re.compile(rb"[A-Za-z0-9+/=_.~:@%$-]{6,}")
-QUOTED_SECRET_RE = re.compile(rb"""["']([^"'\n]{6,})["']""")
+# same-char closing via backreference: "pa'ss word99" keeps its apostrophe
+# two branches (body excludes only its own opener): a double-quoted value keeps
+# its apostrophes and vice versa; YAML doubled apostrophes stay unsupported
+QUOTED_SECRET_RE = re.compile(rb""""([^"\n]+?)"|'([^'\n]+?)'""")
+# Structural delimiters inside a candidate token: DSN/URL punctuation. The whole
+# token stays a candidate (so base64 with / and = still decodes), and each split
+# part becomes an extra candidate - additional candidates can only turn misses
+# into hits, never the reverse. Percent-escapes split too, so ``secret%21`` and
+# ``%70secret``-style embeds surface as the bare value.
+SUBTOKEN_SPLIT_RE = re.compile(rb"[/:@$=]+")
+PCT_ESCAPE_RE = re.compile(rb"%[0-9a-fA-F]{2}")
 SKIP_DIRS = {".git", "node_modules", "target", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache", ".ruff_cache", "dist", "build"}
 
 class table_error(RuntimeError):
@@ -131,15 +147,31 @@ def load_table(path: Path, *, required: bool = True, allow_insecure: bool = Fals
         raise table_error(f"{path} is not a {ALGO} secret table (version {VERSION})")
 
     data.setdefault("entries", [])
+
+    for entry in data["entries"]:
+        if (not isinstance(entry, dict)) or (not isinstance(entry.get("label"), str)) or (not entry["label"]):
+            raise table_error(f"{path} has a malformed entry (missing label)")
+
+        if (not isinstance(entry.get("fp"), str)) or (not entry["fp"]):
+            raise table_error(f"{path} has a malformed entry for {entry['label']!r} (missing fp)")
+
+        for item in entry.get("prefixes", []):
+            if (not isinstance(item, dict)) or ("n" not in item) or ("fp" not in item):
+                raise table_error(f"{path} has a malformed prefix entry under {entry['label']!r}")
+
     return data
 
 def save_table(path: Path, table: dict) -> None:
+    created = not path.parent.exists()
     path.parent.mkdir(parents = True, exist_ok = True)
 
-    try:
-        os.chmod(path.parent, 0o700)
-    except OSError:
-        pass
+    if created:
+        # tighten only a directory this call introduced; never re-permission a
+        # caller-owned directory that already exists
+        try:
+            os.chmod(path.parent, 0o700)
+        except OSError:
+            pass
 
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(table, indent = 2, sort_keys = True) + "\n", encoding = "utf-8")
@@ -148,7 +180,12 @@ def save_table(path: Path, table: dict) -> None:
 
 def read_secret(args: argparse.Namespace) -> bytes:
     if args.from_file:
-        raw = Path(args.from_file).read_bytes()
+        source = Path(args.from_file)
+
+        if (source.stat().st_mode & 0o077) and not sys.stdin.isatty():
+            print(f"warning: {args.from_file} is group/world readable", file = sys.stderr)
+
+        raw = source.read_bytes()
     else:
         if sys.stdin.isatty():
             raise usage_error("no secret on stdin; pipe it (echo -n ... | register) or use --from-file")
@@ -192,7 +229,9 @@ def iter_files(targets: list[str], exclude: list[str]) -> list[Path]:
         root = Path(target)
 
         if root.is_file():
-            out.append(root)
+            if not any(rx.search(str(root)) for rx in skip_re):
+                out.append(root)
+
             continue
 
         if not root.is_dir():
@@ -224,6 +263,17 @@ def build_index(table: dict) -> tuple[dict[str, str], dict[tuple[int, str], str]
 
     return whole, prefixes
 
+def token_candidates(token: bytes) -> list[bytes]:
+    """Whole token + delimiter-split parts + percent-escape-split parts."""
+    parts = [q for q in SUBTOKEN_SPLIT_RE.split(token) if len(q) >= 6]
+    out = list(parts)
+    out.append(token)
+
+    for part in parts:
+        out.extend(q for q in PCT_ESCAPE_RE.split(part) if len(q) >= 6)
+
+    return out
+
 def scan_files(paths: list[Path], table: dict) -> list[dict]:
     whole, prefixes = build_index(table)
 
@@ -244,24 +294,25 @@ def scan_files(paths: list[Path], table: dict) -> list[dict]:
         seen: set[str] = set()
 
         for lineno, line in enumerate(text.splitlines(), start = 1):
-            tokens = CANDIDATE_RE.findall(line) + QUOTED_SECRET_RE.findall(line)
+            tokens = CANDIDATE_RE.findall(line)
+            tokens+= [q.group(1) or q.group(2)for q in QUOTED_SECRET_RE.finditer(line)if len(q.group(1) or q.group(2)) >= 6]
 
             for token in tokens:
-                for form in derived_variants(token):
-                    label = whole.get(fingerprint(form))
+                for candidate in token_candidates(token):
+                    for form in derived_variants(candidate):
+                        label = whole.get(fingerprint(form))
 
-                    if label is None:
-                        for (n, fp), plabel in prefixes.items():
-                            if (len(form) >= n) and (fingerprint(form, n) == fp):
-                                label = plabel
-                                break
+                        if label is None:
+                            for (n, fp), plabel in prefixes.items():
+                                if (len(form) >= n) and (fingerprint(form, n) == fp):
+                                    label = plabel
+                                    break
 
-                    if (label is None) or (label in seen):
-                        continue
+                        if (label is None) or (label in seen):
+                            continue
 
-                    seen.add(label)
-                    hits.append({"path": str(path), "line": lineno, "label": label})
-                    break
+                        seen.add(label)
+                        hits.append({"path": str(path), "line": lineno, "label": label})
 
     return hits
 
@@ -271,18 +322,24 @@ def cmd_register(args: argparse.Namespace) -> int:
     value = read_secret(args)
     label = args.label
 
-    if any(entry["label"] == label for entry in table["entries"]):
+    if not label.strip():
+        raise usage_error("label must be a non-empty name")
+
+    if any(entry["label"].casefold() == label.casefold() for entry in table["entries"]):
         raise usage_error(f"label {label!r} already registered; remove it first or pick another")
 
     prefixes = []
 
     for n in args.prefix or []:
+        if len(value) < 6:
+            raise usage_error(f"secret is {len(value)} bytes; only secrets of 6+ bytes can carry a prefix")
+
         if (n < 6) or (n > len(value)):
             raise usage_error(f"--prefix {n}: must be 6..{len(value)}")
 
         prefixes.append({"n": n, "fp": fingerprint(value, n)})
 
-    table["entries"].append({"label": label, "added": time.strftime("%Y-%m-%d"), "len": len(value), "fp": fingerprint(value), "prefixes": prefixes, "sources": ["file" if args.from_file else "stdin"]})
+    table["entries"].append({"label": label, "added": time.strftime("%Y-%m-%d"), "fp": fingerprint(value), "prefixes": prefixes})
     save_table(path, table)
     print(f"registered {label!r} (len={len(value)}, prefixes={[p['n'] for p in prefixes]}) -> {path}")
     return 0
@@ -306,7 +363,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
 
 def cmd_list(args: argparse.Namespace) -> int:
     path = resolve_table(args.table)
-    table = load_table(path, required = False)
+    table = load_table(path, required = True)
 
     if args.json:
         print(json.dumps(table, indent = 2, sort_keys = True))
@@ -316,7 +373,7 @@ def cmd_list(args: argparse.Namespace) -> int:
 
     for entry in table["entries"]:
         prefixes = ",".join(str(p["n"]) for p in entry.get("prefixes", [])) or "-"
-        print(f"  {entry['label']:<28} len={entry['len']:<4} added={entry['added']} prefixes={prefixes}")
+        print(f"  {entry['label']:<28} added={entry['added']} prefixes={prefixes}")
 
     if not table["entries"]:
         print("  (empty)")
@@ -446,6 +503,68 @@ def selftest() -> int:
         spaced_bare.write_text("db_pass = spaced Secret Value 7\n")
         rc, _ = run(["scan", str(spaced_bare)])
         ok(rc == 0, "same spaced value unquoted -> not caught (documented boundary)")
+
+        # MUT:subtoken-split - dropping the SUBTOKEN_SPLIT/PCT_ESCAPE emission in
+        # token_candidates reds all three DSN/pct assertions below
+        dsn_raw = root / "dsn-raw.txt"
+        dsn_raw.write_text("POSTGRES_DSN=postgresql://app:probeTokenAlpha9@db/x\n")
+        rc, out = run(["scan", str(dsn_raw)])
+        ok(rc == 1, "plain secret inside a DSN -> rc 1")
+        ok("t-root" in out, "DSN secret labelled")
+
+        dsn_pct = root / "dsn-pct.txt"
+        dsn_pct.write_text("DATABASE_URL=postgresql://app:probeTokenAlpha9%21@db/x\n")
+        rc, _ = run(["scan", str(dsn_pct)])
+        ok(rc == 1, "percent-encoded secret inside a DSN -> rc 1")
+
+        url_pos = root / "url-enc.txt"
+        url_pos.write_text("pw = %70robeTokenAlpha9\n")
+        rc, _ = run(["scan", str(url_pos)])
+        ok(rc == 1, "url-encoded whole-token value -> rc 1")
+
+        # MUT:quoted-backref - reverting the two-branch quote regex reds the
+        # apostrophe-in-double-quotes assertion below
+        run(["register", "--label", "t-apos"], stdin = b"pa'ss word99\n")
+        apos = root / "apos.conf"
+        apos.write_text('db_pass = "pa\'ss word99"\n')
+        rc, out = run(["scan", str(apos)])
+        ok(rc == 1, "double-quoted value containing apostrophes -> rc 1")
+        ok("t-apos" in out, "apostrophe secret labelled")
+
+        malformed = root / "malformed.json"
+        malformed.write_text('{"version": 1, "algo": "sha256", "entries": [{"label": "x"}]}')
+        rc, _ = run(["scan", str(clean), "--table", str(malformed)])
+        ok(rc == 3, "malformed table entry -> rc 3 (no traceback)")
+
+        rc, _ = run(["register", "--label", ""], stdin = other + b"\n")
+        ok(rc == 2, "empty label -> rc 2")
+        rc, _ = run(["register", "--label", "T-ROOT"], stdin = other + b"\n")
+        ok(rc == 2, "case-variant duplicate label -> rc 2")
+
+        rc, _ = run(["scan", str(leak), "--exclude", "leak"])
+        ok(rc == 0, "--exclude applies to explicitly named files too")
+
+        loose = root / "loose-secret.txt"
+        loose.write_text("probeTokenAlpha9")
+        loose.chmod(0o644)
+        rc, out = run(["register", "--label", "t-loose", "--from-file", str(loose)])
+        ok((rc == 0) and ("readable" in out), "0644 --from-file -> rc 0 with warning")
+
+        rc, _ = run(["list", "--table", str(root / "absent.json")])
+        ok(rc == 3, "list on missing table -> rc 3")
+
+        fresh_dir = root / "brand" / "new"
+        rc, _ = run(["register", "--label", "t-fresh", "--table", str(fresh_dir / "t.json")], stdin = other + b"\n")
+        ok((rc == 0) and ((fresh_dir.stat().st_mode & 0o777) == 0o700), "created parent dir tightened to 0700")
+
+        pre = root / "pre-existing"
+        pre.mkdir()
+        pre.chmod(0o755)
+        rc, _ = run(["register", "--label", "t-pre", "--table", str(pre / "t.json")], stdin = other + b"\n")
+        ok((rc == 0) and ((pre.stat().st_mode & 0o777) == 0o755), "pre-existing parent dir left alone")
+
+        rc, _ = run(["register", "--label", "t-short", "--prefix", "6"], stdin = b"abc\n")
+        ok(rc == 2, "prefix on a 3-byte secret -> rc 2")
 
         prefix_leak = root / "prefix.txt"
         prefix_leak.write_text("the log only shows probeToken then truncates\n")
