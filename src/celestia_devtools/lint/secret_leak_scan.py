@@ -43,6 +43,11 @@ secret's edges. Additionally:
   so it is an opt-in trade: recall against false positives.
 * Two entries sharing one fingerprint: the later registration wins the match
   (dict overwrite, silent) - one secret should have one label.
+* Single-writer by design: the table has no lock; two concurrent `register`
+  processes silently lose all but one write. Serialize your own registrations.
+* The prefix arm fires on decoded token forms too (url-decoded, base64-decoded
+  views), so a prefix can flag a value whose ENCODED form merely starts with
+  those bytes - an extra false-positive channel on top of the raw-token one.
 * ``--exclude`` matches the path as constructed from your target (relative to
   it), so anchoring differs between directory and explicit-file targets.
 * Cost is O(registered secrets x token bytes) per line - a large table times
@@ -625,8 +630,10 @@ def selftest() -> int:
         ok(("t-root" in out) and ("leak.md:2" in out), "raw leak -> label and line number")
         ok(secret.decode() not in out, "output never echoes the secret")
 
-        # MUT:b64-arm - neutralizing base64.b64decode in derived_variants reds
-        # the "base64 leak" and "base64-encoded secret embedded in a DSN" assertions
+        # MUT:b64-arm - removing the base64 harvest from token_views reds the
+        # embedded arms ("base64-encoded secret embedded in a DSN" and the
+        # pct-encoded run below); the standalone "base64 leak" fixture has
+        # dual-path coverage (token_views AND derived_variants' prefix path)
         b64 = base64.b64encode(secret).decode()
         encoded = root / "encoded.yaml"
         encoded.write_text(f"data:\n  password: {b64}\n")
