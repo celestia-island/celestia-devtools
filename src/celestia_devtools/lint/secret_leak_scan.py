@@ -106,7 +106,6 @@ DEFAULT_TABLE_NAME = "secret-table.json"
 # Candidate tokens: anything that could carry a credential. Deliberately broad -
 # false candidates are cheap (one hash), missed candidates are expensive.
 CANDIDATE_RE = re.compile(rb"[A-Za-z0-9+/=_.~:@%$-]{6,}")
-# same-char closing via backreference: "pa'ss word99" keeps its apostrophe
 # two branches (body excludes only its own opener): a double-quoted value keeps
 # its apostrophes and vice versa; YAML doubled apostrophes stay unsupported
 QUOTED_SECRET_RE = re.compile(rb""""([^"\n]+?)"|'([^'\n]+?)'""")
@@ -761,10 +760,12 @@ def selftest() -> int:
         ok(rc == 3, "negative len -> rc 3 (match-everything storm refused)")
 
         dup_labels = root / "dup-labels.json"
-        dup_labels.write_text('{"version":1,"algo":"sha256","entries":[{"label":"Dup","len":8,"fp":"' + hex64 + '","prefixes":[]},{"label":"dup","len":8,"fp":"' + ("b" * 64) + '","prefixes":[]}]}')
+        # both entries carry a valid added/len/fp so rc 3 can ONLY come from the
+        # uniqueness raise (R15: the added guard used to mask this pin)
+        dup_labels.write_text('{"version":1,"algo":"sha256","entries":[{"label":"Dup","len":8,"fp":"' + hex64 + '","added":"2026-12-08","prefixes":[]},{"label":"dup","len":8,"fp":"' + ("b" * 64) + '","added":"2026-12-08","prefixes":[]}]}')
         os.chmod(dup_labels, 0o600)
-        rc, _ = run(["scan", str(clean), "--table", str(dup_labels)])
-        ok(rc == 3, "duplicate labels -> rc 3 (reader enforces uniqueness)")
+        rc, out = run(["scan", str(clean), "--table", str(dup_labels)])
+        ok((rc == 3) and ("duplicate labels" in out), "duplicate labels -> rc 3 via uniqueness (branch-bound)")
 
         rc, _ = run(["list", "--table", str(no_added)])
         ok(rc == 3, "list on a refused table -> rc 3 (never traceback rc 1)")
