@@ -433,6 +433,27 @@ def _version_sort_key(version: str) -> list[tuple[int, object]]:
     # 4300 digits, which `isdecimal()` alone does not catch (R4 S2).
     return [(0, int(part)) if (part.isdecimal() and (len(part) <= 4300)) else (1, part) for part in re.split(r"[.\-+]", version)]
 
+def _pin_parts(pin: str) -> tuple[str, str]:
+    """``(package, version)`` for one exclude pin — ``(pin, "")`` for a bare name.
+
+    The split is on the **version** ``@``, never on the scope's: a scoped
+    package is spelled ``@celestia-island/hikari@0.55.548`` and a bare scoped
+    name ``@celestia-island/hikari``, so the ``@`` that separates the two parts
+    is the LAST one and only when it is not the leading character. Reading the
+    whole pin with ``rpartition("@")`` gave a bare scoped name the package
+    ``""`` and the version ``"celestia-island/hikari"`` (0721 PR #83 R2), and
+    two bare names then folded into one pseudo-line whose "package" was
+    ``", celestia-island/tairitsu-transport"`` — a pair of naked names a reader
+    would take for genuinely prunable pins. A real package is never empty, so
+    the empty left side is exactly the case that says "this is a name, not a
+    pin".
+    """
+    name, at, version = pin.rpartition("@")
+
+    # `at` empty: no `@` at all. `name` empty: the only `@` is the scope's own
+    # — a bare name prints as itself, once (R4 S3: the old shape doubled it).
+    return (name, version) if (at and name) else (pin, "")
+
 def _prunable_lines(gone: set[str]) -> list[str]:
     """The prunable tail: one line per PACKAGE, the long tail folded.
 
@@ -447,20 +468,16 @@ def _prunable_lines(gone: set[str]) -> list[str]:
 
     A pin always carries a package; should one ever not, it groups under its
     own text rather than disappearing, because the "how many are inert" answer
-    must not change with the printing shape.
+    must not change with the printing shape. Which is which is
+    :func:`_pin_parts`' question, not this printer's: splitting here on
+    ``rpartition("@")`` made a scoped BARE name group under ``""`` (0721 PR #83
+    R2).
     """
     by_package: dict[str, list[str]] = {}
 
     for pin in gone:
-        name, at, version = pin.rpartition("@")
-
-        if at:
-            by_package.setdefault(name, []).append(version)
-        else:
-            # No `@` at all: the pin IS its own text — grouped under itself
-            # with an empty version, printed once (R4 S3: rpartition hands the
-            # whole string back as the "version", which doubled it).
-            by_package.setdefault(pin, []).append("")
+        name, version = _pin_parts(pin)
+        by_package.setdefault(name, []).append(version)
 
     lines: list[str] = []
 
