@@ -21,7 +21,13 @@ you already had.
 *Boundary:* this tool answers "does *this known* string appear here". It is not a
 secret *detector* - ``cred_scan`` does shapes, this does identities. Use both.
 
-*What it can and cannot see.* Matched forms per candidate token:
+*What it can and cannot see.* A hit means the registered secret appears
+CONTIGUOUSLY (exact bytes) in one of several byte-views of the line's tokens:
+the raw token, its URL-decoded form, or the base64-decoding of an embedded
+base64 run. Sliding equal-length windows over each view do the matching, so a
+delimiter-bearing secret inside a connection string is caught plain,
+percent-encoded, or base64-encoded - the token does not have to end at the
+secret's edges. Additionally:
 
 * the token itself, URL-decoded, and base64-decoded;
 * tokens are additionally **split at ``/ : @ $ =`` and at percent-escapes**, so
@@ -37,7 +43,9 @@ secret *detector* - ``cred_scan`` does shapes, this does identities. Use both.
   so it is an opt-in trade: recall against false positives.
 * Not caught: values split across lines, unpadded base64url, values re-encoded
   with a custom scheme, and *derived* secrets (e.g. a hash of the password).
-  Hashing is one-way; so is this tool.
+  Raw non-ASCII bytes are not tokenized (the percent-encoded form of such a
+  value IS caught); a hit is reported once per (label, line), not once per
+  occurrence. Hashing is one-way; so is this tool.
 
 *Table location:* ``--table`` -> ``$CELESTIA_SECRET_TABLE`` ->
 ``$XDG_DATA_HOME/celestia/secrets/secret-table.json`` -> ``~/.local/share/...``.
@@ -48,8 +56,8 @@ fingerprint table confirms offline guesses - that is its function - so register
 only high-entropy secrets**, keep the file 0600 and off shared paths, and copy
 it between your own machines instead of publishing it.
 
-*Opt-in:* nothing runs automatically. Wire ``scan --staged`` into a git hook or a
-CI job if you want it enforced on your own tree.
+*Opt-in:* nothing runs automatically. Wire ``scan <paths>`` into a git hook or
+a CI job if you want it enforced on your own tree.
 
 Exit codes: 0 clean / 1 hits / 2 usage / 3 no usable table (missing or insecure mode).
 """
@@ -146,18 +154,38 @@ def load_table(path: Path, *, required: bool = True, allow_insecure: bool = Fals
     if not isinstance(data, dict) or (data.get("algo") != ALGO):
         raise table_error(f"{path} is not a {ALGO} secret table (version {VERSION})")
 
-    data.setdefault("entries", [])
+    entries = data.get("entries")
 
-    for entry in data["entries"]:
+    if not isinstance(entries, list):
+        # a missing/non-list entries field is a broken table: rc 3, never a
+        # silent empty table that scans clean (fail-open was round-2 S1)
+        raise table_error(f"{path} has no usable entries list")
+
+    for entry in entries:
         if (not isinstance(entry, dict)) or (not isinstance(entry.get("label"), str)) or (not entry["label"]):
             raise table_error(f"{path} has a malformed entry (missing label)")
 
-        if (not isinstance(entry.get("fp"), str)) or (not entry["fp"]):
-            raise table_error(f"{path} has a malformed entry for {entry['label']!r} (missing fp)")
+        fp = entry.get("fp")
 
-        for item in entry.get("prefixes", []):
-            if (not isinstance(item, dict)) or ("n" not in item) or ("fp" not in item):
-                raise table_error(f"{path} has a malformed prefix entry under {entry['label']!r}")
+        if (not isinstance(fp, str)) or (not re.fullmatch(r"[0-9a-f]{64}", fp)):
+            raise table_error(f"{path} has a malformed fp for {entry['label']!r} (want 64 lowercase hex)")
+
+        if not isinstance(entry.get("len"), int) or isinstance(entry.get("len"), bool):
+            raise table_error(f"{path} has a malformed len for {entry['label']!r}")
+
+        prefixes = entry.get("prefixes", [])
+
+        if not isinstance(prefixes, list):
+            raise table_error(f"{path} has malformed prefixes for {entry['label']!r}")
+
+        for item in prefixes:
+            n = item.get("n") if isinstance(item, dict) else None
+
+            if (not isinstance(n, int)) or isinstance(n, bool):
+                raise table_error(f"{path} has a malformed prefix n under {entry['label']!r}")
+
+            if not isinstance(item.get("fp"), str) or not item["fp"]:
+                raise table_error(f"{path} has a malformed prefix fp under {entry['label']!r}")
 
     return data
 
@@ -256,12 +284,52 @@ def build_index(table: dict) -> tuple[dict[str, str], dict[tuple[int, str], str]
 
     for entry in table["entries"]:
         label = entry["label"]
-        whole[entry["fp"]] = label
+        whole[entry["fp"].lower()] = (label, entry["len"])
 
         for item in entry.get("prefixes", []):
-            prefixes[(int(item["n"]), item["fp"])] = label
+            prefixes[(int(item["n"]), item["fp"].lower())] = label
 
     return whole, prefixes
+
+B64_RUN_RE = re.compile(rb"[A-Za-z0-9+/=]{8,}")
+
+def token_views(token: bytes) -> list[bytes]:
+    """Byte-views of one candidate token in which a secret may appear
+    CONTIGUOUSLY: raw, url-decoded, and the decodings of embedded base64 runs
+    (a run keeps its / and = so destructive sub-splitting cannot break it)."""
+    views = [token]
+    decoded = unquote_to_bytes(token)
+
+    if decoded != token:
+        views.append(decoded)
+
+    for run_match in B64_RUN_RE.finditer(token):
+        run = run_match.group(0)
+
+        if (len(run) % 4) == 0:
+            try:
+                b64 = base64.b64decode(run, validate = True)
+            except Exception:
+                continue
+
+            if b64:
+                views.append(b64)
+
+    return views
+
+def window_label(view: bytes, whole: dict) -> str | None:
+    """Sliding exact-length windows: a hit means the secret literally appears
+    in this view, regardless of what delimiters surround it."""
+
+    for fp, (label, length) in whole.items():
+        if length > len(view):
+            continue
+
+        for i in range(len(view) - length + 1):
+            if fingerprint(view[i:i + length]) == fp:
+                return label
+
+    return None
 
 def token_candidates(token: bytes) -> list[bytes]:
     """Whole token + delimiter-split parts + percent-escape-split parts."""
@@ -291,28 +359,40 @@ def scan_files(paths: list[Path], table: dict) -> list[dict]:
         if b"\x00" in text[:8192]:
             continue
 
-        seen: set[str] = set()
+        seen: set[tuple[str, int]] = set()
 
         for lineno, line in enumerate(text.splitlines(), start = 1):
             tokens = CANDIDATE_RE.findall(line)
             tokens+= [q.group(1) or q.group(2)for q in QUOTED_SECRET_RE.finditer(line)if len(q.group(1) or q.group(2)) >= 6]
 
             for token in tokens:
-                for candidate in token_candidates(token):
-                    for form in derived_variants(candidate):
-                        label = whole.get(fingerprint(form))
+                label = None
 
-                        if label is None:
+                for view in token_views(token):
+                    label = window_label(view, whole)
+
+                    if label is not None:
+                        break
+
+                if label is None:
+                    for candidate in token_candidates(token):
+                        for form in derived_variants(candidate):
                             for (n, fp), plabel in prefixes.items():
                                 if (len(form) >= n) and (fingerprint(form, n) == fp):
                                     label = plabel
                                     break
 
-                        if (label is None) or (label in seen):
-                            continue
+                            if label is not None:
+                                break
 
-                        seen.add(label)
-                        hits.append({"path": str(path), "line": lineno, "label": label})
+                        if label is not None:
+                            break
+
+                if (label is None) or ((label, lineno) in seen):
+                    continue
+
+                seen.add((label, lineno))
+                hits.append({"path": str(path), "line": lineno, "label": label})
 
     return hits
 
@@ -320,9 +400,9 @@ def cmd_register(args: argparse.Namespace) -> int:
     path = resolve_table(args.table)
     table = load_table(path, required = False)
     value = read_secret(args)
-    label = args.label
+    label = args.label.strip()
 
-    if not label.strip():
+    if not label:
         raise usage_error("label must be a non-empty name")
 
     if any(entry["label"].casefold() == label.casefold() for entry in table["entries"]):
@@ -339,7 +419,7 @@ def cmd_register(args: argparse.Namespace) -> int:
 
         prefixes.append({"n": n, "fp": fingerprint(value, n)})
 
-    table["entries"].append({"label": label, "added": time.strftime("%Y-%m-%d"), "fp": fingerprint(value), "prefixes": prefixes})
+    table["entries"].append({"label": label, "added": time.strftime("%Y-%m-%d"), "len": len(value), "fp": fingerprint(value), "prefixes": prefixes})
     save_table(path, table)
     print(f"registered {label!r} (len={len(value)}, prefixes={[p['n'] for p in prefixes]}) -> {path}")
     return 0
@@ -383,7 +463,7 @@ def cmd_list(args: argparse.Namespace) -> int:
 def cmd_remove(args: argparse.Namespace) -> int:
     path = resolve_table(args.table)
     table = load_table(path, required = True)
-    kept = [entry for entry in table["entries"] if entry["label"] != args.label]
+    kept = [entry for entry in table["entries"] if entry["label"].casefold() != args.label.casefold()]
 
     if len(kept) == len(table["entries"]):
         raise usage_error(f"no entry labelled {args.label!r}")
@@ -521,6 +601,73 @@ def selftest() -> int:
         url_pos.write_text("pw = %70robeTokenAlpha9\n")
         rc, _ = run(["scan", str(url_pos)])
         ok(rc == 1, "url-encoded whole-token value -> rc 1")
+
+        # MUT:window-view - removing a token view or the window scan in
+        # window_label reds all five assertions below (delimiters inside the
+        # secret defeat split-based matching; only windows survive them)
+        run(["register", "--label", "t-delims"], stdin = b"delim/it:ed=sec\n")
+        dsn_delim = root / "dsn-delims.txt"
+        dsn_delim.write_text("DATABASE_URL=postgresql://app:delim/it:ed=sec@db/prod\n")
+        rc, out = run(["scan", str(dsn_delim)])
+        ok(rc == 1, "delimiter-bearing secret inside a DSN -> rc 1")
+        ok("t-delims" in out, "delimiter secret labelled")
+
+        pct_cross = root / "pct-cross.txt"
+        pct_cross.write_text("DATABASE_URL=postgresql://app:delim%2Fit%3Aed%3Dsec@db/prod\n")
+        rc, _ = run(["scan", str(pct_cross)])
+        ok(rc == 1, "pct-encoded delimiter secret inside a DSN -> rc 1")
+
+        run(["register", "--label", "t-bin"], stdin = b"\xfb\xff\xfeab12\n")
+        b64_embedded = root / "b64-embedded.txt"
+        b64_embedded.write_text("URL=postgres://app:+//+YWIxMg==@db/x\n")
+        rc, _ = run(["scan", str(b64_embedded)])
+        ok(rc == 1, "base64-encoded secret embedded in a DSN -> rc 1")
+
+        # MUT:quoted-backref - reverting the two-branch quote regex reds the
+        # apostrophe assertions below (this fixture is the single-quote branch;
+        # whole-token candidates cannot satisfy it)
+        run(["register", "--label", "t-sq"], stdin = b"sq Value Nine9\n")
+        single_quoted = root / "single-quoted.env"
+        single_quoted.write_text("pw = 'sq Value Nine9'\n")
+        rc, out = run(["scan", str(single_quoted)])
+        ok(rc == 1, "single-quoted value -> rc 1")
+        ok("t-sq" in out, "single-quoted secret labelled")
+
+        # MUT:plaintext-row - persisting the raw value reds the plaintext
+        # assertions above; this is the row the PR table names
+        # (MUT:prefix-branch and MUT:b64-arm anchor their rows at the fixtures
+        # below: "registered prefix leak" and "base64 leak")
+        # same secret on two lines -> two hits (per-line dedupe)
+        multiline = root / "multiline.txt"
+        multiline.write_text("probeTokenAlpha9 here\nand probeTokenAlpha9 there\n")
+        rc, out = run(["scan", str(multiline)])
+        ok((rc == 1) and (out.count("t-root") == 2), "same label on two lines -> two hits")
+
+        # fp length pin (round-2 M10: truncation must not ship silently)
+        ok((len(fingerprint(b"x")) == FP_HEX) and (FP_HEX == 64), "fingerprint is the full 64-hex digest")
+
+        # malformed tables all fail closed with rc 3 (round-2 f1: four shapes
+        # used to traceback with rc 1; M9's shape - missing fp - included)
+        hex64 = "a" * 64
+        m_null = '{"version":1,"algo":"sha256","entries":[{"label":"x","len":5,"fp":"' + hex64 + '","prefixes":null}]}'
+        m_nstr = '{"version":1,"algo":"sha256","entries":[{"label":"x","len":5,"fp":"' + hex64 + '","prefixes":[{"n":"zz","fp":"b"}]}]}'
+        fixtures = [("m-prefixes-null", m_null), ("m-entries-missing", '{"version":1,"algo":"sha256"}'), ("m-entries-int", '{"version":1,"algo":"sha256","entries":5}'), ("m-prefix-n-str", m_nstr), ("m-no-fp", '{"version":1,"algo":"sha256","entries":[{"label":"x","len":5}]}')]
+
+        for name, payload in fixtures:
+            bad = root / (name + ".json")
+            bad.write_text(payload)
+            rc, _ = run(["scan", str(clean), "--table", str(bad)])
+            ok(rc == 3, f"malformed table {name} -> rc 3")
+
+        # remove is case-insensitive (register uniqueness is casefolded)
+        run(["register", "--label", "Foo", "--table", str(table_b)], stdin = other + b"\n")
+        rc, _ = run(["remove", "--label", "foo", "--table", str(table_b)])
+        ok(rc == 0, "remove matches labels case-insensitively")
+
+        # register strips the label: no "Foo " vs "Foo" visual duplicates
+        rc, _ = run(["register", "--label", "Bar ", "--table", str(table_b)], stdin = other + b"\n")
+        rc, out = run(["list", "--table", str(table_b)])
+        ok((rc == 0) and (out.count("Bar") == 1), "trailing-space label stored stripped")
 
         # MUT:quoted-backref - reverting the two-branch quote regex reds the
         # apostrophe-in-double-quotes assertion below

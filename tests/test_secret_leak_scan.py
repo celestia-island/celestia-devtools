@@ -6,13 +6,12 @@ import json
 import os
 import re
 import subprocess
-import subprocess
 import sys
 from pathlib import Path
 from celestia_devtools.lint import secret_leak_scan as sls
 
 MODULE = Path(sls.__file__)
-EXPECTED_SELFTEST_ASSERTIONS = 47
+EXPECTED_SELFTEST_ASSERTIONS = 62
 
 def test_selftest_passes():
     proc = subprocess.run([sys.executable, str(MODULE), "--selftest"], capture_output = True, text = True)
@@ -39,7 +38,8 @@ def test_prefix_fingerprint_covers_only_the_prefix():
 
 # MUT:table-mode - dropping the chmod(0o600) in save_table reds the mode assertion below
 # MUT:wiring-rc - making cli.main swallow entry()'s rc (e.g. `entry(); return 0`)
-# reds both arms of the differential below
+# reds both arms of the differential below. Tree-bound by design: conftest
+# rebinds PYTHONPATH to this checkout, so the pin guards edits in THIS tree.
 def test_command_wiring_propagates_exit_codes(tmp_path):
     """The COMMANDS spelling (`python -m celestia_devtools secret-leak-scan`) is
     the shipped entry point; its rc must equal the file-path entry's rc (1 on a
