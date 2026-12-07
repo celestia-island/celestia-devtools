@@ -41,6 +41,19 @@ secret's edges. Additionally:
   (``--prefix 10``). A prefix fires on ANY token starting with those bytes
   (including longer unrelated tokens) and counts raw bytes (spaces included),
   so it is an opt-in trade: recall against false positives.
+* Two entries sharing one fingerprint: the later registration wins the match
+  (dict overwrite, silent) - one secret should have one label.
+* ``--exclude`` matches the path as constructed from your target (relative to
+  it), so anchoring differs between directory and explicit-file targets.
+* Cost is O(registered secrets x token bytes) per line - a large table times
+  a huge single-line file is slow; keep that in mind for hook use.
+* A hand-edited ``len`` makes that entry permanently silent (it can never
+  match); re-register instead of editing the table.
+* Two labels matching on ONE line: tokens are matched independently, so
+  different tokens report their own labels; within one token only the first
+  matching label (table order) is reported.
+* A fifo/device named as an EXPLICIT target is a usage error (rc 2); only the
+  directory walk skips non-regular files silently.
 * Not caught: values split across lines, unpadded base64url, values re-encoded
   with a custom scheme, and *derived* secrets (e.g. a hash of the password).
   Raw non-ASCII bytes are not tokenized (the percent-encoded form of such a
@@ -171,8 +184,13 @@ def load_table(path: Path, *, required: bool = True, allow_insecure: bool = Fals
         if (not isinstance(fp, str)) or (not re.fullmatch(r"[0-9a-f]{64}", fp)):
             raise table_error(f"{path} has a malformed fp for {entry['label']!r} (want 64 lowercase hex)")
 
-        if not isinstance(entry.get("len"), int) or isinstance(entry.get("len"), bool):
-            raise table_error(f"{path} has a malformed len for {entry['label']!r}")
+        if (not isinstance(entry.get("len"), int)) or isinstance(entry.get("len"), bool) or (entry["len"] < 6):
+            # len < 6 would turn window_label into a false-positive storm
+            # (empty/short windows); the register side refuses it too
+            raise table_error(f"{path} has a malformed len for {entry['label']!r} (want int >= 6)")
+
+        if not isinstance(entry.get("added"), str):
+            raise table_error(f"{path} has a malformed added for {entry['label']!r}")
 
         prefixes = entry.get("prefixes", [])
 
@@ -189,6 +207,16 @@ def load_table(path: Path, *, required: bool = True, allow_insecure: bool = Fals
 
             if (not isinstance(pfp, str)) or (not re.fullmatch(r"[0-9a-f]{64}", pfp)):
                 raise table_error(f"{path} has a malformed prefix fp under {entry['label']!r} (want 64 lowercase hex)")
+
+    seen_labels: set[str] = set()
+
+    for entry in entries:
+        key = entry["label"].casefold()
+
+        if key in seen_labels:
+            raise table_error(f"{path} has duplicate labels ({entry['label']!r})")
+
+        seen_labels.add(key)
 
     return data
 
@@ -462,7 +490,10 @@ def cmd_scan(args: argparse.Namespace) -> int:
         print(json.dumps({"scanned": len(files), "hits": hits}, indent = 2))
     else:
         for hit in hits:
-            print(f"{hit['path']}:{hit['line']}: {hit['label']}")
+            # os.walk yields surrogateescape str for non-UTF8 names; a plain
+            # print would raise UnicodeEncodeError and lose the whole report
+            path_text = hit["path"].encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
+            print(f"{path_text}:{hit['line']}: {hit['label']}")
 
         if not args.quiet:
             print(f"scanned {len(files)} file(s); {len(hits)} hit(s)", file = sys.stderr)
@@ -594,6 +625,8 @@ def selftest() -> int:
         ok(("t-root" in out) and ("leak.md:2" in out), "raw leak -> label and line number")
         ok(secret.decode() not in out, "output never echoes the secret")
 
+        # MUT:b64-arm - neutralizing base64.b64decode in derived_variants reds
+        # the "base64 leak" and "base64-encoded secret embedded in a DSN" assertions
         b64 = base64.b64encode(secret).decode()
         encoded = root / "encoded.yaml"
         encoded.write_text(f"data:\n  password: {b64}\n")
@@ -687,8 +720,8 @@ def selftest() -> int:
         # malformed tables all fail closed with rc 3 (round-2 f1: four shapes
         # used to traceback with rc 1; M9's shape - missing fp - included)
         hex64 = "a" * 64
-        m_null = '{"version":1,"algo":"sha256","entries":[{"label":"x","len":5,"fp":"' + hex64 + '","prefixes":null}]}'
-        m_nstr = '{"version":1,"algo":"sha256","entries":[{"label":"x","len":5,"fp":"' + hex64 + '","prefixes":[{"n":"zz","fp":"b"}]}]}'
+        m_null = '{"version":1,"algo":"sha256","entries":[{"label":"x","len":8,"fp":"' + hex64 + '","added":"2026-12-08","prefixes":null}]}'
+        m_nstr = '{"version":1,"algo":"sha256","entries":[{"label":"x","len":8,"fp":"' + hex64 + '","added":"2026-12-08","prefixes":[{"n":"zz","fp":"b"}]}]}'
         fixtures = [("m-prefixes-null", m_null, "malformed prefixes"), ("m-entries-missing", '{"version":1,"algo":"sha256"}', "has no usable entries list"), ("m-entries-int", '{"version":1,"algo":"sha256","entries":5}', "has no usable entries list"), ("m-prefix-n-str", m_nstr, "malformed prefix n"), ("m-no-fp", '{"version":1,"algo":"sha256","entries":[{"label":"x","len":5}]}', "malformed fp")]
 
         for name, payload, want in fixtures:
@@ -705,6 +738,37 @@ def selftest() -> int:
         os.chmod(upper, 0o600)
         rc, _ = run(["scan", str(clean), "--table", str(upper)])
         ok(rc == 3, "uppercase whole fp -> rc 3 (strictness pin)")
+
+        # R11: added missing / len<6 / duplicate labels all refuse (rc 3), and
+        # list - the render path - must not traceback on any accepted table
+        no_added = root / "no-added.json"
+        no_added.write_text('{"version":1,"algo":"sha256","entries":[{"label":"x","len":8,"fp":"' + hex64 + '","prefixes":[]}]}')
+        os.chmod(no_added, 0o600)
+        rc, _ = run(["scan", str(clean), "--table", str(no_added)])
+        ok(rc == 3, "missing added -> rc 3")
+
+        neg_len = root / "neg-len.json"
+        neg_len.write_text('{"version":1,"algo":"sha256","entries":[{"label":"x","len":-5,"fp":"' + hex64 + '","prefixes":[]}]}')
+        os.chmod(neg_len, 0o600)
+        rc, _ = run(["scan", str(clean), "--table", str(neg_len)])
+        ok(rc == 3, "negative len -> rc 3 (match-everything storm refused)")
+
+        dup_labels = root / "dup-labels.json"
+        dup_labels.write_text('{"version":1,"algo":"sha256","entries":[{"label":"Dup","len":8,"fp":"' + hex64 + '","prefixes":[]},{"label":"dup","len":8,"fp":"' + ("b" * 64) + '","prefixes":[]}]}')
+        os.chmod(dup_labels, 0o600)
+        rc, _ = run(["scan", str(clean), "--table", str(dup_labels)])
+        ok(rc == 3, "duplicate labels -> rc 3 (reader enforces uniqueness)")
+
+        rc, _ = run(["list", "--table", str(no_added)])
+        ok(rc == 3, "list on a refused table -> rc 3 (never traceback rc 1)")
+
+        # non-UTF8 filename: text output survives, hit still reported
+        weird_dir = root / "weird"
+        weird_dir.mkdir()
+        weird = weird_dir / b"bad\xff\xfename.txt".decode("utf-8", "surrogateescape")
+        weird.write_text("probeTokenAlpha9 here\n")
+        rc, out = run(["scan", str(weird_dir)])
+        ok((rc == 1) and ("t-root" in out), "non-UTF8 filename -> hit still reported (no traceback)")
 
         pfx_bad = root / "pfx-badfp.json"
         pfx_bad.write_text('{"version":1,"algo":"sha256","entries":[{"label":"x","len":8,"fp":"' + hex64 + '","prefixes":[{"n":6,"fp":"' + ("B" * 64) + '"}]}]}')
@@ -795,6 +859,8 @@ def selftest() -> int:
         rc, out = run(["scan", str(fifo_dir)])
         ok((rc == 1) and ("t-fifo" in out), f"fifo in tree skipped, leak still found (rc={rc})")
 
+        # MUT:prefix-branch - dropping the prefix-matching loop in scan_files
+        # reds the "registered prefix leak" and "same shared prefix" assertions below
         prefix_leak = root / "prefix.txt"
         prefix_leak.write_text("the log only shows probeToken then truncates\n")
         rc, out = run(["scan", str(prefix_leak)])
