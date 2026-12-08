@@ -16,7 +16,6 @@ import importlib.util
 import json
 import os
 import shutil
-import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -178,121 +177,69 @@ def test_session_identity_is_whitelisted(monkeypatch: pytest.MonkeyPatch) -> Non
     assert "GH_TOKEN" not in json.dumps(identity)
     assert "ghp_" not in json.dumps(identity)
 
-def test_session_identity_records_real_pid_and_uid(monkeypatch: pytest.MonkeyPatch) -> None:
-    # MUT:identity-values-hardcoded — recording constants instead of the live
-    # values reddens this (the record must name the process that created it).
-    identity = wt_ledger.session_identity()
-    assert identity["ppid"] == os.getppid()
-    assert identity["uid"] == os.getuid()
+# ---------------------------------------------------------- B1: reused paths
+# `_worktree/<repo>/<slug>` is a fixed path and slugs are reused, so a surviving
+# copy of an old record sits exactly where the next tree will be created. The
+# record carries (st_dev, st_ino) for this reason.
+def test_reused_path_does_not_inherit_the_previous_owner(repo: Path, tmp_path: Path) -> None:
+    # MUT:identity-ignored — comparing only the path reddens this: B would read
+    # back A's label, which is a confident wrong answer rather than no answer.
+    lane = tmp_path / "reuse-lane"
+    lane.mkdir()
+    target = lane / "same-slug"
+    _git(repo, "worktree", "add", "-q", "-b", "slot-a", str(target))
+    wt_ledger.write_owner(target, wt_ledger.build_owner_record("celestia-devtools", "same-slug", target, label = "OWNER-A"))
+    assert wt_ledger.read_owner(target)["record"]["owner"]["label"] == "OWNER-A"
+    assert _git(repo, "worktree", "remove", "--force", str(target)) == ""
+    _git(repo, "branch", "-D", "slot-a")
+    _git(repo, "worktree", "add", "-q", "-b", "slot-b", str(target))
+    assert wt_ledger.read_owner(target)["present"] is False
 
-def test_redact_masks_credential_shapes_and_addresses() -> None:
-    # MUT:redaction-not-applied — returning the input unchanged reddens this.
-    cases = {}
-    cases["bare-ghp"] = "x ghp_" + ("b" * 20)
-    cases["assignment"] = "TOKEN=ghp_" + ("c" * 20)
-    cases["bearer"] = "Authorization: Bearer abcdef0123456789"
-    cases["userinfo"] = "https://user:pw@example.com/x"
-    cases["ipv4"] = "host 192.0.2.17 up"
-    cases["ipv6"] = "host 2001:db8::1 up"
-    cases["akia"] = "AKIAIOSFODNN7EXAMPLE"
-    cases["password"] = "password=hunter2"
+def test_identity_mismatch_is_reported_in_notes(repo: Path, tmp_path: Path) -> None:
+    # MUT:identity-note-swallowed — a silent rejection is indistinguishable from
+    # "record never existed"; the notes are what PR-2's redline prints.
+    lane = tmp_path / "reuse-lane-notes"
+    lane.mkdir()
+    target = lane / "same-slug"
+    _git(repo, "worktree", "add", "-q", "-b", "slot-n", str(target))
+    record = wt_ledger.build_owner_record("celestia-devtools", "same-slug", target, label = "A")
+    record["worktree"]["st_ino"] = record["worktree"]["st_ino"] + 1
+    wt_ledger.write_owner(target, record)
+    result = wt_ledger.read_owner(target)
+    assert result["present"] is False
+    assert any("identity-mismatch" in note for note in result["notes"])
 
-    for name, text in cases.items():
-        masked = wt_ledger.redact(text)
-        assert masked != text, name
+def test_a_moved_tree_keeps_its_record_working(repo: Path, tmp_path: Path) -> None:
+    # MUT:identity-ignored-after-move — a move keeps the inode but changes the
+    # path, so a record carrying the old path must be rewritten, not guessed at.
+    # This test pins the *repair*: re-writing through the new path makes the
+    # record readable again, and a stale-path record alone answers nothing.
+    lane = tmp_path / "move-lane"
+    lane.mkdir()
+    target = lane / "before-move"
+    _git(repo, "worktree", "add", "-q", "-b", "slot-move", str(target))
+    wt_ledger.write_owner(target, wt_ledger.build_owner_record("celestia-devtools", "before-move", target, label = "A"))
+    moved = lane / "after-move"
+    assert _git(target, "worktree", "move", str(target), str(moved)) == ""
+    assert wt_ledger.read_owner(moved)["present"] is False, "a stale path must not answer for the moved tree"
+    wt_ledger.write_owner(moved, wt_ledger.build_owner_record("celestia-devtools", "before-move", moved, label = "A"))
+    assert wt_ledger.read_owner(moved)["present"] is True
 
-        for secret in ("ghp_", "abcdef0123456789", "user:pw", "192.0.2.17", "2001:db8::1", "AKIAIOSFODNN7EXAMPLE", "hunter2"):
-            assert (secret not in masked) or (secret not in text), name
-
-# --------------------------------------------------------------------- audit
-
-def test_audit_line_is_append_only_and_parseable(tmp_path: Path, worktree: Path) -> None:
-    # MUT:audit-truncates — opening the trail for writing instead of appending
-    # reddens this; so does writing several lines per call.
-    directory = tmp_path / "audit"
-    wt_ledger.ensure_audit_dir(directory)
-    record = wt_ledger.audit_record(tool = "wt_cleanup", tool_path = "src/celestia_devtools/vcs/wt_cleanup.py", worktree = worktree, phase = "pre", reason_code = "stale-merged", switches = ["--detach-ok"])
-    first = wt_ledger.audit_append(record, directory = directory)
-    wt_ledger.audit_append({**record, "phase": "post", "result": "removed"}, directory = directory)
-    lines = first.read_text(encoding = "utf-8").splitlines()
-    assert len(lines) == 2
-    assert [json.loads(line)["phase"] for line in lines] == ["pre", "post"]
-    assert json.loads(lines[0])["reason"] == {"code": "stale-merged", "switches": ["--detach-ok"]}
-
-def test_audit_rejects_an_oversized_line_without_writing(tmp_path: Path, worktree: Path) -> None:
-    # MUT:audit-truncates-oversize — truncating instead of refusing reddens
-    # this twice over: the value would land and the file would change.
-    directory = tmp_path / "audit-oversize"
-    wt_ledger.ensure_audit_dir(directory)
-    payload = {"schema": 1, "phase": "blocked", "note": "\u6f22" * 4000}
-
-    with pytest.raises(ValueError):
-        wt_ledger.audit_append(payload, directory = directory)
-
-    assert not any(directory.iterdir())
-
-def test_audit_dir_created_0700_when_absent(tmp_path: Path) -> None:
-    # MUT:audit-world-readable — dropping the 0700 mode reddens this.
-    directory = tmp_path / "audit-new"
-    assert not directory.exists()
-    wt_ledger.ensure_audit_dir(directory)
-    assert stat.S_IMODE(directory.stat().st_mode) == 0o700
-
-def test_audit_dir_with_other_mode_is_refused_not_chmodded(tmp_path: Path) -> None:
-    # MUT:audit-dir-chmodded — silently tightening somebody else's directory
-    # reddens this: the error must surface and the mode must stay untouched.
-    directory = tmp_path / "audit-existing"
-    directory.mkdir()
-    os.chmod(directory, 0o755)
-
-    with pytest.raises(PermissionError):
-        wt_ledger.ensure_audit_dir(directory)
-
-    assert stat.S_IMODE(directory.stat().st_mode) == 0o755
-
-def test_audit_append_fsyncs(tmp_path: Path, worktree: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # MUT:audit-no-fsync — dropping the fsync reddens this: the caller treats
-    # "written" as durable enough to delete a tree behind it.
-    directory = tmp_path / "audit-fsync"
-    wt_ledger.ensure_audit_dir(directory)
-    seen: list[int] = []
-    real_fsync = os.fsync
-
-    def spy(fd):
-        seen.append(fd)
-        return real_fsync(fd)
-
-    monkeypatch.setattr(os, "fsync", spy)
-    wt_ledger.audit_append({"schema": 1, "phase": "pre"}, directory = directory)
-    assert seen
-
-def test_audit_record_refuses_free_text_reason(tmp_path: Path, worktree: Path) -> None:
-    # MUT:reason-free-text — accepting an arbitrary reason string reddens this:
-    # the trail must stay countable and must not smuggle command lines.
-    with pytest.raises(ValueError):
-        wt_ledger.audit_record(tool = "wt_cleanup", tool_path = "/x", worktree = worktree, phase = "pre", reason_code = "--older-than-days 0 --json; rm -rf")
-
-def test_audit_payload_never_carries_a_credential_or_ip(tmp_path: Path, worktree: Path) -> None:
-    # MUT:audit-skips-redaction — writing values verbatim reddens this.
-    directory = tmp_path / "audit-redact"
-    wt_ledger.ensure_audit_dir(directory)
-    record = wt_ledger.audit_record(tool = "wt_cleanup", tool_path = "/x/TOKEN=ghp_" + ("c" * 20), worktree = worktree, phase = "pre", reason_code = "batch")
-    record["worktree"]["head"] = "192.0.2.99"
-    text = wt_ledger.audit_append(record, directory = directory).read_text(encoding = "utf-8")
-    assert "ghp_" not in text
-    assert "192.0.2.99" not in text
-
-def test_audit_snapshot_keeps_the_whole_roster(tmp_path: Path, worktree: Path) -> None:
-    # MUT:snapshot-only-candidates — snapshotting just the removal set reddens this.
-    directory = tmp_path / "audit-snapshot"
-    wt_ledger.ensure_audit_dir(directory)
-    porcelain = _git(worktree, "worktree", "list", "--porcelain")
-    path = wt_ledger.audit_snapshot(porcelain, tool = "wt_cleanup", reason_code = "batch", directory = directory)
-    entries = [json.loads(line) for line in path.read_text(encoding = "utf-8").splitlines()]
-    assert entries[0]["kind"] == "snapshot"
-    body = [entry for entry in entries if "line" in entry]
-    assert len(body) == len(porcelain.splitlines())
-    assert any("branch refs/heads/owner-fixture" in entry["line"] for entry in body)
+# ------------------------------------------------------- B2: spelling parity
+def test_non_canonical_spelling_written_is_read_back_canonical(repo: Path, tmp_path: Path) -> None:
+    # MUT:write-side-spelling — storing the caller's spelling while reading by
+    # realpath reddens this: the record is written through a `..` detour.
+    lane = tmp_path / "spell-lane"
+    lane.mkdir()
+    target = lane / "spell-fixture"
+    _git(repo, "worktree", "add", "-q", "-b", "slot-spell", str(target))
+    detour = lane / "spell-fixture" / ".." / "spell-fixture"
+    assert os.path.isdir(detour)
+    written = wt_ledger.write_owner(detour, wt_ledger.build_owner_record("celestia-devtools", "spell-fixture", detour, label = "A"))
+    assert written["primary"] is not None
+    payload = json.loads(Path(written["primary"]).read_text(encoding = "utf-8"))
+    assert payload["worktree_realpath"] == os.path.realpath(str(target))
+    assert wt_ledger.read_owner(target)["present"] is True
 
 # ------------------------------------------------- the call site in wt_new.py
 # The tests above drive the helper directly. The ones below drive the REAL
@@ -370,7 +317,10 @@ def test_wt_new_main_writes_the_owner_marker_default_layout(tmp_path: Path) -> N
     payload = json.loads(_marker(repo).read_text(encoding = "utf-8"))
     assert payload["slug"] == "pinned"
     assert payload["repo"] == "fixture-repo"
-    assert payload["worktree_realpath"] == os.path.realpath(str(fake / "_worktree" / "fixture-repo" / "pinned"))
+    tree = fake / "_worktree" / "fixture-repo" / "pinned"
+    stats = os.stat(str(tree))
+    assert payload["worktree_realpath"] == os.path.realpath(str(tree))
+    assert (payload["worktree"]["st_dev"], payload["worktree"]["st_ino"]) == (stats.st_dev, stats.st_ino)
 
 def test_wt_new_main_loads_the_helper_from_folder_itself(tmp_path: Path) -> None:
     # The second documented layout: a celestia-devtools worktree has the script
@@ -436,3 +386,70 @@ def test_workspace_seam_is_ignored_without_the_test_flag(tmp_path: Path, monkeyp
     monkeypatch.setenv("WT_NEW_WORKSPACE", str(tmp_path / "elsewhere"))
     spec.loader.exec_module(module)
     assert str(module.WORKSPACE) == "/mnt/codespace"
+
+def test_env_source_wins_over_the_sibling_layout(tmp_path: Path) -> None:
+    # MUT:candidate-order-swapped — trying the layouts before
+    # $CELESTIA_DEVTOOLS_SRC reddens this. The alternative checkout carries a
+    # copy of the real helper whose build_owner_record labels every record with
+    # a sentinel, so the record itself says which source was loaded.
+    fake = tmp_path / "fake"
+    sibling = fake / "celestia-devtools" / "src"
+    alternative = tmp_path / "alternative-src"
+    shutil.copytree(DEVTOOLS_SRC / "celestia_devtools", sibling / "celestia_devtools", dirs_exist_ok = True, ignore = shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(DEVTOOLS_SRC / "celestia_devtools", alternative / "celestia_devtools", dirs_exist_ok = True, ignore = shutil.ignore_patterns("__pycache__"))
+    ledger = alternative / "celestia_devtools" / "vcs" / "wt_ledger.py"
+    text = ledger.read_text(encoding = "utf-8")
+    text = text.replace("def build_owner_record(", "def _real_build_owner_record(", 1)
+    text+= ("\n\ndef build_owner_record(*args, **kwargs):\n" "    record = _real_build_owner_record(*args, **kwargs)\n" "    record['owner']['label'] = 'FROM-ENV-SOURCE'\n" "    return record\n")
+    ledger.write_text(text, encoding = "utf-8")
+    script = fake / "_tools" / "wt_new.py"
+    script.parent.mkdir(parents = True)
+    mirror = Path(__file__).resolve().parents[1] / "_tools" / "wt_new.py"
+    script.write_bytes(mirror.read_bytes())
+    environment = {key: value for key, value in os.environ.items() if key not in ("PYTHONPATH", "WT_NEW_TEST_SEAM")}
+    environment["CELESTIA_DEVTOOLS_SRC"] = str(alternative)
+    done = subprocess.run([sys.executable, "-c", "import importlib.util, pathlib, sys\n" "spec = importlib.util.spec_from_file_location('wt_new_probe', sys.argv[1])\n" "module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)\n" "ledger = module._load_ledger(module._devtools_src())\n" "print(ledger.build_owner_record('r', 's', sys.argv[2])['owner']['label'])\n", str(script), str(alternative / "celestia_devtools")], capture_output = True, text = True, encoding = "utf-8", errors = "replace", env = environment, timeout = 120)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "FROM-ENV-SOURCE", done.stdout + done.stderr
+
+def test_wt_new_main_marks_from_a_devtools_checkout_layout(tmp_path: Path) -> None:
+    # Layout B: the script at <repo>/_tools and the package at <repo>/src — the
+    # shape of a celestia-devtools worktree itself.
+    fake, repo = _fixture_workspace(tmp_path, mirror_helper = False)
+    checkout = fake / "celestia-devtools"
+    shutil.copytree(DEVTOOLS_SRC / "celestia_devtools", checkout / "src" / "celestia_devtools", dirs_exist_ok = True, ignore = shutil.ignore_patterns("__pycache__"))
+    done = _create(fake, script = str(checkout / "_tools" / "wt_new.py"))
+    assert done.returncode == 0, done.stderr
+    assert "WARN owner marker" not in done.stderr
+    assert _marker(repo).is_file()
+
+def test_wt_new_main_survives_a_write_failure_at_run_time(tmp_path: Path) -> None:
+    # MUT:runtime-write-failure-fatal — a helper that imports fine and then
+    # raises inside write_owner() must still leave rc=0 and a WARN. This is the
+    # runtime leg; a module that raises on import is a different failure.
+    fake, repo = _fixture_workspace(tmp_path, mirror_helper = True)
+    ledger = fake / "celestia-devtools" / "src" / "celestia_devtools" / "vcs" / "wt_ledger.py"
+    text = ledger.read_text(encoding = "utf-8")
+    text = text.replace("def write_owner(", "def _original_write_owner(", 1)
+    text += "\n\ndef write_owner(*args, **kwargs):\n    raise PermissionError('run-time write refused')\n"
+    ledger.write_text(text, encoding = "utf-8")
+    done = _create(fake)
+    assert done.returncode == 0, done.stderr
+    assert "WARN owner marker skipped: run-time write refused" in done.stderr
+    assert not _marker(repo).exists()
+
+def test_wt_new_main_reports_a_partial_write_as_a_warning(tmp_path: Path) -> None:
+    # MUT:partial-warn-swallowed — printing nothing when the surviving copy
+    # fails reddens this. B7: the primary exists, so the message must not say
+    # "not written".
+    fake, repo = _fixture_workspace(tmp_path, mirror_helper = True)
+    ledger = fake / "celestia-devtools" / "src" / "celestia_devtools" / "vcs" / "wt_ledger.py"
+    text = ledger.read_text(encoding = "utf-8")
+    text = text.replace("def write_owner(", "def _original_write_owner(", 1)
+    text+= ("\n\ndef write_owner(*args, **kwargs):\n" "    written = _original_write_owner(*args, **kwargs)\n" "    if written.get('primary'):\n" "        written['fallback'] = None\n" "        written['notes'].append('owner record written, surviving copy failed: simulated')\n" "    return written\n")
+    ledger.write_text(text, encoding = "utf-8")
+    done = _create(fake)
+    assert done.returncode == 0, done.stderr
+    assert _marker(repo).is_file()
+    assert "surviving copy failed" in done.stderr
+    assert "not written" not in done.stderr

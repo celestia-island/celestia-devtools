@@ -380,6 +380,8 @@ def main() -> int:
                     help="run the offline assertions instead of creating a worktree")
     ap.add_argument("--owner", default=None,
                     help="who asked for this worktree; recorded in its owner marker")
+    ap.add_argument("--claim", default=None, metavar="REPO:DOMAIN",
+                    help="the claim this worktree belongs to; recorded verbatim in the marker")
     # --selftest needs no repo/slug.
     if "--selftest" in sys.argv[1:]:
         a = ap.parse_args(["fixture", "fixture", "--selftest"])
@@ -571,11 +573,11 @@ def main() -> int:
     print(f"✅ worktree ready: {target}")
     print(f"   branch {a.slug} @ {head.stdout.strip()} (origin/{trunk})")
     print(f"   caches: {verified.stdout.strip() or '0 sources (main not installed?)'}")
-    mark_owner(target, a.repo, a.slug, a.owner)
+    mark_owner(target, a.repo, a.slug, a.owner, a.claim)
     return 0
 
 
-def mark_owner(target: Path, repo: str, slug: str, owner: str | None) -> None:
+def mark_owner(target: Path, repo: str, slug: str, owner: str | None, claim: str | None = None) -> None:
     """Record who asked for this worktree, in its own git admin directory.
 
     Never fatal and never a rollback: the worktree is complete and usable by
@@ -591,7 +593,8 @@ def mark_owner(target: Path, repo: str, slug: str, owner: str | None) -> None:
         if source is None:
             raise FileNotFoundError("celestia_devtools/vcs/wt_ledger.py not found in any known layout")
         wt_ledger = _load_ledger(source)
-        record = wt_ledger.build_owner_record(repo, slug, target, label = owner, head = git(["rev-parse", "HEAD"], target).stdout.strip())
+        pair = claim.split(":", 1) if (claim and ":" in claim) else None
+        record = wt_ledger.build_owner_record(repo, slug, target, label = owner, claim = tuple(pair) if pair else None, head = git(["rev-parse", "HEAD"], target).stdout.strip())
         written = wt_ledger.write_owner(target, record)
         for note in written.get("notes") or []:
             print(f"[wt-new] WARN owner marker: {note}", file=sys.stderr)
