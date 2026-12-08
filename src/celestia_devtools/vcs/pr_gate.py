@@ -122,7 +122,6 @@ import sys
 import time
 from pathlib import Path
 from dataclasses import dataclass
-from pathlib import Path
 
 #: The workspace root a ``--repo OWNER/NAME`` hint is resolved against: the family
 #: keeps one checkout per repository directly under this directory (``AGENTS.md``
@@ -214,7 +213,7 @@ def pilot_repos() -> set[str]:
                 rows.add(line.split("/")[-1])
 
         return rows or set(_PILOT_DEFAULT)
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return set(_PILOT_DEFAULT)
 
 def _ledger_has_head(repo: str, head: str, ledger_root: Path) -> bool:
@@ -251,6 +250,15 @@ def ledger_join(repo: str, head: str, *, ledger_root: str | Path | None = None) 
     call time so tests can isolate the join via monkeypatch.
     """
     root = Path(ledger_root) if ledger_root is not None else VERIFY_LEDGER_ROOT
+
+    if not head:
+        # 输入完整性（R1 S2）：空 head 会让前缀比对 startswith("") 对任何账本行
+        # 恒真 = 静默放行。空 head 不是「没记录」而是「没有可 join 的对象」，
+        # 与 pilot 与否无关，一律阻断。
+        return (["verify ledger join refused an empty head — an empty merge head "
+                 "joins no evidence, and prefix-matching an empty key would pass "
+                 "every record"], "")
+
     short = repo.rsplit("/", 1)[-1]
 
     if short not in pilot_repos():
@@ -1075,6 +1083,11 @@ def check_pr(pr: dict, expect_head: str | None = None, *, allow_cjk: bool = Fals
     if body_head and head and not (head.startswith(body_head) or body_head.startswith(head)):
         detail = f"verify record head={body_head!r} does not match the PR head " f"{head[:MIN_HEAD_PREFIX]} — the record describes a different tree than the one being merged"
         problems.append(detail)
+    elif body_head and not head:
+        # R1 S2: record names a tree while the payload names none — nothing to
+        # join, which is a refusal (fail-closed), never a silent skip.
+        problems.append(f"PR payload carries no head SHA — the verify record names "
+                        f"{body_head!r} but there is nothing to join it to")
 
     return problems
 

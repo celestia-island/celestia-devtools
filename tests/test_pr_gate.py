@@ -2639,6 +2639,73 @@ class test_verify_chain_join:
         body = GOOD_RECORD + " model=glm-5.3-flash"
         assert any("not provider/model" in p for p in body_problems(body))
 
+    def test_record_fields_fence_guard_has_a_direct_negative(self, tmp_path):
+        # MUT:M8 的直接负测（R2 S3-b）：_record_fields 的 fence/shape 防护
+        # 删掉时会拿 fenced 记录喂交叉校验——这条测试把「防护在位」本身钉死：
+        # fenced-only 正文 → {}（防护生效）；fenced + prose 同树 → 仍只读 prose。
+        from celestia_devtools.vcs.pr_gate import _record_fields
+        fenced_only = "~~~\n" + GOOD_RECORD + "\n~~~"
+        assert _record_fields(fenced_only) == {}
+        assert _record_fields("> " + GOOD_RECORD) == {}
+        assert _record_fields("    " + GOOD_RECORD) == {}
+        both = "prose record below\n" + GOOD_RECORD
+        assert _record_fields(both).get("head") == "aaaaaaaaaaaaa"
+        assert _record_fields("") == {}
+        assert _record_fields(GOOD_RECORD + "\n" + GOOD_RECORD) == {}
+
+    def test_empty_head_blocked_everywhere(self):
+        # R1 S2：空 head 让前缀比对恒真（静默放行）+ 交叉校验自熄——两处都硬阻断
+        import tempfile as _tf
+
+        with _tf.TemporaryDirectory() as _td:
+            problems, _ = ledger_join("celestia-island/noa", "", ledger_root = _td)
+
+        assert problems and ("refused an empty head" in problems[0])
+        pr = {"state": "open", "mergeable": True, "title": GOOD_TITLE, "body": GOOD_BODY + GOOD_RECORD, "head": {"sha": ""}, "base": {"ref": "master"}}
+        found = check_pr(pr, expect_head = "a" * 40)
+        assert any("nothing to join it to" in p for p in found), found
+
+    def test_gate_wiring_pilot_blocks_without_record(self, tmp_path, monkeypatch, capsys):
+        # R1 S1（旗舰意图的承重接线）：_gate 必须真的调用 ledger_join——
+        # pilot 仓 + 无记录账本 → rc=1 且 stderr 点名；删掉 _gate 里那 4 行
+        # 接线，本测试必红（此前删之全绿 = 幽灵接线）。
+        monkeypatch.setattr(pr_gate_module, "pilot_repos", lambda: {"r"})
+        (tmp_path / "ledger").mkdir()  # 根在、无文件 = 「没记录」不是「没账本」
+        monkeypatch.setattr(pr_gate_module, "VERIFY_LEDGER_ROOT", tmp_path / "ledger")
+        pr = {"state": "open", "mergeable": True, "title": GOOD_TITLE, "body": GOOD_BODY + GOOD_RECORD, "head": {"sha": "a" * 40}, "base": {"ref": "master"}}
+        runner = _FakeRunner([(200, pr)])
+        rc = _gate("o/r", 1, "a" * 40, allow_cjk = False, do_merge = False, runner = runner)
+        assert rc == 1
+        captured = capsys.readouterr()
+        assert "verify ledger carries no record" in (captured.err + captured.out)
+
+    def test_gate_wiring_non_pilot_prints_advisory(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setattr(pr_gate_module, "pilot_repos", lambda: set())
+        monkeypatch.setattr(pr_gate_module, "VERIFY_LEDGER_ROOT", tmp_path / "ledger")
+        pr = {"state": "open", "mergeable": True, "title": GOOD_TITLE, "body": GOOD_BODY + GOOD_RECORD, "head": {"sha": "a" * 40}, "base": {"ref": "master"}}
+        runner = _FakeRunner([(200, pr)])
+        rc = _gate("o/r", 1, "a" * 40, allow_cjk = False, do_merge = False, runner = runner)
+        assert rc == 0
+        assert "advisory" in capsys.readouterr().out
+
+    def test_head_rejects_65_hex_and_uppercase(self):
+        # R1 S3：上界 64 与小写 hex 各自要有夹具（变异存活过一次的形状）
+        body65 = re.sub(r"head=[0-9a-f]+", "head=" + ("a" * 65), GOOD_RECORD)
+        assert any("not a hex SHA prefix" in p for p in body_problems(body65))
+        body_up = re.sub(r"head=[0-9a-f]+", "head=" + ("A" * 13), GOOD_RECORD)
+        assert any("not a hex SHA prefix" in p for p in body_problems(body_up))
+
+    def test_pilot_file_fallbacks(self, tmp_path, monkeypatch):
+        # 空文件 → 回落创始对（rows or 默认）；坏编码 → 同样回落（R1 S3）
+        empty = tmp_path / "empty.txt"
+        empty.write_text("", encoding = "utf-8")
+        monkeypatch.setattr(pr_gate_module, "_PILOT_FILE", empty)
+        assert pilot_repos() == {"noa", "celestia-devtools"}
+        bad = tmp_path / "bad.txt"
+        bad.write_bytes(b"\xff\xfe noa\n")
+        monkeypatch.setattr(pr_gate_module, "_PILOT_FILE", bad)
+        assert pilot_repos() == {"noa", "celestia-devtools"}
+
     def test_check_pr_cross_checks_body_head_against_payload_head(self):
         pr = {"state": "open", "mergeable": True, "title": GOOD_TITLE, "body": GOOD_BODY + GOOD_RECORD, "head": {"sha": "d" * 40}, "base": {"ref": "master"}}
         problems = check_pr(pr, expect_head = "d" * 40)
