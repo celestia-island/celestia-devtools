@@ -143,3 +143,73 @@ def test_router_ternary_object_locations_pass(tmp_path):
 def test_router_ternary_with_unsafe_branch_flagged(tmp_path):
     f = write(tmp_path, "router.push(cond ? { path: '/ok' } : target);\n")
     assert codes(nav_lint.scan_file(f)) == ["router-target"]
+
+# ── 2026-12-08: marker-precision + line-number regression (#3002 findings) ──
+
+def test_prose_mention_of_nav_ok_does_not_suppress(tmp_path):
+    """A comment that merely mentions the word must not exempt the call site
+    (the bare `nav-ok\\b` regex granted an exemption from prose)."""
+    f = write(
+        tmp_path,
+        "/* See the nav-ok convention before touching this. */\n"
+        "router.push(redirect);\n",
+    )
+    assert codes(nav_lint.scan_file(f)) == ["router-target"]
+
+def test_nav_ok_with_reason_still_suppresses(tmp_path):
+    f = write(tmp_path, "// nav-ok: sanitized through safeRedirect()\n" "router.push(redirect);\n")
+    assert nav_lint.scan_file(f) == []
+
+def test_block_comment_stripping_keeps_line_numbers(tmp_path):
+    """A multi-line block comment above the call must not shift the reported
+    line number: strip the comment but keep the newlines it spanned."""
+    f = write(
+        tmp_path,
+        "/* one\n"
+        "   two\n"
+        "   three\n"
+        "   four\n"
+        "   five */\n"
+        "router.push(redirect);\n",
+    )
+    findings = nav_lint.scan_file(f)
+    assert [x.line for x in findings] == [6]
+
+def test_line_comment_run_keeps_line_numbers(tmp_path):
+    f = write(
+        tmp_path,
+        "// a\n// b\n// c\n// d\n// e\nrouter.push(redirect);\n",
+    )
+    findings = nav_lint.scan_file(f)
+    assert [x.line for x in findings] == [6]
+
+def test_prose_mention_bare_mode_marker_still_needed(tmp_path):
+    """Under --allow-bare-nav-ok, prose mentioning the word must STILL not
+    exempt the call site: only the comment-marker form works. This is what
+    pins the marker-precision fix - in default mode require_reason would
+    catch the prose anyway, so this is the one mode where the fix is
+    observable. MUT:prose-bare
+    """
+    f = write(
+        tmp_path,
+        "/* See the nav-ok convention before touching this. */\n"
+        "router.push(redirect);\n",
+    )
+    assert codes(nav_lint.scan_file(f, require_reason=False)) == ["router-target"]
+    # The marker form suppresses even without a reason in bare mode.
+    f2 = write(
+        tmp_path,
+        "// nav-ok\nrouter.push(redirect);\n",
+        name="marker.ts",
+    )
+    assert nav_lint.scan_file(f2, require_reason=False) == []
+
+def test_vue_comment_marker_suppresses(tmp_path):
+    f = write(
+        tmp_path,
+        "<!-- nav-ok: href is rewritten by the auth interceptor -->\n"
+        "<a v-bind:href=\"external\">login</a>\n",
+        name="sample.vue",
+    )
+    assert nav_lint.scan_file(f) == []
+
