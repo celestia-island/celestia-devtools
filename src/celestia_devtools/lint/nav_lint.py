@@ -73,7 +73,14 @@ _HISTORY_CALL_RE = re.compile(r"(?<![\w$])(?:window\.)?history\.(pushState|repla
 
 #: nav-ok escape hatch: same line or the line above. JS ``// nav-ok`` /
 #: ``/* nav-ok */`` and Vue ``<!-- nav-ok -->``.
-_NAV_OK_RE = re.compile(r"nav-ok\b")
+#: The word must ride a COMMENT MARKER (`//` / `/*` / `<!--`) immediately
+#: before it, so prose that merely *mentions* the convention - a docstring,
+#: a comment explaining the rule, anything not shaped like a marker - does
+#: not exempt the nearest call site (chest #2996's B lane, 2026-12-08:
+#: prose started "The nav-ok convention lives in ..." and was exempting).
+#: Whether a *reason* is additionally required stays with
+#: ``--require-reason`` (default on), unchanged.
+_NAV_OK_RE = re.compile(r"(?://|/\*|<!--)\s*nav-ok\b")
 
 #: The annotation must carry a reason (anything non-empty after the
 #: marker, e.g. ``nav-ok: validated upstream``).
@@ -280,7 +287,10 @@ def scan_file(path: Path, require_reason: bool = True) -> List[finding_record]:
 
     # Blank // line comments AND /* block comments */ so call sites that
     # only exist inside prose (doc comments) never count.
-    text = re.sub(r"/\*.*?\*/", "", text, flags = re.DOTALL)
+    # Strip block comments but KEEP the newlines they spanned: collapsing them
+    # shifts every reported line number by however many lines the comment
+    # covered, per file (2026-12-08: the offsets were +29..+50 on one repo).
+    text = re.sub(r"/\*.*?\*/", lambda m: "\n" * m.group(0).count("\n"), text, flags = re.DOTALL)
     lines = text.splitlines()
     findings: List[finding_record] = []
 
