@@ -24,6 +24,7 @@ Exit codes: 0 success / 1 refused or failed / 2 usage.
 from __future__ import annotations
 
 import argparse
+import importlib
 import os
 import re
 import subprocess
@@ -37,7 +38,7 @@ from pathlib import Path
 # recycle flow runs from the canonical main checkout. Creating with the other
 # spelling shipped worktrees that needed `git worktree repair` before removal
 # (three incidents: chest #2280 / #2281 / #2286 recycles, 2026-11-08/09).
-WORKSPACE = Path("/mnt/codespace")
+WORKSPACE = Path(os.environ.get("WT_NEW_WORKSPACE", "/mnt/codespace"))
 WORKTREES = WORKSPACE / "_worktree"
 WT_LINK = WORKSPACE / "_tools" / "wt_link.py"
 # Repository names may start with a dot: the org's own community-health repo is
@@ -584,14 +585,11 @@ def mark_owner(target: Path, repo: str, slug: str, owner: str | None) -> None:
     command's contract — everything except the summary goes to stderr.
     """
     try:
-        sys.path.insert(0, str(_devtools_src()))
-        import celestia_devtools
-        # A devtools already imported from another checkout would ignore the
-        # path just inserted, so the location the path names must be the one
-        # that answers; otherwise this is treated as "helper not found".
-        if not Path(celestia_devtools.__file__).resolve().is_relative_to(Path(_devtools_src()).resolve()):
-            raise ModuleNotFoundError(f"celestia_devtools not found under {_devtools_src()}")
-        from celestia_devtools.vcs import wt_ledger
+        source = _devtools_src()
+        # Only the named checkout is searched: a devtools that happens to be
+        # installed elsewhere, or already imported from elsewhere, must not be
+        # mistaken for the one this script was told to use.
+        wt_ledger = importlib.import_module("celestia_devtools.vcs.wt_ledger", str(source))
         record = wt_ledger.build_owner_record(repo, slug, target, label = owner, head = git(["rev-parse", "HEAD"], target).stdout.strip())
         written = wt_ledger.write_owner(target, record)
         if written.get("primary") is None:

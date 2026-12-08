@@ -6,14 +6,19 @@ Each fixture builds a throwaway git repository under ``tmp_path`` and hands
  this machine's global ``core.hooksPath`` cannot reject the fixture commits.
 """
 
-import importlib.util
 import json
 import os
+import shutil
 import stat
 import subprocess
+import sys
 from pathlib import Path
 import pytest
 from celestia_devtools.vcs import wt_ledger
+
+#: Where this checkout's ``src`` lives — the directory the mirror script is
+#: told to load the helper from in the call-site test below.
+DEVTOOLS_SRC = Path(__file__).resolve().parents[1] / "src"
 
 def _git(repo: Path, *args: str) -> str:
     done = subprocess.run(["git", "-c", "core.hooksPath=", "-C", str(repo), *args], check = False, capture_output = True, text = True, encoding = "utf-8", errors = "replace")
@@ -202,21 +207,98 @@ def test_claim_state_treats_an_expired_lock_as_free(tmp_path: Path, monkeypatch:
     expired = wt_ledger.claim_state("celestia-devtools", "wt-guard")
     assert expired["held"] is False
 
-def test_wt_new_marks_after_success_and_stays_quiet(worktree: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
-    # MUT:marker-not-called — commenting the mark_owner() call out in wt_new.py
-    # reddens this; the marker must exist and stdout must stay clean.
-    spec = importlib.util.spec_from_file_location("wt_new_mirror", Path(__file__).resolve().parents[1] / "_tools" / "wt_new.py")
-    assert (spec is not None) and (spec.loader is not None)
-    wt_new = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(wt_new)
+# ------------------------------------------------- the call site in wt_new.py
+# The tests above drive the helper directly. The two below drive the REAL
+# `celestia-devtools/_tools/wt_new.py` as a subprocess: without them, deleting
+# the `mark_owner(...)` line from `main()` would leave every one of them green,
+# because the helper is only reachable through that line.
+def _fixture_workspace(tmp_path: Path) -> tuple[Path, Path]:
+    """A workspace-shaped tree outside the real one: the script is the real
+    file, at the depth ``main()`` uses to locate its sibling checkout.
 
-    monkeypatch.setattr(wt_new, "_devtools_src", lambda: str(tmp_path / "missing-src"))
-    wt_new.mark_owner(worktree, "celestia-devtools", "owner-fixture", "tester")
-    captured = capsys.readouterr()
-    assert "WARN owner marker" in captured.err
-    assert captured.out == ""
-    monkeypatch.setattr(wt_new, "_devtools_src", lambda: str(Path(__file__).resolve().parents[1] / "src"))
-    wt_new.mark_owner(worktree, "celestia-devtools", "owner-fixture", "tester")
-    found = wt_ledger.read_owner(worktree)
-    assert found["present"] is True
-    assert found["record"]["owner"]["label"] == "tester"
+    ``tmp_path/fake/celestia-devtools/_tools/wt_new.py`` + an empty
+    ``.../celestia-devtools/src`` is control B; copying this checkout's ``src``
+    there makes the helper importable, which is the positive wing.
+    """
+    fake = tmp_path / "fake"
+    tools = fake / "celestia-devtools" / "_tools"
+    tools.mkdir(parents = True)
+    (fake / "celestia-devtools" / "src").mkdir(parents = True)
+    (fake / "_tools").mkdir(parents = True)
+    mirror = Path(__file__).resolve().parents[1] / "_tools" / "wt_new.py"
+    (tools / "wt_new.py").write_bytes(mirror.read_bytes())
+    # The real wt_link verifies links against /mnt/work/codespace/_worktree only,
+    # so it is stubbed here: link verification has its own suite, and the step
+    # this test is about is what happens after a successful create.
+    stub = "import sys\nmode = sys.argv[1] if len(sys.argv) > 1 else ''\n"
+    stub += "print('[wt-link-stub] OK' if mode == 'verify' else '[wt-link-stub] worktree')\n"
+    (fake / "_tools" / "wt_link.py").write_text(stub, encoding = "utf-8")
+    bare = tmp_path / "origin" / "repo.git"
+    _git(tmp_path, "init", "-q", "--bare", "-b", "master", str(bare))
+    seed = tmp_path / "seed"
+    seed.mkdir()
+    _git(seed, "init", "-q", "-b", "master")
+    _git(seed, "config", "user.email", "fixture@example.com")
+    _git(seed, "config", "user.name", "fixture")
+    (seed / "README.md").write_text("fixture\n", encoding = "utf-8")
+    _git(seed, "add", "-A")
+    _git(seed, "commit", "-m", "seed")
+    _git(seed, "remote", "add", "origin", str(bare))
+    _git(seed, "push", "-q", "origin", "master")
+    _git(seed, "symbolic-ref", "HEAD", "refs/heads/master")
+    repo = fake / "fixture-repo"
+    _git(tmp_path, "clone", "-q", str(bare), str(repo))
+    _git(repo, "config", "user.email", "fixture@example.com")
+    _git(repo, "config", "user.name", "fixture")
+    _git(repo, "checkout", "-q", "-B", "master", "origin/master")
+    return fake, repo
+
+def _install_helper(fake: Path) -> None:
+    """Put this checkout's ``celestia_devtools`` where the script looks first."""
+    target = fake / "celestia-devtools" / "src" / "celestia_devtools"
+    shutil.copytree(DEVTOOLS_SRC / "celestia_devtools", target, dirs_exist_ok = True, ignore = shutil.ignore_patterns("__pycache__"))
+
+def _create(fake: Path, pythonpath: str) -> subprocess.CompletedProcess:
+    script = fake / "celestia-devtools" / "_tools" / "wt_new.py"
+    existing = os.environ.get("PYTHONPATH") or ""
+    environment = {**os.environ, "WT_NEW_WORKSPACE": str(fake), "PYTHONPATH": os.pathsep.join([pythonpath, existing] if existing else [pythonpath])}
+    return subprocess.run([sys.executable, str(script), "fixture-repo", "pinned"], capture_output = True, text = True, encoding = "utf-8", errors = "replace", env = environment, timeout = 300)
+
+def test_wt_new_main_writes_the_owner_marker(tmp_path: Path) -> None:
+    # MUT:call-site-dropped — removing the mark_owner() call from main()
+    # reddens this (nothing else in the run can produce the record).
+    fake, repo = _fixture_workspace(tmp_path)
+    (fake / "celestia-devtools" / "src").mkdir(exist_ok = True)
+    _install_helper(fake)
+    done = _create(fake, str(DEVTOOLS_SRC))
+    assert done.returncode == 0, done.stderr
+    assert "WARN owner marker" not in done.stderr
+    record = repo / ".git" / "worktrees" / "pinned" / "wt-owner.json"
+    assert record.is_file()
+    payload = json.loads(record.read_text(encoding = "utf-8"))
+    assert payload["schema"] == 1
+    assert payload["slug"] == "pinned"
+    assert payload["repo"] == "fixture-repo"
+    assert payload["worktree_realpath"] == os.path.realpath(str(fake / "_worktree" / "fixture-repo" / "pinned"))
+
+def test_wt_new_main_warns_and_creates_anyway_without_the_helper(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # MUT:marker-made-fatal — turning the marker failure into a non-zero exit
+    # reddens this. Negative control for the test above: same command with the
+    # helper made unreachable, so a WARN appears while the create still succeeds.
+    fake, repo = _fixture_workspace(tmp_path)
+    # Fail-closed "not there": an EMPTY directory on the path is exactly the
+    # state in which the named location cannot answer for the module.
+    empty_src = tmp_path / "empty-src"
+    empty_src.mkdir()
+    monkeypatch.setenv("CELESTIA_DEVTOOLS_SRC_BREAK", "")
+    # The script asks for `$CELESTIA_DEVTOOLS_SRC` first; point it at a
+    # directory that provably has no package in it.
+    (empty_src / "celestia_devtools").mkdir()
+    (empty_src / "celestia_devtools" / "__init__.py").write_text("", encoding = "utf-8")
+    (empty_src / "celestia_devtools" / "vcs").mkdir()
+    (empty_src / "celestia_devtools" / "vcs" / "__init__.py").write_text("", encoding = "utf-8")
+    done = _create(fake, str(empty_src))
+    assert done.returncode == 0, done.stderr
+    assert "WARN owner marker" in done.stderr
+    assert "✅ worktree ready" in done.stdout
+    assert not (repo / ".git" / "worktrees" / "pinned" / "wt-owner.json").exists()
