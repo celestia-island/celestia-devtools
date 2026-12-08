@@ -120,6 +120,7 @@ import shlex
 import subprocess
 import sys
 import time
+from pathlib import Path
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -181,6 +182,96 @@ _VERSION_MID_RE = re.compile(r"\bv\s?\d+\b(?!\s*\.\s*\d)", re.IGNORECASE)
 MIN_HEAD_PREFIX = 7
 
 DEFAULT_BASE = "master"
+
+# ── verify ledger join (2026-12-08 user ruling, verify-chain closure) ────────
+#
+# The closing `verify:` record used to be pure self-description: no join key
+# tied its numbers to any recorded run. `head=` (required in the c3 lane)
+# names the tree the closing rounds ran on, and the merge-time join below
+# makes "the ledger has a record" mean "a record for THE merged head exists"
+# — closing the old loophole where the pre-push gate accepted any record for
+# any SHA. Pilot repos (2026-11-04 ruling) block; other repos advise, and
+# expanding the pilot list stays a separate user decision.
+VERIFY_LEDGER_ROOT = Path("/mnt/work/verify-ledger")
+_PILOT_FILE = Path("/mnt/codespace/_tools/verify-gate-pilot.txt")
+_PILOT_DEFAULT = {"noa", "celestia-devtools"}
+
+def pilot_repos() -> set[str]:
+    """Repos where the verify.run ledger gate is HARD at merge time.
+
+    Read from the workspace pilot list (the 2026-11-04 pre-push pilot owns
+    that vocabulary); falls back to the founding pair when the file is
+    unreadable — failing toward the known pilot, never toward open.
+    """
+
+    try:
+        rows = set()
+
+        for line in _PILOT_FILE.read_text(encoding = "utf-8").splitlines():
+            line = line.strip()
+
+            if line and not line.startswith("#"):
+                rows.add(line.split("/")[-1])
+
+        return rows or set(_PILOT_DEFAULT)
+    except OSError:
+        return set(_PILOT_DEFAULT)
+
+def _ledger_has_head(repo: str, head: str, ledger_root: Path) -> bool:
+    short = repo.rsplit("/", 1)[-1]
+    path = ledger_root / f"{repo.split('/', 1)[0]}__{short}.jsonl"
+
+    if not path.is_file():
+        return False
+
+    prefix = head[:MIN_HEAD_PREFIX]
+
+    for line in path.read_text(encoding = "utf-8").splitlines():
+        if not line.strip():
+            continue
+
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+
+        if str(rec.get("head") or "").startswith(prefix):
+            return True
+
+    return False
+
+def ledger_join(repo: str, head: str, *, ledger_root: str | Path | None = None) -> tuple[list[str], str]:
+    """Merge-time join of the closing record to the verify.run ledger.
+
+    Returns ``(blocking_problems, advisory_note)``: pilot repos get a blocking
+    problem when the ledger cannot prove a run for this head; non-pilot repos
+    get an advisory line (printed, never blocks — expanding the pilot list is
+    the 2026-11-04 ruling's explicit follow-up decision, not this gate's to
+    make unilaterally). ``ledger_root=None`` resolves the module default at
+    call time so tests can isolate the join via monkeypatch.
+    """
+    root = Path(ledger_root) if ledger_root is not None else VERIFY_LEDGER_ROOT
+    short = repo.rsplit("/", 1)[-1]
+
+    if short not in pilot_repos():
+        if root.is_dir() and _ledger_has_head(repo, head, root):
+            return [], ""
+
+        return [], (f"no verify.run record for head {head[:MIN_HEAD_PREFIX]} " f"(advisory — {short} is not a ledger pilot repo)")
+
+    if not root.is_dir():
+        # The pre-push pilot gate (same repos) refuses unrecorded pushes on
+        # this machine; a merge of a push that bypassed it is exactly what
+        # this join exists to catch, so a missing ledger must not pass
+        # silently — but it is an environment problem, so the message says
+        # so instead of accusing the PR.
+        return ([f"verify ledger root {root} is missing on this machine — "
+                 f"cannot join head evidence for pilot repo {short}"], "")
+
+    if not _ledger_has_head(repo, head, root):
+        return ([f"verify ledger carries no record for head {head[:MIN_HEAD_PREFIX]} — " f"pilot repo {short} must record its closing run (verify_record.py run)"], "")
+
+    return [], ""
 
 # ZWJ-sequence gitmojis from the lint whitelist (e.g. 🧑‍💻): the joiner is
 # load-bearing inside them, so the zero-width strip must NOT eat it —
@@ -286,7 +377,7 @@ _TOKEN_RE = re.compile(r"([A-Za-z][A-Za-z0-9_-]*)[ \t]*=[ \t]*([^\s`*（(，,；
 # Parallel accounting (2026-12-04 field law) — the same vocabulary
 # verify_account enforces: a record may declare `parallel=3` +
 # `parallel-kinds=123` and then the serial rounds floor relaxes.
-_KNOWN_FIELDS = {"rounds", "clean", "s0", "s1", "s2", "s3", "hardcap", "gates", "post-cap", "c3", "doc-lint", "budget", "hardware", "gates-behavior", "gates-static", "actual", "parallel", "parallel-kinds"}
+_KNOWN_FIELDS = {"rounds", "clean", "s0", "s1", "s2", "s3", "hardcap", "gates", "post-cap", "c3", "doc-lint", "budget", "hardware", "gates-behavior", "gates-static", "actual", "parallel", "parallel-kinds", "head", "model"}
 _COUNTER_FIELDS = ("rounds", "clean", "s0", "s1", "s2", "s3", "gates", "post-cap", "c3", "doc-lint", "actual", "parallel", "parallel-kinds")
 _HARD_ROUND_CAP = 6
 _HARDCAP_VALUES = {"yes", "no"}
@@ -814,11 +905,14 @@ def body_problems(body: str) -> list[str]:
         # the block's arithmetic silently wrong if the guard above were
         # ever refactored away.
         actual = numbers["actual"]
+
         if actual < rounds:
             problems.append(f"verify record actual={actual} < rounds={rounds} (actual is the total really run; it cannot be smaller)")
-        if actual < clean + 1:
+
+        if actual < (clean + 1):
             problems.append(f"verify record actual={actual} < clean+1={clean + 1} ({clean} clean rounds cannot fit in fewer)")
-        if ("c3" in fields) and (actual < numbers["c3"] + 1):
+
+        if ("c3" in fields) and (actual < (numbers["c3"] + 1)):
             problems.append(f"verify record actual={actual} < c3+1={numbers['c3'] + 1} (the streak must fit in the rounds really run)")
         # 2026-12-04: no upper cap on actual — the authority dropped the
         # over-cap/hardcap bookkeeping relation together with the rounds cap
@@ -826,6 +920,26 @@ def body_problems(body: str) -> list[str]:
 
     if ("hardware" in fields) and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", fields["hardware"]):
         problems.append(f"verify record hardware={fields['hardware']!r} is not a registry hw-id")
+
+    # `head=<sha-prefix>` — the join key between the body's claim and the
+    # verify.run ledger (2026-12-08 ruling): without it the closing numbers
+    # can never be tied to the recorded run that supposedly produced them.
+    # REQUIRED in the c3 lane (code/behavior runs are exactly what the ledger
+    # records); optional in the structural lane (doc-tooling runs are not
+    # ledgered). check_pr cross-checks the value against the PR's real head.
+    if "c3" in fields:
+        head_field = fields.get("head")
+
+        if not head_field:
+            problems.append("verify record is missing fields ['head'] (the ledger join key: the head SHA the closing rounds ran on)")
+        elif not re.fullmatch(r"[0-9a-f]{7,64}", head_field):
+            problems.append(f"verify record head={head_field!r} is not a hex SHA prefix ({MIN_HEAD_PREFIX}..64 chars)")
+
+    # `model=<provider/model>` — which model family ran the closing reviews
+    # (2026-12-08 heterogeneous-review pilot). Optional; only the shape is
+    # policed so a typo surfaces instead of silently meaning nothing.
+    if ("model" in fields) and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}/[A-Za-z0-9][A-Za-z0-9._-]{0,63}", fields["model"]):
+        problems.append(f"verify record model={fields['model']!r} is not provider/model")
 
     if problems:
         return problems
@@ -854,14 +968,18 @@ def body_problems(body: str) -> list[str]:
     # rounds >= max(4, c3+1) (whose extra +1 exists because a serial streak
     # must include the author's own round).
     parallel = numbers.get("parallel", 0)
-    if parallel and parallel != 3:
+
+    if parallel and (parallel != 3):
         problems.append(f"verify record parallel={parallel}; the parallel batch is exactly 3")
+
     if parallel == 3:
         kinds = fields.get("parallel-kinds", "")
+
         # The authority is order-blind: any digit multiset covering all three
         # kinds accepts ("321", "1123", …), so the mirror compares sets too.
         if set(kinds) != {"1", "2", "3"}:
             problems.append(f"verify record parallel-kinds={kinds!r} is not one reviewer of each kind (1/2/3 in any order)")
+
         if clean < c3:
             problems.append(f"verify record parallel={parallel} with clean={clean} < c3={c3}")
 
@@ -875,13 +993,39 @@ def body_problems(body: str) -> list[str]:
 
 # ── PR-level checks ──────────────────────────────────────────────────────────
 
-def check_pr(
-    pr: dict,
-    expect_head: str | None = None,
-    *,
-    allow_cjk: bool = False,
-    base: str = DEFAULT_BASE
-) -> list[str]:
+def _record_fields(body: str) -> dict[str, str]:
+    """The single prose record's fields, or ``{}`` when the body is not
+    exactly one clean prose record (those shapes are already reported by
+    :func:`body_problems`; this exists so check-level cross-checks can read
+    fields without duplicating the fence/shape logic).
+    """
+    fenced, prose, _unclosed = _split_fences(body)
+    hits = []
+
+    for line in prose:
+        m = _RECORD_RE.search(line)
+
+        if m:
+            hits.append((m, line))
+
+    if len(hits) != 1:
+        return {}
+
+    m, line = hits[0]
+    raw = _strip_decoration(m.group(1))
+    lead = line[: len(line) - len(line.lstrip())]
+
+    if ("\t" in lead) or (len(lead) >= 4) or line.lstrip().startswith(">"):
+        return {}
+
+    fields: dict[str, str] = {}
+
+    for tok in _TOKEN_RE.finditer(raw):
+        fields[tok.group(1).lower().replace("_", "-")] = tok.group(2).rstrip(".,;)")
+
+    return fields
+
+def check_pr(pr: dict, expect_head: str | None = None, *, allow_cjk: bool = False, base: str = DEFAULT_BASE) -> list[str]:
     """All merge-blocking problems of one PR payload (empty = merge allowed)."""
     problems: list[str] = []
     title = pr.get("title") or ""
@@ -919,6 +1063,19 @@ def check_pr(
 
     problems.extend(title_problems(title, allow_cjk = allow_cjk))
     problems.extend(body_problems(pr.get("body") or ""))
+
+    # The body's `head=` names the tree the closing rounds ran on; the PR
+    # payload carries the tree actually being merged. When both exist they
+    # must name the same commit — a record for a different tree is evidence
+    # about something else entirely (2026-12-08 verify-chain closure; this is
+    # the merge-time half of the join, the ledger half is `_gate`'s
+    # ledger_join for pilot repos).
+    body_head = _record_fields(pr.get("body") or "").get("head")
+
+    if body_head and head and not (head.startswith(body_head) or body_head.startswith(head)):
+        detail = f"verify record head={body_head!r} does not match the PR head " f"{head[:MIN_HEAD_PREFIX]} — the record describes a different tree than the one being merged"
+        problems.append(detail)
+
     return problems
 
 # ── gh plumbing (subprocess — gh carries its own auth) ───────────────────────
@@ -1661,6 +1818,7 @@ def _head_blob(root: str, head: str, name: str, *, absent_is_empty: bool = False
     # repository). Naming it explicitly keeps `git cat-file -e ^{commit}` from
     # being handed an empty object name.
     head = head or "HEAD"
+
     # Prove the COMMIT exists first. Without this, `git show <bad>:<path>`
     # fails for two unrelated reasons and the messages overlap: a path the head
     # does not carry says "does not exist in <sha>", while a file that IS on
@@ -1732,6 +1890,18 @@ def _gate(repo: str, pr: int, expect_head: str | None, *, allow_cjk: bool, do_me
             return 1
 
     problems = check_pr(data, expect_head, allow_cjk = allow_cjk, base = base)
+
+    # Verify-ledger join (2026-12-08 ruling): pilot repos must have a recorded
+    # run for THIS head; other repos get the advisory line. Runs after
+    # check_pr so the body `head=` shape problems are the first report.
+    payload_head = (data.get("head") or {}).get("sha") or ""
+    join_problems, join_advisory = ledger_join(repo, payload_head)
+
+    if join_problems:
+        problems.extend(join_problems)
+    elif join_advisory:
+        print(f"ℹ️ verify ledger join: {join_advisory}")
+
     comment_body_grant, _comment_waiver_problems = comment_waiver(data.get("body") or "")
     artifact_grant, _artifact_waiver_problems = artifact_waiver(data.get("body") or "")
     # The comment gate runs BEFORE the waiver split, and its refusals are held
@@ -1944,8 +2114,10 @@ def _pull_trailers(repo: str, pr: int, runner) -> list[str]:
     # `gh_api` wraps a non-object JSON body as {"_raw": <value>}; a commit list
     # is an array, so that is where it is.
     commits = response.get("_raw") if isinstance(response, dict) else None
-    if status != 200 or not isinstance(commits, list):
+
+    if (status != 200) or not isinstance(commits, list):
         return []
+
     seen: set[str] = set()
     trailers: list[str] = []
 
@@ -1965,9 +2137,10 @@ def _pull_trailers(repo: str, pr: int, runner) -> list[str]:
         for line in message.splitlines():
             stripped = line.strip()
 
-            if stripped.startswith(_TRAILER_PREFIXES) and stripped not in seen:
+            if stripped.startswith(_TRAILER_PREFIXES) and (stripped not in seen):
                 seen.add(stripped)
                 trailers.append(stripped)
+
     return trailers
 
 def main(argv: list[str] | None = None) -> int:

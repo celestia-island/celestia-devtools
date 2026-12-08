@@ -11,16 +11,27 @@ branch must turn them red.
 
 import inspect
 import json
+from pathlib import Path
 import re
 import pytest
 import subprocess
 from celestia_devtools.lint import same_day_pins as same_day_pins_module
-from celestia_devtools.vcs.pr_gate import _gate, body_problems, check_pr, title_problems
+import celestia_devtools.vcs.pr_gate as pr_gate_module
+from celestia_devtools.vcs.pr_gate import _gate, body_problems, check_pr, ledger_join, pilot_repos, title_problems
 from celestia_devtools.vcs import pr_gate as pr_gate_module
 from celestia_devtools.vcs.pr_gate import comment_waiver as pr_gate_comment_waiver
 
+@pytest.fixture(autouse = True)
+def _ledger_free(monkeypatch, tmp_path):
+    """verify-ledger join（2026-12-08）：e2e 测试默认无账本、无 pilot——
+    任何仓都不许在本机的真账本上做 join；join 行为有自己的专属测试
+    （test_ledger_join），在那里用临时账本与显式 pilot 集合。
+    """
+    monkeypatch.setattr(pr_gate_module, "VERIFY_LEDGER_ROOT", tmp_path / "ledger")
+    monkeypatch.setattr(pr_gate_module, "pilot_repos", lambda: set())
+
 GOOD_TITLE = "✨ Make the workspace alias a required localized name with a preferred report language."
-GOOD_RECORD = "verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=6 gates=5 hardcap=no budget=ok post-cap=0 c3=3"
+GOOD_RECORD = "verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=6 gates=5 hardcap=no budget=ok post-cap=0 head=aaaaaaaaaaaaa c3=3"
 #: A body that is clean for EVERY gate in the chain: real prose (so the body
 #: gate has something to scan and finds nothing unsourced) plus a clean record.
 #: The ellipsis form also passes the body gate (loud-skip lane), so this shape
@@ -117,22 +128,22 @@ class test_body:
         assert body_problems(STRUCTURAL_BODY) == []
 
     def test_c4_stronger_record_accepted(self):
-        body = "verify: rounds=5 clean=4 S0=0 S1=0 S2=0 S3=0 gates=2 hardcap=no budget=ok post-cap=0 c3=4"
+        body = "verify: rounds=5 clean=4 S0=0 S1=0 S2=0 S3=0 gates=2 hardcap=no budget=ok post-cap=0 head=aaaaaaaaaaaaa c3=4"
         assert body_problems(body) == []
 
     def test_missing_fields_rejected(self):
         # The placeholder template shape — malformed-record family.
-        assert body_problems("verify: rounds=4 clean=3 c3=3")
+        assert body_problems("verify: rounds=4 clean=3 head=aaaaaaaaaaaaa c3=3")
 
     def test_unknown_field_rejected(self):
-        assert body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 hardcap=no gatez=1 c3=3")
+        assert body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 hardcap=no gatez=1 head=aaaaaaaaaaaaa c3=3")
 
     def test_actual_over_cap_accepted_under_hardcap(self):
         # akivili #123's real shape: 8 rounds really run, capped bookkeeping.
-        assert body_problems("verify: rounds=6 clean=3 S0=0 S1=0 S2=1 S3=3 gates=3 hardcap=yes budget=exhausted@3 post-cap=0 c3=3 actual=8") == []
+        assert body_problems("verify: rounds=6 clean=3 S0=0 S1=0 S2=1 S3=3 gates=3 hardcap=yes budget=exhausted@3 post-cap=0 head=aaaaaaaaaaaaa c3=3 actual=8") == []
 
     def test_actual_below_rounds_rejected(self):
-        problems = body_problems("verify: rounds=6 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=yes budget=exhausted@3 post-cap=0 c3=3 actual=5")
+        problems = body_problems("verify: rounds=6 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=yes budget=exhausted@3 post-cap=0 head=aaaaaaaaaaaaa c3=3 actual=5")
         assert any("actual=5 < rounds=6" in p for p in problems), problems
 
     def test_actual_below_clean_plus_one_rejected(self):
@@ -154,7 +165,7 @@ class test_body:
         # on the `<` edge — a `<=` mutation reds this test (mutate:rounds-le)
         # while the other three predicates hold strictly below their edges —
         # clean+1=3 < 5, c3+1=4 < 5, cap 5 <= 6 with hardcap=no.
-        assert body_problems("verify: rounds=5 clean=2 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=3 actual=5") == []
+        assert body_problems("verify: rounds=5 clean=2 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 head=aaaaaaaaaaaaa c3=3 actual=5") == []
 
     def test_actual_at_clean_plus_one_boundary_accepted(self):
         # Boundary pin for the clean+1 predicate alone: no `c3` (so the c3+1
@@ -168,7 +179,7 @@ class test_body:
         # hardcap=no is exactly the ceiling — a `>=` mutation reds this test
         # (mutate:cap-ge) — while rounds/clean+1/c3+1 all hold strictly
         # below their edges.
-        assert body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=3 actual=6") == []
+        assert body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 head=aaaaaaaaaaaaa c3=3 actual=6") == []
 
     def test_actual_is_wired_into_both_field_collections(self):
         # The predicates read `numbers["actual"]`, which only exists because
@@ -183,7 +194,7 @@ class test_body:
 
     def test_actual_below_c3_plus_one_rejected(self):
         # c3=5 > actual=4 while rounds/clean still fit: ONLY the c3 predicate fires.
-        problems = body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=5 actual=4")
+        problems = body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 head=aaaaaaaaaaaaa c3=5 actual=4")
         assert any("actual=4 < c3+1=6" in p for p in problems), problems
 
     def test_parallel_batch_accepted_and_dirty_refused(self):
@@ -193,30 +204,30 @@ class test_body:
         # it (a dirty parallel record is a wash switch and still refuses).
     # MUT:parallel-clean-floor-removed — deleting the clean<c3 guard turns
     # the dirty leg below red (delta-review-verified mutation).
-        ok = body_problems("verify: rounds=3 clean=3 S0=0 S1=0 S2=0 S3=0 gates=2 hardcap=no parallel=3 parallel-kinds=123 c3=3")
+        ok = body_problems("verify: rounds=3 clean=3 S0=0 S1=0 S2=0 S3=0 gates=2 hardcap=no parallel=3 parallel-kinds=123 head=aaaaaaaaaaaaa c3=3")
         assert ok == [], ok
-        dirty = body_problems("verify: rounds=3 clean=0 S0=1 S1=2 S2=9 S3=4 gates=1 hardcap=no parallel=3 parallel-kinds=123 c3=3")
+        dirty = body_problems("verify: rounds=3 clean=0 S0=1 S1=2 S2=9 S3=4 gates=1 hardcap=no parallel=3 parallel-kinds=123 head=aaaaaaaaaaaaa c3=3")
         assert any("clean=0" in p for p in dirty), dirty
 
     def test_actual_over_cap_accepted_without_hardcap(self):
         # 2026-12-04: no upper cap on actual — the over-cap/hardcap
         # bookkeeping relation is retired together with the rounds cap
         # itself (the parity corpus flips this body the same way).
-        problems = body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=3 actual=7")
+        problems = body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 head=aaaaaaaaaaaaa c3=3 actual=7")
         assert problems == [], problems
 
     def test_actual_non_integer_rejected(self):
-        problems = body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=3 actual=many")
+        problems = body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 head=aaaaaaaaaaaaa c3=3 actual=many")
         assert any("actual='many' is not a non-negative integer" in p for p in problems), problems
 
     def test_duplicate_field_rejected(self):
-        assert body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 hardcap=no c3=3 c3=3")
+        assert body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 hardcap=no head=aaaaaaaaaaaaa c3=3 c3=3")
 
     def test_clean_gt_rounds_rejected(self):
-        assert body_problems("verify: rounds=4 clean=9 S0=0 S1=0 S2=0 S3=0 hardcap=no c3=3")
+        assert body_problems("verify: rounds=4 clean=9 S0=0 S1=0 S2=0 S3=0 hardcap=no head=aaaaaaaaaaaaa c3=3")
 
     def test_hardcap_enum_rejected(self):
-        assert body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 hardcap=maybe c3=3")
+        assert body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 hardcap=maybe head=aaaaaaaaaaaaa c3=3")
 
     def test_indented_record_rejected(self):
         # The RECORD LINE itself is indented (a template shape).
@@ -246,7 +257,7 @@ class test_body:
         # Prose record + a fenced "kept for provenance" record = ambiguous set.
         body = (
             f"{GOOD_RECORD}\n\n```text\n"
-            "verify: rounds=3 clean=2 S0=0 S1=0 S2=0 S3=0 gates=2 hardcap=no budget=ok post-cap=0 c3=2\n"
+            "verify: rounds=3 clean=2 S0=0 S1=0 S2=0 S3=0 gates=2 hardcap=no budget=ok post-cap=0 head=aaaaaaaaaaaaa c3=2\n"
             "```"
         )
         assert body_problems(body)
@@ -258,17 +269,17 @@ class test_body:
         # The one place the gate could be LOOSER than the detector: two valid
         # prose records are malformed_record for the scanner.
         two = (
-            "verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=6 gates=5 hardcap=no budget=ok post-cap=0 c3=3\n"
-            "verify: rounds=5 clean=4 S0=0 S1=0 S2=0 S3=1 gates=6 hardcap=no budget=ok post-cap=0 c3=4\n"
+            "verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=6 gates=5 hardcap=no budget=ok post-cap=0 head=aaaaaaaaaaaaa c3=3\n"
+            "verify: rounds=5 clean=4 S0=0 S1=0 S2=0 S3=1 gates=6 hardcap=no budget=ok post-cap=0 head=aaaaaaaaaaaaa c3=4\n"
         )
         assert any("exactly one" in p for p in body_problems(two))
 
     def test_hidden_fenced_record_spelling_variants(self):
         # The authority matches fenced records with RECORD_RE, not a prefix
         # test — these spellings must be caught too.
-        prose = "verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=6 gates=5 hardcap=no budget=ok post-cap=0 c3=3"
+        prose = "verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=6 gates=5 hardcap=no budget=ok post-cap=0 head=aaaaaaaaaaaaa c3=3"
 
-        for hidden in ("verify:rounds=4 clean=3 c3=3", "**verify:** rounds=4 clean=3 c3=3", "1. verify: rounds=4 clean=3 c3=3"):
+        for hidden in ("verify:rounds=4 clean=3 head=aaaaaaaaaaaaa c3=3", "**verify:** rounds=4 clean=3 c3=3", "1. verify: rounds=4 clean=3 c3=3"):
             body = f"{prose}\n\n```text\n{hidden}\n```"
             assert any("hides inside a fenced block" in p for p in body_problems(body)), hidden
 
@@ -290,7 +301,11 @@ class test_body:
 
 class test_check_pr:
     def _pr(self, **overrides):
-        payload = {"state": "open", "mergeable": True, "title": GOOD_TITLE, "body": GOOD_BODY + GOOD_RECORD, "head": {"sha": "a" * 40}, "base": {"ref": "master"}}
+        # body 的 head= 必须与载荷 head 同树（check_pr 的 join 交叉校验）；
+        # 显式覆盖 head 时从覆盖值取。
+        head_sha = (overrides.get("head") or {"sha": "a" * 40})["sha"]
+        record = re.sub(r"head=[0-9a-f]+", f"head={head_sha[:13]}", GOOD_RECORD)
+        payload = {"state": "open", "mergeable": True, "title": GOOD_TITLE, "body": GOOD_BODY + record, "head": {"sha": head_sha}, "base": {"ref": "master"}}
         payload.update(overrides)
         return payload
 
@@ -374,10 +389,11 @@ class _FakeRunner:
                 stderr = ""
 
             return _files_response()
+
         # The trailer read before a squash asks `/pulls/<n>/commits`; it must not
         # consume a queued payload either, or every merge-path list shifts by one.
         # `commits` is the stand-in's commit list (None = no commits, no trailers).
-        if "/commits" in " ".join(argv) and "/pulls/" in " ".join(argv):
+        if ("/commits" in " ".join(argv)) and ("/pulls/" in " ".join(argv)):
             self.calls.append(tuple(argv))
 
             class _commits_response:
@@ -470,10 +486,10 @@ class test_round2_regressions:
         # as the detector (`c3=3*4` → 34, i.e. rounds 4 < c3+1).
         ok = (
             "verify: rounds=`4` clean=3 S0=0 S1=0 S2=0 S3=6 gates=5 hardcap=no "
-            "budget=ok post-cap=0 **c3=3**"
+            "budget=ok post-cap=0 head=aaaaaaaaaaaaa **c3=3**"
         )
         assert body_problems(ok) == []
-        looser = "verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=6 gates=5 hardcap=no " "budget=ok post-cap=0 c3=3*4"
+        looser = "verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=6 gates=5 hardcap=no " "budget=ok post-cap=0 head=aaaaaaaaaaaaa c3=3*4"
         assert any("max(4, c3+1)" in p for p in body_problems(looser))
 
     def _pr(self):
@@ -575,12 +591,12 @@ class test_merge_write_shape:
             # the any-paragraph scan never collects it. mutate: midline-quoted
             # (a scan that searches instead of prefixes also lifts this one, and
             # the equality below fails on the extra entry).
-            {"commit": {"message": "prose that quotes a trailer mid-line:\n\nsee Co-authored-by: someone, in the body"}},
+            {"commit": {"message": "prose that quotes a trailer mid-line:\n\nsee Co-authored-by: someone, in the body"}}
         ]
         runner = _RecordingRunner([(200, self._pr()), (200, {"merged": True, "sha": "c" * 40}), (200, {"commit": {"message": f"{GOOD_TITLE} (#7)"}})], commits = commits)
         assert _gate("o/r", 7, "a" * 40, allow_cjk = False, do_merge = True, runner = runner) == 0
         payload = json.loads(runner.inputs[0] or "{}")
-        assert payload["sha"] == "a" * 40
+        assert payload["sha"] == ("a" * 40)
         # Deduplicated, in first-seen order, and only from the last paragraph:
         # the prose quote is not a trailer.
         # Body only — GitHub always adds the title itself; a title inside the
@@ -606,6 +622,7 @@ class test_merge_write_shape:
         """The trailer read is best-effort: a transport failure on the commits
         GET merges with GitHub's default body rather than refusing — attribution
         is worth having, not worth a blocked merge for."""
+
         class _BoomOnce:
             def __init__(self, inner):
                 self.inner = inner
@@ -613,9 +630,11 @@ class test_merge_write_shape:
 
             def __call__(self, cmd, **kwargs):
                 argv = " ".join(str(p) for p in cmd)
-                if "/commits" in argv and "/pulls/" in argv and not self.failed:
+
+                if ("/commits" in argv) and ("/pulls/" in argv) and not self.failed:
                     self.failed = True
                     raise OSError("transport")
+
                 return self.inner(cmd, **kwargs)
 
         inner = _RecordingRunner([(200, self._pr()), (200, {"merged": True, "sha": "c" * 40}), (200, {"commit": {"message": f"{GOOD_TITLE} (#7)"}})])
@@ -632,7 +651,9 @@ class test_round4_regressions:
     """Closure-round-A findings."""
 
     def _pr(self):
-        return {"state": "open", "mergeable": True, "title": GOOD_TITLE, "body": GOOD_BODY + GOOD_RECORD, "head": {"sha": "b" * 40}, "base": {"ref": "master"}}
+        # body 的 head= 与载荷同树（join 交叉校验）
+        record = re.sub(r"head=[0-9a-f]+", "head=" + ("b" * 13), GOOD_RECORD)
+        return {"state": "open", "mergeable": True, "title": GOOD_TITLE, "body": GOOD_BODY + record, "head": {"sha": "b" * 40}, "base": {"ref": "master"}}
 
     def test_empty_expect_head_is_refused_not_ignored(self):
         # The exact failure the gate exists to prevent: an empty pin must not
@@ -776,12 +797,8 @@ class test_zwj_gitmoji:
         title anyway (2026-11-30). MUT:tag-title-allowed — reverting the
         negative lookahead reds every case in this test.
         """
-        for fixture in (
-            "⬆️ Pin the lagrange sources at v0.3.37.",
-            "⬆️ Move the baseline to v1.2.",
-            "⬆️ Keep the matrix on v0.55.518.",
-            "⬆️ Pin at v0.3.37-alpha today.",
-        ):
+
+        for fixture in ("⬆️ Pin the lagrange sources at v0.3.37.", "⬆️ Move the baseline to v1.2.", "⬆️ Keep the matrix on v0.55.518.", "⬆️ Pin at v0.3.37-alpha today."):
             assert not any("version word" in p for p in title_problems(fixture)), fixture
 
     def test_the_dotted_exemption_is_context_blind_by_design(self):
@@ -798,11 +815,8 @@ class test_zwj_gitmoji:
         comment-gate-ok: the trade-off is pinned by the three fixtures below, and
         MUT:tag-title-allowed (above) is the mutation that reds this test.
         """
-        for fixture in (
-            "✨ Adopt the v2.1 client protocol now.",
-            "✨ Add version v2.0 to the protocol.",
-            "✨ Adopt the v2.0 plan for clients now.",
-        ):
+
+        for fixture in ("✨ Adopt the v2.1 client protocol now.", "✨ Add version v2.0 to the protocol.", "✨ Adopt the v2.0 plan for clients now."):
             assert not any("version word" in p for p in title_problems(fixture)), fixture
 
     def test_a_bare_version_word_is_still_refused(self):
@@ -811,7 +825,7 @@ class test_zwj_gitmoji:
         for fixture in (
             "✨ Add v2 support for the new client.",
             "✨ Ship v12 behind the flag.",
-            "✨ The v3 path lands now.",
+            "✨ The v3 path lands now."
         ):
             assert any("version word" in p for p in title_problems(fixture)), fixture
 
@@ -907,7 +921,7 @@ class test_l910_residue:
 # never authorise a merge.
 C3_ZERO_RECORD = (
     "verify: rounds=6 clean=0 S0=0 S1=1 S2=6 S3=26 gates=6 hardcap=yes "
-    "budget=exhausted@3 c3=0"
+    "budget=exhausted@3 head=aaaaaaaaaaaaa c3=0"
 )
 
 def _waiver_text(head = "a" * 40, pr = 1, repo = "r", *, basis = None, signed = "signed: lead 2026-11-21", decl = "c3-not-fabricated: yes"):
@@ -1957,7 +1971,8 @@ class test_lockfile_gate:
     def _payload(self, head: str, body = None):
         # `head.ref` is empty on purpose: a fetch by branch would reach for the
         # network, and the checkout already contains the commit
-        return {"state": "open", "draft": False, "mergeable": True, "title": GOOD_TITLE, "body": body if body is not None else GOOD_BODY + GOOD_RECORD, "base": {"ref": "master"}, "head": {"sha": head, "ref": ""}}
+        default_body = GOOD_BODY + re.sub(r"head=[0-9a-f]+", f"head={head[:13]}", GOOD_RECORD)
+        return {"state": "open", "draft": False, "mergeable": True, "title": GOOD_TITLE, "body": body if body is not None else default_body, "base": {"ref": "master"}, "head": {"sha": head, "ref": ""}}
 
     def _runner(self, head: str, body = None, *, files = None):
         return diff_runner(self._payload(head, body), "@@ -1,0 +1,1 @@\n+x\n", files = files or ["pnpm-lock.yaml"])
@@ -2085,7 +2100,7 @@ class test_lockfile_gate:
         alerts.mkdir()
         waiver = alerts / "pr-merge-waiver-r-1.md"
         waiver.write_text("pr: 1\nhead: " + head + "\nbasis: " + ("x" * 60) + "\nc3-not-fabricated: yes\nsigned: lead 2026-12-04\n", encoding = "utf-8")
-        body = GOOD_BODY + "verify: rounds=1 clean=0 S0=0 S1=0 S2=0 S3=0 hardcap=no gates=5 c3=0"
+        body = GOOD_BODY + "verify: rounds=1 clean=0 S0=0 S1=0 S2=0 S3=0 hardcap=no gates=5 head=aaaaaaaaaaaaa c3=0"
         assert _gate("o/r", 1, head, allow_cjk = False, do_merge = False, runner = self._runner(head, body), waiver = waiver) == 1
         out, err = capsys.readouterr()
         assert "🔓 waiver" in out
@@ -2096,7 +2111,7 @@ class test_lockfile_gate:
         # announced in the merge log (MUT:lockfile-waiver).
         _root, head = self._repo(tmp_path, monkeypatch, pinned = False)
         self._pretend_published_now(monkeypatch)
-        body = GOOD_BODY + GOOD_RECORD + "\nlockfile-gate-waiver: the pin lands in the follow-up commit that this merge unblocks, tracked in the build lane\n"
+        body = GOOD_BODY + re.sub(r"head=[0-9a-f]+", f"head={head[:13]}", GOOD_RECORD) + "\nlockfile-gate-waiver: the pin lands in the follow-up commit that this merge unblocks, tracked in the build lane\n"
         assert _gate("o/r", 1, head, allow_cjk = False, do_merge = False, runner = self._runner(head, body)) == 0
         assert "lockfile-gate-waiver (PR body)" in capsys.readouterr().out
 
@@ -2430,9 +2445,7 @@ class test_body_gate_plumbing:
 
         try:
             pr_gate_module._WAIVABLE_C3_RE = re.compile(r"^(?:verify record c3=(?P<c3>\d+) < 3|body-gate: )")
-            blocking, waivable = pr_gate_module.split_waivable(
-                [f"{pr_gate_module.BODY_GATE_CATEGORY}: body:1 (quantity): x", "verify record c3=0 < 3"]
-            )
+            blocking, waivable = pr_gate_module.split_waivable([f"{pr_gate_module.BODY_GATE_CATEGORY}: body:1 (quantity): x", "verify record c3=0 < 3"])
         finally:
             pr_gate_module._WAIVABLE_C3_RE = original
 
@@ -2594,4 +2607,93 @@ class test_artifact_gate_round2:
         monkeypatch.chdir(stub)
         root, problems = pr_gate_module._artifact_root()
         assert root == str(stub)
+        assert problems == []
+
+class test_verify_chain_join:
+    """2026-12-08 裁决（verify 链闭合）：head= 是正文与账本证据的 join 键，
+    c3 车道必填并与被合并树同源；ledger join 让 pilot 仓在合并时证明
+    「这个 head 真有记录」。负例都是变异证据：删对应分支必红。"""
+
+    def test_c3_lane_requires_head(self):
+        body = GOOD_RECORD.replace(" head=aaaaaaaaaaaaa", "")
+        problems = body_problems(body)
+        assert any("missing fields ['head']" in p for p in problems), problems
+
+    def test_structural_lane_head_optional(self):
+        assert body_problems(STRUCTURAL_BODY) == []
+
+    def test_head_bad_format_rejected(self):
+        body = re.sub(r"head=[0-9a-f]+", "head=ZZZZ", GOOD_RECORD)
+        problems = body_problems(body)
+        assert any("not a hex SHA prefix" in p for p in problems), problems
+
+    def test_head_too_short_rejected(self):
+        body = re.sub(r"head=[0-9a-f]+", "head=abc", GOOD_RECORD)
+        assert any("not a hex SHA prefix" in p for p in body_problems(body))
+
+    def test_model_field_accepted(self):
+        body = GOOD_RECORD + " model=zai-coding-cn/glm-5.3-flash"
+        assert body_problems(body) == []
+
+    def test_model_bad_format_rejected(self):
+        body = GOOD_RECORD + " model=glm-5.3-flash"
+        assert any("not provider/model" in p for p in body_problems(body))
+
+    def test_check_pr_cross_checks_body_head_against_payload_head(self):
+        pr = {"state": "open", "mergeable": True, "title": GOOD_TITLE, "body": GOOD_BODY + GOOD_RECORD, "head": {"sha": "d" * 40}, "base": {"ref": "master"}}
+        problems = check_pr(pr, expect_head = "d" * 40)
+        assert any("describes a different tree" in p for p in problems), problems
+        ok = dict(pr, body = GOOD_BODY + re.sub(r"head=[0-9a-f]+", "head=" + ("d" * 13), GOOD_RECORD))
+        assert check_pr(ok, expect_head = "d" * 40) == []
+
+    # ── ledger join ────────────────────────────────────────────────────────
+    def _ledger(self, tmp_path, repo, head, owner = "celestia-island"):
+        root = tmp_path / "ledger"
+        root.mkdir(exist_ok = True)
+        short = repo.rsplit("/", 1)[-1]
+        rec = json.dumps({"schema": "verify.run/1", "kind": "full", "repo": repo, "head": head, "agent": "t", "commands": [{"argv": ["x"], "exit_code": 0}]})
+        (root / f"{owner}__{short}.jsonl").write_text(rec + "\n", encoding = "utf-8")
+        return root
+
+    def test_pilot_repo_blocks_without_record(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(pr_gate_module, "pilot_repos", lambda: {"noa"})
+        root = tmp_path / "ledger"
+        root.mkdir()  # 账本根在、但没有这个仓的文件 = 「没记录」而非「没账本」
+        problems, advisory = ledger_join("celestia-island/noa", "f" * 40, ledger_root = root)
+        assert problems and ("no record for head" in problems[0]) and not advisory
+
+    def test_pilot_repo_passes_with_matching_record(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(pr_gate_module, "pilot_repos", lambda: {"noa"})
+        root = self._ledger(tmp_path, "celestia-island/noa", "f" * 40)
+        problems, advisory = ledger_join("celestia-island/noa", "f" * 40, ledger_root = root)
+        assert (problems == []) and (advisory == "")
+
+    def test_pilot_prefix_match(self, tmp_path, monkeypatch):
+        # 账本记录存全 SHA、join 用 MIN_HEAD_PREFIX 前缀比对
+        monkeypatch.setattr(pr_gate_module, "pilot_repos", lambda: {"noa"})
+        root = self._ledger(tmp_path, "celestia-island/noa", ("f" * 40) + "0000")
+        problems, _ = ledger_join("celestia-island/noa", "f" * 40, ledger_root = root)
+        assert problems == []
+
+    def test_non_pilot_is_advisory_never_blocking(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(pr_gate_module, "pilot_repos", lambda: {"noa"})
+        problems, advisory = ledger_join("celestia-island/hikari", "f" * 40, ledger_root = tmp_path / "missing")
+        assert (problems == []) and ("advisory" in advisory)
+
+    def test_pilot_missing_ledger_root_is_loud_not_silent(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(pr_gate_module, "pilot_repos", lambda: {"noa"})
+        problems, advisory = ledger_join("celestia-island/noa", "f" * 40, ledger_root = tmp_path / "missing")
+        assert problems and ("missing on this machine" in problems[0])
+
+    def test_pilot_list_falls_back_when_file_unreadable(self, monkeypatch):
+        # pathlib.Path 已在模块级导入；这里只断言不可读文件回落到创始对
+        monkeypatch.setattr(pr_gate_module, "_PILOT_FILE", Path("/nonexistent/pilot.txt"))
+        assert pilot_repos() == {"noa", "celestia-devtools"}
+
+    def test_corrupt_ledger_line_is_skipped_not_fatal(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(pr_gate_module, "pilot_repos", lambda: {"noa"})
+        root = tmp_path / "ledger"
+        root.mkdir()
+        (root / "celestia-island__noa.jsonl").write_text("{not json}\n" + json.dumps({"head": "f" * 40}) + "\n", encoding = "utf-8")
+        problems, _ = ledger_join("celestia-island/noa", "f" * 40, ledger_root = root)
         assert problems == []
