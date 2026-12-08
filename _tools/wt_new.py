@@ -375,6 +375,8 @@ def main() -> int:
                     help="fail if the main checkout has no node_modules/target caches")
     ap.add_argument("--selftest", action="store_true",
                     help="run the offline assertions instead of creating a worktree")
+    ap.add_argument("--owner", default=None,
+                    help="who asked for this worktree; recorded in its owner marker")
     # --selftest needs no repo/slug.
     if "--selftest" in sys.argv[1:]:
         a = ap.parse_args(["fixture", "fixture", "--selftest"])
@@ -566,7 +568,46 @@ def main() -> int:
     print(f"✅ worktree ready: {target}")
     print(f"   branch {a.slug} @ {head.stdout.strip()} (origin/{trunk})")
     print(f"   caches: {verified.stdout.strip() or '0 sources (main not installed?)'}")
+    mark_owner(target, a.repo, a.slug, a.owner)
     return 0
+
+
+def mark_owner(target: Path, repo: str, slug: str, owner: str | None) -> None:
+    """Record who asked for this worktree, in its own git admin directory.
+
+    Never fatal and never a rollback: the worktree is complete and usable by
+    the time this runs, so a missing or unwritable marker downgrades to one
+    warning line. The helper module lives in celestia-devtools and is located
+    the way the workspace documents for every devtools consumer: an explicit
+    $CELESTIA_DEVTOOLS_SRC/src first, then a sibling checkout derived from
+    this file's own path. Nothing here writes to stdout, which keeps the
+    command's contract — everything except the summary goes to stderr.
+    """
+    try:
+        sys.path.insert(0, str(_devtools_src()))
+        import celestia_devtools
+        # A devtools already imported from another checkout would ignore the
+        # path just inserted, so the location the path names must be the one
+        # that answers; otherwise this is treated as "helper not found".
+        if not Path(celestia_devtools.__file__).resolve().is_relative_to(Path(_devtools_src()).resolve()):
+            raise ModuleNotFoundError(f"celestia_devtools not found under {_devtools_src()}")
+        from celestia_devtools.vcs import wt_ledger
+        record = wt_ledger.build_owner_record(repo, slug, target, label = owner, head = git(["rev-parse", "HEAD"], target).stdout.strip())
+        written = wt_ledger.write_owner(target, record)
+        if written.get("primary") is None:
+            print(f"[wt-new] WARN owner marker not written: {'; '.join(written['errors']) or 'unknown error'}", file=sys.stderr)
+    except Exception as exc:  # noqa: BLE001 — create must never fail on bookkeeping
+        print(f"[wt-new] WARN owner marker skipped: {exc}", file=sys.stderr)
+
+
+def _devtools_src() -> Path:
+    """celestia-devtools' ``src/`` directory, or a path that raises on import."""
+    explicit = os.environ.get("CELESTIA_DEVTOOLS_SRC")
+    if explicit:
+        return Path(explicit)
+    # This file normally lives at <root>/celestia-devtools/_tools/wt_new.py;
+    # its sibling checkout sits next to the repository that holds it.
+    return Path(__file__).resolve().parents[2] / "celestia-devtools" / "src"
 
 
 if __name__ == "__main__":
