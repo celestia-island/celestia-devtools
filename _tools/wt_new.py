@@ -24,7 +24,7 @@ Exit codes: 0 success / 1 refused or failed / 2 usage.
 from __future__ import annotations
 
 import argparse
-import importlib
+import importlib.util
 import os
 import re
 import subprocess
@@ -38,7 +38,9 @@ from pathlib import Path
 # recycle flow runs from the canonical main checkout. Creating with the other
 # spelling shipped worktrees that needed `git worktree repair` before removal
 # (three incidents: chest #2280 / #2281 / #2286 recycles, 2026-11-08/09).
-WORKSPACE = Path(os.environ.get("WT_NEW_WORKSPACE", "/mnt/codespace"))
+#: The workspace root. Overridable only under an explicit test flag, so a stray
+#: variable in a real session can never redirect where worktrees are created.
+WORKSPACE = Path(os.environ.get("WT_NEW_WORKSPACE", "/mnt/codespace")) if os.environ.get("WT_NEW_TEST_SEAM") == "1" else Path("/mnt/codespace")
 WORKTREES = WORKSPACE / "_worktree"
 WT_LINK = WORKSPACE / "_tools" / "wt_link.py"
 # Repository names may start with a dot: the org's own community-health repo is
@@ -577,35 +579,83 @@ def mark_owner(target: Path, repo: str, slug: str, owner: str | None) -> None:
     """Record who asked for this worktree, in its own git admin directory.
 
     Never fatal and never a rollback: the worktree is complete and usable by
-    the time this runs, so a missing or unwritable marker downgrades to one
-    warning line. The helper module lives in celestia-devtools and is located
-    the way the workspace documents for every devtools consumer: an explicit
-    $CELESTIA_DEVTOOLS_SRC/src first, then a sibling checkout derived from
-    this file's own path. Nothing here writes to stdout, which keeps the
-    command's contract — everything except the summary goes to stderr.
+    the time this runs, so a missing or unwritable marker downgrades to a
+    warning on stderr. The helper is loaded by FILE PATH from the first
+    checkout that actually contains it (``_devtools_src``), so a devtools
+    installed elsewhere on ``sys.path`` cannot stand in for the one being
+    asked for. Nothing here writes to stdout, which keeps the command's
+    contract — everything except the summary goes to stderr.
     """
     try:
         source = _devtools_src()
-        # Only the named checkout is searched: a devtools that happens to be
-        # installed elsewhere, or already imported from elsewhere, must not be
-        # mistaken for the one this script was told to use.
-        wt_ledger = importlib.import_module("celestia_devtools.vcs.wt_ledger", str(source))
+        if source is None:
+            raise FileNotFoundError("celestia_devtools/vcs/wt_ledger.py not found in any known layout")
+        wt_ledger = _load_ledger(source)
         record = wt_ledger.build_owner_record(repo, slug, target, label = owner, head = git(["rev-parse", "HEAD"], target).stdout.strip())
         written = wt_ledger.write_owner(target, record)
+        for note in written.get("notes") or []:
+            print(f"[wt-new] WARN owner marker: {note}", file=sys.stderr)
         if written.get("primary") is None:
-            print(f"[wt-new] WARN owner marker not written: {'; '.join(written['errors']) or 'unknown error'}", file=sys.stderr)
+            errors = "; ".join(str(error) for error in written.get("errors") or []) or "unknown error"
+            print(f"[wt-new] WARN owner marker not written: {errors}", file=sys.stderr)
+    except (KeyboardInterrupt, SystemExit):
+        raise
     except Exception as exc:  # noqa: BLE001 — create must never fail on bookkeeping
         print(f"[wt-new] WARN owner marker skipped: {exc}", file=sys.stderr)
 
 
-def _devtools_src() -> Path:
-    """celestia-devtools' ``src/`` directory, or a path that raises on import."""
+#: Where a celestia-devtools checkout may sit relative to this script. The
+#: workspace calls it through ``<root>/_tools/wt_new.py`` (sibling checkout),
+#: while a celestia-devtools worktree has it at ``<repo>/_tools/wt_new.py``
+#: (parent checkout).
+DEVTOOLS_LAYOUTS = (
+    Path(os.path.join("..", "celestia-devtools", "src")),
+    Path(os.path.join("..", "src")),
+)
+
+#: Set once per process so repeated calls in one process reuse the loaded module.
+_LEDGER_CACHE: dict[str, object] = {}
+
+
+def _devtools_src() -> Path | None:
+    """The first checkout that actually has ``celestia_devtools/vcs/wt_ledger.py``.
+
+    Candidates in order: ``$CELESTIA_DEVTOOLS_SRC``, then the two layouts above.
+    Existence of the file is the test — a directory that merely exists (an empty
+    ``src``) must not win, which is what makes the negative controls real.
+    """
+    candidates = []
     explicit = os.environ.get("CELESTIA_DEVTOOLS_SRC")
     if explicit:
-        return Path(explicit)
-    # This file normally lives at <root>/celestia-devtools/_tools/wt_new.py;
-    # its sibling checkout sits next to the repository that holds it.
-    return Path(__file__).resolve().parents[2] / "celestia-devtools" / "src"
+        candidates.append(Path(explicit))
+    script_dir = Path(__file__).resolve().parent
+    candidates.extend((script_dir / relative).resolve() for relative in DEVTOOLS_LAYOUTS)
+    for candidate in candidates:
+        if (candidate / "celestia_devtools" / "vcs" / "wt_ledger.py").is_file():
+            return candidate
+    return None
+
+
+def _load_ledger(source: Path):
+    """Load ``wt_ledger.py`` from ``source`` by file path.
+
+    ``importlib.import_module(name, anchor)`` does NOT restrict an absolute
+    name to the anchor — it only anchors relative imports — so the module is
+    loaded by path instead, without touching ``sys.path`` and without running
+    the package ``__init__``.
+    """
+    key = str(source)
+    cached = _LEDGER_CACHE.get(key)
+    if cached is not None:
+        return cached
+    path = source / "celestia_devtools" / "vcs" / "wt_ledger.py"
+    spec = importlib.util.spec_from_file_location("celestia_wt_ledger_marker", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    _LEDGER_CACHE[key] = module
+    return module
 
 
 if __name__ == "__main__":
