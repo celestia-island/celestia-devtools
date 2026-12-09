@@ -130,8 +130,11 @@ AUDIT_FIELDS = frozenset({"schema", "phase", "at", "unix", "tool", "session_id",
 #: by construction, so a reader never has to guess which family a row is in.
 REASON_CODES = frozenset({"stale-merged", "stale-gh-merged", "stale-branch-gone", "stale-detached", "explicit", "batch-reclaim", "legacy-untagged-reclaim", "claim-held", "proc-in-use", "proc-unreadable", "unrecorded", "session-mismatch", "detached"})
 
-#: Outcomes a ``post`` line may record.
-RESULT_CODES = frozenset({"removed", "failed", "kept"})
+#: Outcomes a ``post`` line may record. ``removed`` means the tree AND its
+#: branch went; the two suffixed values say the branch did not (kept because the
+#: tip is elsewhere, or never created) - a single "removed" for all three is the
+#: reading that let an operator believe a live branch had been cleaned up.
+RESULT_CODES = frozenset({"removed", "removed-with-branch-kept", "removed-without-branch", "failed", "kept"})
 
 #: Every command-line switch the recycle path understands. ``switches`` records
 #: which of these were passed, never the raw argv: the whitelist is what makes a

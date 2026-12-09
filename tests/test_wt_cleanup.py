@@ -664,6 +664,123 @@ def test_the_main_checkout_being_unresolvable_still_closes_its_pre_line(tree: Pa
     assert [line["phase"] for line in lines] == ["pre", "post"]
     assert lines[1]["result"] == "failed"
 
+def _branch_present(repo: Path, branch: str) -> bool:
+    done = subprocess.run(["git", "-c", "core.hooksPath=", "-C", str(repo), "rev-parse", "-q", "--verify", f"refs/heads/{branch}"], capture_output = True, text = True)
+    return done.returncode == 0
+
+def _three_state_repo(tmp_path: Path, mode: str) -> tuple[Path, Path, Path, str]:
+    """A repo with an ``origin`` and one worktree whose branch is in ``mode``.
+
+    ``merged``   - the branch is trunk itself (``-d`` succeeds).
+    ``squash``   - the tip is off trunk, but its work landed on ``origin/master``.
+    ``unmerged`` - the tip is off both; deleting it would lose commits.
+    """
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "master", str(origin)], check = True, capture_output = True)
+    repo = tmp_path / "main"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "master")
+    _git(repo, "config", "user.email", "a@b.c")
+    _git(repo, "config", "user.name", "x")
+    (repo / "a.txt").write_text("a\n", encoding = "utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "base")
+    # a GitHub-shaped remote: it is what resolves `owner/repo` for the gh pass,
+    # and the bare repo above cannot be reached by `gh pr list` anyway (this
+    # fixture's callers either stub that check or skip the gh pass).
+    _git(repo, "remote", "add", "origin", "https://github.com/fake-org/fake-repo.git")
+    _git(repo, "remote", "set-url", "--add", "--push", "origin", str(origin))
+    _git(repo, "push", "-q", str(origin), "master")
+    lane = tmp_path / "_worktree" / "celestia-devtools"
+    lane.mkdir(parents = True)
+    tree = lane / "branch-fixture"
+    _git(repo, "worktree", "add", "-q", "-b", "br-x", str(tree))
+    kind = "merged"
+
+    if mode == "squash":
+        (tree / "e.txt").write_text("x\n", encoding = "utf-8")
+        _git(tree, "add", "-A")
+        _git(tree, "commit", "-q", "-m", "e")
+        _git(repo, "checkout", "-q", "master")
+        (repo / "c.txt").write_text("c\n", encoding = "utf-8")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "squash of br-x")
+        _git(repo, "push", "-q", str(origin), "master")
+        kind = "gh-merged"
+    elif mode == "unmerged":
+        (tree / "e.txt").write_text("x\n", encoding = "utf-8")
+        _git(tree, "add", "-A")
+        _git(tree, "commit", "-q", "-m", "e")
+        _git(repo, "checkout", "-q", "-b", "other", "master")
+        kind = "branch-gone"
+
+    return repo, tree, (tree / "e.txt"), kind
+
+def test_an_unmerged_branch_is_reported_as_kept_not_as_deleted(tmp_path: Path) -> None:
+    # MUT:branch-kept-called-deleted - `git branch -d` refuses a tip that is not
+    # on trunk, and the old tail recorded `branch-kept` in the detail while still
+    # returning "removed", so the trail said the branch went with the tree
+    # (measured, PR-2 R2 S1: branch present, result=removed).
+    repo, tree, _probe, kind = _three_state_repo(tmp_path, "unmerged")
+    facts = wt_cleanup._worktree_facts(tree)
+    outcome, detail = wt_cleanup.remove_worktree(tree, repo, "branch-fixture", "br-x", kind, facts["head"], False)
+    assert outcome == "REMOVED"
+    assert _branch_present(repo, "br-x") is True, "the branch must really still be there"
+    assert "deleted" not in detail, f"the detail must not claim a deletion that did not happen: {detail}"
+    assert "branch-kept" in detail
+    assert wt_cleanup.remove_result(outcome, detail) == "removed-with-branch-kept"
+
+def test_a_squash_merged_branch_is_force_deleted_on_evidence(tmp_path: Path) -> None:
+    # MUT:branch-kept-called-deleted (the deletion half): the tip is off trunk,
+    # but its work is on origin/master - `-d` cannot see that, `-D` must be used
+    # and the detail must say why.
+    repo, tree, _probe, kind = _three_state_repo(tmp_path, "squash")
+    facts = wt_cleanup._worktree_facts(tree)
+    outcome, detail = wt_cleanup.remove_worktree(tree, repo, "branch-fixture", "br-x", kind, facts["head"], False)
+    assert outcome == "REMOVED"
+    assert _branch_present(repo, "br-x") is False
+    assert "branch-force-deleted" in detail
+    assert wt_cleanup.remove_result(outcome, detail) == "removed"
+
+def test_a_branch_on_trunk_is_deleted_normally(tmp_path: Path) -> None:
+    # MUT:branch-kept-called-deleted: the third state - nothing to force, `-d`
+    # works, and `removed` (no suffix) is the honest result.
+    repo, tree, _probe, kind = _three_state_repo(tmp_path, "merged")
+    facts = wt_cleanup._worktree_facts(tree)
+    outcome, detail = wt_cleanup.remove_worktree(tree, repo, "branch-fixture", "br-x", kind, facts["head"], False)
+    assert outcome == "REMOVED"
+    assert _branch_present(repo, "br-x") is False
+    assert "branch-deleted" in detail
+    assert wt_cleanup.remove_result(outcome, detail) == "removed"
+
+def test_a_tree_whose_branch_never_existed_says_so(tmp_path: Path) -> None:
+    # MUT:branch-kept-called-deleted (the third value): branch-gone trees used to
+    # read as "branch-kept", which is a different fact from "there was no branch".
+    repo, tree, _probe, _kind = _three_state_repo(tmp_path, "merged")
+    facts = wt_cleanup._worktree_facts(tree)
+    outcome, detail = wt_cleanup.remove_worktree(tree, repo, "branch-fixture", "no-such-branch", "branch-gone", facts["head"], False)
+    assert outcome == "REMOVED"
+    assert "branch-absent" in detail
+    assert wt_cleanup.remove_result(outcome, detail) == "removed-without-branch"
+
+def test_the_audit_post_line_carries_the_branch_verdict(tmp_path: Path) -> None:
+    # MUT:branch-kept-called-deleted (end to end): the return value is not what a
+    # reader sees - the post line is. It must name the branch outcome, and the
+    # value must be one the ledger accepts. The kept-branch arm of that mapping
+    # is `test_an_unmerged_branch_is_reported_as_kept_not_as_deleted`; this one
+    # drives the whole batch path so the plumbing is proven too.
+    repo, tree, _probe, _kind = _three_state_repo(tmp_path, "squash")
+    audit = tmp_path / "trail"
+    plan = tmp_path / "plan.md"
+    plan.write_text("nothing here\n", encoding = "utf-8")
+    os.utime(tree, (1_600_000_000, 1_600_000_000))
+    result = wt_cleanup.run_cleanup(tree.parent.parent, plan, older_than_days = 7, dry_run = False, main_prefixes = (str(Path(repo).parent) + "/",), github_merged = True, gh_check = lambda _slug, _branch: True, switches = wt_cleanup.switch_set(legacy_untagged = "reclaim"), session = "session-a", audit = audit)
+    assert [item["label"] for item in result["removed"]] == ["celestia-devtools/branch-fixture"], {k: result[k] for k in ("removed", "skipped")}
+    post = [line for line in _audit_lines(audit) if line["phase"] == "post"]
+    assert post and (post[0]["result"] in wt_ledger.RESULT_CODES), post
+    assert post[0]["result"] == "removed", f"a force-deleted branch is a clean removal: {post[0]['result']}"
+    assert _branch_present(repo, "br-x") is False
+
 def test_worktree_remove_refuses_a_blocked_tree_and_says_why(tree: Path, lane: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
     # MUT:worktree-remove-ungated - calling `git worktree remove --force`
     # straight from the command reddens this: the tree would be gone.

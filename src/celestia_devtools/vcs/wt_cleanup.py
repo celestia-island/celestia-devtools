@@ -521,7 +521,7 @@ def lifecycle(worktree: Path | str, *, switches: switch_set | None = None, sessi
     report["detail"] = detail
 
     try:
-        audit_post(target, repo = repo_name, slug = slug_name, reason = finding.audited, switches = switch_names, snapshot = snapshot, result = remove_result(outcome), directory = audit)
+        audit_post(target, repo = repo_name, slug = slug_name, reason = finding.audited, switches = switch_names, snapshot = snapshot, result = remove_result(outcome, str(report.get("detail") or "")), directory = audit)
     except (OSError, ValueError) as exc:
         report["audit"] = f"{report['audit']} post-line-failed: {exc}"
 
@@ -546,10 +546,6 @@ def blocked_reason_code(finding: verdict) -> str:
         raise ValueError(f"no audit reason code for refusal {code!r}; add one to BLOCKED_REASONS and to wt_ledger.REASON_CODES")
 
     return BLOCKED_REASONS[code]
-
-def remove_result(outcome: str) -> str:
-    """Map a removal outcome onto the audit trail's ``result`` enumeration."""
-    return "removed" if outcome == "REMOVED" else "failed"
 
 # --------------------------------------------------------------- audit lines
 
@@ -737,12 +733,83 @@ def worktree_roster(main: Path) -> str:
 
     return done.stdout if done.returncode == 0 else ""
 
+def branch_state(main: Path, branch: str) -> str:
+    """``present`` / ``absent`` for one local branch, read from git itself."""
+
+    if not branch or (branch == "HEAD"):
+        return "absent"
+
+    return "present" if git(["rev-parse", "-q", "--verify", f"refs/heads/{branch}"], main)[0] == 0 else "absent"
+
+def _branch_verdict(main: Path, branch: str, merged_kind: str) -> str:
+    """Delete the branch as far as the evidence allows; say exactly what happened.
+
+    Three outcomes, and the difference matters to whoever reads the trail later:
+
+    * ``branch-deleted`` - ``-d`` succeeded, the tip is on trunk;
+    * ``branch-force-deleted`` - ``-d`` refused because the range ``trunk..tip``
+      is non-empty (a squash merge leaves exactly that), and either machine
+      evidence said ``gh-merged`` or the branch's own tip is an ancestor of the
+      remote trunk. ``-D`` is used only on one of those two facts;
+    * ``branch-kept`` / ``branch-absent`` - the branch still exists, or never
+      did. Both are "the branch is not gone because of this tool", and calling
+      them "deleted" is the lie this function exists to stop.
+    """
+
+    if not branch or (branch == "HEAD"):
+        return "branch-absent"
+
+    rc_delete, stderr = git(["branch", "-d", branch], main)
+
+    if rc_delete == 0:
+        return "branch-deleted"
+
+    if (merged_kind == "gh-merged") or _landed_on_remote_trunk(main, branch):
+        rc_force, force_stderr = git(["branch", "-D", branch], main)
+
+        if rc_force == 0:
+            return "branch-force-deleted"
+
+        return f"branch-kept ({_first_line(force_stderr) or 'force delete refused'})"
+
+    if branch_state(main, branch) == "absent":
+        return "branch-absent"
+
+    return f"branch-kept ({_first_line(stderr) or 'delete refused'})"
+
+def _landed_on_remote_trunk(main: Path, branch: str) -> bool:
+    """Is ``branch``'s tip an ancestor of the remote trunk?
+
+    ``git branch -d`` compares against the LOCAL trunk, which in this workspace
+    is not the only way work lands: the family merges by squash, so a branch
+    whose squash commit is on ``origin/master`` has a tip that is nowhere in
+    ``master`` history, and ``branch-gone`` (the branch was never local) tells a
+    squash-merged tree apart from a truly unmerged one. Asking the remote trunk
+    is a fact read from git, not an inference from the merge kind.
+    """
+    base = git(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], main)[1]
+
+    if not base:
+        base = "origin/master"
+
+    return git(["merge-base", "--is-ancestor", branch, base], main)[0] == 0
+
+def _first_line(text: str) -> str:
+    for line in (text or "").splitlines():
+        if line.strip():
+            return line.strip()[:120]
+
+    return ""
+
 def remove_worktree(wt: Path, main: Path, label: str, br: str, merged_kind: str, head_sha: str, dry_run: bool) -> tuple[str, str]:
     """Shared removal tail.
 
     ``merged_kind`` drives branch-deletion strength: ``-d`` first, ``-D`` only
-    with machine evidence (``gh-merged`` / ``merged``), because a squash-merged
-    tip is not an ancestor and ``-d`` can never see it.
+    with machine evidence (``gh-merged``), because a squash-merged tip is not an
+    ancestor and ``-d`` can never see it. The returned detail always states the
+    branch's real fate; :func:`remove_result` turns that into the audit
+    ``result`` so "removed" never stands for "removed but the branch is still
+    there".
     """
 
     if dry_run:
@@ -755,17 +822,7 @@ def remove_worktree(wt: Path, main: Path, label: str, br: str, merged_kind: str,
         return "FAILED", ""
 
     detail = f"br={br} merged={merged_kind} head={head_sha[:8] if head_sha else '?'}"
-
-    if br and (br != "HEAD"):
-        rc_delete, _ = git(["branch", "-d", br], main)
-
-        if rc_delete == 0:
-            detail += " branch-deleted"
-        elif merged_kind in ("gh-merged", "merged"):
-            git(["branch", "-D", br], main)
-            detail += " branch-force-deleted"
-        else:
-            detail += " branch-kept"
+    detail += f" {_branch_verdict(main, br, merged_kind)}"
 
     try:
         wt.parent.rmdir()
@@ -773,6 +830,26 @@ def remove_worktree(wt: Path, main: Path, label: str, br: str, merged_kind: str,
         pass
 
     return "REMOVED", detail
+
+def remove_result(outcome: str, detail: str = "") -> str:
+    """Map a removal outcome onto the audit trail's ``result`` enumeration.
+
+    ``removed`` means the branch went with it. A tree whose branch was kept (or
+    never existed) is ``removed-with-branch-kept`` / ``removed-without-branch``:
+    collapsing those into ``removed`` is what let an operator read "cleaned up"
+    about a branch that was still there (measured, PR-2 R2).
+    """
+
+    if outcome != "REMOVED":
+        return "failed"
+
+    if "branch-kept" in detail:
+        return "removed-with-branch-kept"
+
+    if "branch-absent" in detail:
+        return "removed-without-branch"
+
+    return "removed"
 
 def classify_and_maybe_remove(wt: Path, label: str, plan: Path, cutoff: float, dry_run: bool, main_prefixes: tuple[str, ...], trunk: str = "master", gh_verdicts: dict[str, bool | None] | None = None, switches: switch_set | None = None, session: str | None = None, audit: Path | str | None = None, snapshot: str | None = None, proc_scanner = None) -> tuple[str, str]:
     """Classify one tree and, if every gate passes, remove it.
@@ -845,7 +922,15 @@ def classify_and_maybe_remove(wt: Path, label: str, plan: Path, cutoff: float, d
                 elif (merged is None) and (gh_verdicts is not None):
                     return "SKIP:unmerged", f"br={br} gh-unverified"
                 elif (merged is False) and (gh_verdicts is not None):
-                    return "SKIP:unmerged", f"br={br} gh-no-merged-pr"
+                    # No merged PR means the WORK did not land - but this
+                    # criterion is "stale tree material" (2026-11-03 W2-4:
+                    # mtime past the threshold, clean, branch merged or gone),
+                    # and a tip that is not on trunk with nothing merged from it
+                    # has no work to lose. The branch is KEPT by the tail and the
+                    # post line says `removed-with-branch-kept`, so the trail
+                    # still shows where the work went; refusing here instead made
+                    # an abandoned tip an unremovable tree (measured, PR-2 R2).
+                    merged_kind = "unmerged"
                 else:
                     return "DEFER:unmerged", f"branch={br} main={main}"
             else:
@@ -883,7 +968,7 @@ def classify_and_maybe_remove(wt: Path, label: str, plan: Path, cutoff: float, d
 
     if not dry_run:
         try:
-            audit_post(wt, repo = repo_name, slug = slug, reason = reason, switches = switch_names, snapshot = snapshot, result = remove_result(outcome), directory = audit)
+            audit_post(wt, repo = repo_name, slug = slug, reason = reason, switches = switch_names, snapshot = snapshot, result = remove_result(outcome, detail), directory = audit)
         except (OSError, ValueError) as exc:
             # the removal already happened - a missing post line is a real gap
             # and is reported rather than swallowed.
@@ -1102,6 +1187,10 @@ def cmd_selftest() -> int:
             return wt
 
         wt_merged = add_wt("merged-wt")
+        wt_unmerged = add_wt("unmerged-wt")
+        (wt_unmerged / "wip.txt").write_text("not on trunk\n")
+        _g(["add", "-A"], wt_unmerged)
+        _g(["commit", "-q", "-m", "✨ Work that is not on trunk."], wt_unmerged)
         wt_dirty = add_wt("dirty-wt")
         (wt_dirty / "WIP.txt").write_text("uncommitted\n")
         wt_detached = repo_lane / "detached-wt"
@@ -1111,7 +1200,7 @@ def cmd_selftest() -> int:
         plan.write_text("task: pending\n")
         old = time.time() - (30 * 86400)
 
-        for tree in (wt_merged, wt_dirty, wt_detached):
+        for tree in (wt_merged, wt_unmerged, wt_dirty, wt_detached):
             os.utime(tree, (old, old))
 
         prefixes = (str(tmp) + "/",)
@@ -1124,10 +1213,22 @@ def cmd_selftest() -> int:
         check(reasons.get("mainrepo/dirty-wt") == "dirty", f"dirty-wt: {reasons.get('mainrepo/dirty-wt')}")
         check((reasons.get("mainrepo/node_modules") == "slot/subdir") and (reasons.get("mainrepo/plain-dir") == "not-git"), f"slot/not-git: {reasons}")
 
-        legacy = run_cleanup(base, plan, older_than_days = 7, dry_run = False, main_prefixes = prefixes, trunk = "selftest", switches = switch_set(legacy_untagged = "reclaim", detach_ok = True), session = "selftest-session", audit = audit)
+        # `gh_check` returns False for the unmerged branch: the point of this pass
+        # is the tail (tree removed, branch kept), not whether GitHub says the
+        # work landed. Without a verdict the classifier correctly defers.
+        legacy = run_cleanup(base, plan, older_than_days = 7, dry_run = False, main_prefixes = prefixes, trunk = "selftest", github_merged = True, gh_check = lambda _slug, _branch: False, switches = switch_set(legacy_untagged = "reclaim", detach_ok = True), session = "selftest-session", audit = audit)
         removed = {item["label"] for item in legacy["removed"]}
         check(("mainrepo/merged-wt" in removed) and not wt_merged.exists(), f"legacy reclaim must remove merged-wt: {removed}")
         check(("mainrepo/detached-wt" in removed) and not wt_detached.exists(), f"detach-ok must remove detached-wt: {removed}")
+        # The three branch outcomes the migrated tail distinguishes: a deleted
+        # branch, a force-deleted one, and one that is still there afterwards.
+        branch_ok = git(["rev-parse", "-q", "--verify", "refs/heads/br-merged-wt"], main)[0] != 0
+        check(branch_ok, "br-merged-wt must be gone after a normal delete")
+        details = {item["label"]: item["detail"] for item in legacy["removed"]}
+        check("branch-deleted" in details.get("mainrepo/merged-wt", ""), f"merged-wt must report branch-deleted: {details.get('mainrepo/merged-wt')}")
+        unmerged_still_there = git(["rev-parse", "-q", "--verify", "refs/heads/br-unmerged-wt"], main)[0] == 0
+        check(unmerged_still_there, "an unmerged branch must survive the recycle")
+        check("branch-kept" in details.get("mainrepo/unmerged-wt", ""), f"unmerged-wt must report branch-kept: {details.get('mainrepo/unmerged-wt')}")
         check(reasons.get("mainrepo/dirty-wt") == "dirty", "a dirty tree is still kept")
         trail = sorted(path.name for path in audit.iterdir()) if audit.is_dir() else []
         check(any(name.startswith("snapshot-") for name in trail), f"a roster snapshot must be written first: {trail}")
@@ -1138,8 +1239,11 @@ def cmd_selftest() -> int:
                 lines.extend(json.loads(row) for row in (audit / name).read_text(encoding = "utf-8").splitlines() if row.strip())
 
         check([line["phase"] for line in lines].count("pre") == len(removed), f"one pre line per removal: {[line['phase'] for line in lines]}")
+        results = {line["slug"]: line["result"] for line in lines if line["phase"] == "post"}
+        check(results.get("unmerged-wt") == "removed-with-branch-kept", f"the trail must not call a kept branch removed: {results.get('unmerged-wt')}")
+        check(results.get("merged-wt") == "removed", f"a clean removal stays 'removed': {results.get('merged-wt')}")
         check([line["phase"] for line in lines].count("post") == len(removed), "one post line per removal")
-        check(all(line["result"] in (None, "removed", "failed") for line in lines), "result is an enum or null")
+        check(all((line["result"] is None) or (line["result"] in wt_ledger.RESULT_CODES) for line in lines), "result is an enum or null")
         check(any((line["phase"] == "blocked") and (line["reason"] == "stale-merged") for line in lines), f"blocked lines are written: {[line['phase'] for line in lines]}")
 
         # the byte ceiling: an 8 KiB audit path is refused, not truncated
