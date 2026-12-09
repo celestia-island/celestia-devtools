@@ -26,7 +26,7 @@ def test_bundled_table_is_pinned():
     }
 
 def test_module_constants_come_from_the_data_file():
-    assert PLANA_PUBLISHED["plana"] == (0, 8, 0)
+    assert PLANA_PUBLISHED["plana"] == (0, 10, 0)
 
 def test_data_file_sits_next_to_the_module():
     assert _FAMILY_LAYERS_PATH.is_file()
