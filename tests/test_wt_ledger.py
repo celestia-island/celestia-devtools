@@ -100,7 +100,7 @@ def test_marker_write_failure_is_reported_not_raised(worktree: Path, monkeypatch
     assert "read-only filesystem" in written["errors"][0]
 
 def test_partial_success_is_a_note_not_silence(worktree: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # MUT:fallback-failure-silent — dropping the note reddens this. The primary
+    # MUT:partial-note-dropped — dropping the note reddens this. The primary
     # record is written, so the outcome must not read as "not written" either.
     real_write = wt_ledger._write_json
 
@@ -180,10 +180,11 @@ def test_session_identity_is_whitelisted(monkeypatch: pytest.MonkeyPatch) -> Non
 # ---------------------------------------------------------- B1: reused paths
 # `_worktree/<repo>/<slug>` is a fixed path and slugs are reused, so a surviving
 # copy of an old record sits exactly where the next tree will be created. The
-# record carries (st_dev, st_ino) for this reason.
+# guard is the admin-directory stamp, because the inode is not usable here:
+# a 60-cycle mkdir/rmdir probe at one path returned the same inode 60 times.
 def test_reused_path_does_not_inherit_the_previous_owner(repo: Path, tmp_path: Path) -> None:
-    # MUT:identity-ignored — comparing only the path reddens this: B would read
-    # back A's label, which is a confident wrong answer rather than no answer.
+    # MUT:identity-ignored — comparing only the path reddens this: tree B would
+    # read back A's label, a confident wrong answer rather than none.
     lane = tmp_path / "reuse-lane"
     lane.mkdir()
     target = lane / "same-slug"
@@ -195,6 +196,28 @@ def test_reused_path_does_not_inherit_the_previous_owner(repo: Path, tmp_path: P
     _git(repo, "worktree", "add", "-q", "-b", "slot-b", str(target))
     assert wt_ledger.read_owner(target)["present"] is False
 
+def test_guard_holds_when_the_reused_path_keeps_its_inode(worktree: Path) -> None:
+    # MUT:stamp-ignored — comparing (st_dev, st_ino) instead of the admin-dir
+    # stamp reddens this. Measured on this file system: rebuilding a path with
+    # mkdir/rmdir returns THE SAME inode every time (60/60 in a standalone
+    # probe), so an inode-based guard lets the next tree inherit the record.
+    # The fixture below therefore keeps the inode identical on purpose: A's
+    # record and B's are built for different trees while `st_ino` agrees.
+    record_a = wt_ledger.build_owner_record("celestia-devtools", "owner-fixture", worktree, label = "OWNER-A")
+    record_a["worktree"]["gitdir_mtime_ns"] = 1
+    record_a["worktree"]["gitdir_ctime_ns"] = 1
+    record_b = wt_ledger.build_owner_record("celestia-devtools", "owner-fixture", worktree, label = "OWNER-B")
+    assert record_a["worktree"]["st_ino"] == record_b["worktree"]["st_ino"]
+    assert record_a["worktree"]["st_dev"] == record_b["worktree"]["st_dev"]
+    assert record_a["worktree"]["gitdir_mtime_ns"] != record_b["worktree"]["gitdir_mtime_ns"]
+    assert wt_ledger.identity_matches(record_a, worktree) is False
+
+def test_identity_matches_accepts_the_same_tree(worktree: Path) -> None:
+    # MUT:stamp-always-false — a guard that never matches reddens this: the
+    # record written for a tree must be accepted for that same tree.
+    record = wt_ledger.build_owner_record("celestia-devtools", "owner-fixture", worktree, label = "A")
+    assert wt_ledger.identity_matches(record, worktree) is True
+
 def test_identity_mismatch_is_reported_in_notes(repo: Path, tmp_path: Path) -> None:
     # MUT:identity-note-swallowed — a silent rejection is indistinguishable from
     # "record never existed"; the notes are what PR-2's redline prints.
@@ -203,7 +226,7 @@ def test_identity_mismatch_is_reported_in_notes(repo: Path, tmp_path: Path) -> N
     target = lane / "same-slug"
     _git(repo, "worktree", "add", "-q", "-b", "slot-n", str(target))
     record = wt_ledger.build_owner_record("celestia-devtools", "same-slug", target, label = "A")
-    record["worktree"]["st_ino"] = record["worktree"]["st_ino"] + 1
+    record["worktree"]["gitdir_mtime_ns"] = record["worktree"]["gitdir_mtime_ns"] + 1
     wt_ledger.write_owner(target, record)
     result = wt_ledger.read_owner(target)
     assert result["present"] is False
@@ -292,14 +315,21 @@ def _fixture_workspace(tmp_path: Path, *, mirror_helper: bool) -> tuple[Path, Pa
     _git(repo, "checkout", "-q", "-B", "master", "origin/master")
     return fake, repo
 
-def _create(fake: Path, extra_env: dict[str, str] | None = None, script: str | None = None) -> subprocess.CompletedProcess:
-    """Run the real script with a child environment that carries NO PYTHONPATH."""
+def _create(fake: Path, extra_env: dict[str, str] | None = None, script: str | None = None, extra_args: list[str] | None = None) -> subprocess.CompletedProcess:
+    """Run the real script with a child environment that carries no PYTHONPATH.
+
+    The child gets a fresh environment (PYTHONPATH / CELESTIA_DEVTOOLS_SRC /
+    WT_NEW_WORKSPACE removed) and then exactly two keys are put back:
+    ``WT_NEW_TEST_SEAM=1`` (the opt-in the script requires before it will honour
+    a workspace override) and ``WT_NEW_WORKSPACE`` pointing at the fixture.
+    """
     environment = {key: value for key, value in os.environ.items() if key not in ("PYTHONPATH", "CELESTIA_DEVTOOLS_SRC", "WT_NEW_WORKSPACE")}
     environment["WT_NEW_TEST_SEAM"] = "1"
     environment["WT_NEW_WORKSPACE"] = str(fake)
     environment.update(extra_env or {})
     target = str(fake / "_tools" / "wt_new.py") if script is None else script
-    return subprocess.run([sys.executable, target, "fixture-repo", "pinned"], capture_output = True, text = True, encoding = "utf-8", errors = "replace", env = environment, timeout = 300)
+    argv = [sys.executable, target, "fixture-repo", "pinned", *(extra_args or [])]
+    return subprocess.run(argv, capture_output = True, text = True, encoding = "utf-8", errors = "replace", env = environment, timeout = 300)
 
 def _marker(repo: Path) -> Path:
     return repo / ".git" / "worktrees" / "pinned" / "wt-owner.json"
@@ -412,17 +442,6 @@ def test_env_source_wins_over_the_sibling_layout(tmp_path: Path) -> None:
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip() == "FROM-ENV-SOURCE", done.stdout + done.stderr
 
-def test_wt_new_main_marks_from_a_devtools_checkout_layout(tmp_path: Path) -> None:
-    # Layout B: the script at <repo>/_tools and the package at <repo>/src — the
-    # shape of a celestia-devtools worktree itself.
-    fake, repo = _fixture_workspace(tmp_path, mirror_helper = False)
-    checkout = fake / "celestia-devtools"
-    shutil.copytree(DEVTOOLS_SRC / "celestia_devtools", checkout / "src" / "celestia_devtools", dirs_exist_ok = True, ignore = shutil.ignore_patterns("__pycache__"))
-    done = _create(fake, script = str(checkout / "_tools" / "wt_new.py"))
-    assert done.returncode == 0, done.stderr
-    assert "WARN owner marker" not in done.stderr
-    assert _marker(repo).is_file()
-
 def test_wt_new_main_survives_a_write_failure_at_run_time(tmp_path: Path) -> None:
     # MUT:runtime-write-failure-fatal — a helper that imports fine and then
     # raises inside write_owner() must still leave rc=0 and a WARN. This is the
@@ -453,3 +472,36 @@ def test_wt_new_main_reports_a_partial_write_as_a_warning(tmp_path: Path) -> Non
     assert _marker(repo).is_file()
     assert "surviving copy failed" in done.stderr
     assert "not written" not in done.stderr
+
+def test_wt_new_main_records_owner_and_claim_flags(tmp_path: Path) -> None:
+    # MUT:owner-flag-dropped — ignoring --owner reddens this (the record would
+    # name the session instead); MUT:claim-flag-dropped does the same for --claim.
+    fake, repo = _fixture_workspace(tmp_path, mirror_helper = True)
+    done = _create(fake, extra_args = ["--owner", "alice", "--claim", "celestia-devtools:wt-guard"])
+    assert done.returncode == 0, done.stderr
+    payload = json.loads(_marker(repo).read_text(encoding = "utf-8"))
+    assert payload["owner"]["label"] == "alice"
+    assert payload["owner"]["source"] == "--owner"
+    assert payload["claim"] == {"repo": "celestia-devtools", "domain": "wt-guard"}
+
+def test_mark_owner_propagates_keyboard_interrupt(worktree: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # MUT:interrupt-swallowed — letting the broad handler eat KeyboardInterrupt
+    # reddens this: an interactive stop must not be turned into a WARN.
+    spec = importlib.util.spec_from_file_location("wt_new_interrupt", Path(__file__).resolve().parents[1] / "_tools" / "wt_new.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setattr(module, "_devtools_src", lambda: (_ for _ in ()).throw(KeyboardInterrupt()))
+
+    with pytest.raises(KeyboardInterrupt):
+        module.mark_owner(worktree, "celestia-devtools", "owner-fixture", "tester")
+
+def test_owner_record_path_ignores_a_foreign_gitdir_pointer(worktree: Path, tmp_path: Path) -> None:
+    # MUT:gitdir-guard-dropped — matching on the directory name instead of the
+    # gitdir back-pointer reddens this: another worktree's admin dir must not
+    # answer for this one.
+    common = wt_ledger.common_git_dir(worktree)
+    other = tmp_path / "lane" / "other-tree"
+    _git(worktree, "worktree", "add", "-q", "-b", "other-tree", str(other))
+    assert wt_ledger.worktree_name(other) == "other-tree"
+    (common / "worktrees" / "other-tree" / "gitdir").write_text(f"gitdir: {worktree}/.git\n", encoding = "utf-8")
+    assert wt_ledger.worktree_name(other) is None

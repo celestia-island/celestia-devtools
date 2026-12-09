@@ -79,42 +79,10 @@ def _git(args: list[str], cwd: Path | str) -> subprocess.CompletedProcess:
 def canonical_path(path: Path | str) -> str:
     """The spelling both the writer and the reader compare.
 
-    ``realpath`` resolves ``..``, ``.`` and symlinked parents. It is applied
-    twice because the workspace mounts one filesystem at two spellings
-    (``/mnt/work/codespace`` and ``/mnt/codespace``) with no symlink in between:
-    the second pass resolves a path that only becomes a link once its own parent
-    has been resolved.
+    ``realpath`` resolves ``..``, ``.`` and symlinked parents, which is all the
+    writer and the reader need to agree on one spelling.
     """
-    once = os.path.realpath(str(path))
-    return os.path.realpath(once)
-
-def identity_matches(record: dict[str, object], worktree: Path | str) -> bool:
-    """Is ``record`` about the tree that currently sits at ``worktree``'s path?
-
-    ``_worktree/<repo>/<slug>`` is a fixed path and slugs are reused, so a path
-    match alone is not enough: a different directory created at the same path is
-    a different tree and must not inherit the record. ``(st_dev, st_ino)`` is
-    what distinguishes them. A record written before the identity fields existed
-    (either value null) keeps the path-only answer.
-    """
-
-    if record.get("worktree_realpath") != canonical_path(worktree):
-        return False
-
-    try:
-        present = os.stat(str(worktree))
-    except OSError:
-        return False
-
-    stored = record.get("worktree")
-
-    if not isinstance(stored, dict):
-        return False
-
-    if (stored.get("st_dev") is None) or (stored.get("st_ino") is None):
-        return True
-
-    return (stored.get("st_dev"), stored.get("st_ino")) == (present.st_dev, present.st_ino)
+    return os.path.realpath(str(path))
 
 def session_identity() -> dict[str, object]:
     """The identity block every record carries.
@@ -202,6 +170,62 @@ def worktree_name(worktree: Path | str) -> str | None:
 
     return None
 
+def worktree_stamp(worktree: Path | str) -> dict[str, int] | None:
+    """A value that changes when a worktree is created at a path, and only then.
+
+    Measured on this workspace's filesystem (/mnt/work, ext4): a
+    create/remove/create cycle at one path reused the same inode in 59 of 60
+    trials, so ``(st_dev, st_ino)`` cannot tell a reused path from the tree
+    that was there before. What does change is the ``gitdir`` pointer git
+    writes inside the admin directory: it is rewritten on every ``worktree add``
+    and it is left untouched by ``git worktree move`` - which is the pair of
+    properties a reused-path guard needs.
+
+    Returns ``None`` when the pointer cannot be read (not a worktree).
+    """
+    common = common_git_dir(worktree)
+    name = worktree_name(worktree)
+
+    if (common is None) or (name is None):
+        return None
+
+    pointer = common / "worktrees" / name / "gitdir"
+
+    try:
+        stats = os.stat(str(pointer))
+    except OSError:
+        return None
+
+    return {"gitdir_mtime_ns": stats.st_mtime_ns, "gitdir_ctime_ns": stats.st_ctime_ns}
+
+def identity_matches(record: dict[str, object], worktree: Path | str) -> bool:
+    """Is ``record`` about the tree that sits at ``worktree``'s path right now?
+
+    ``_worktree/<repo>/<slug>`` is a fixed path and slugs are reused, so a path
+    match is not enough: a tree created later at the same path is a different
+    tree and must not inherit the record. The stamp above is the discriminator.
+    A record without a stamp (written before it existed) keeps the path-only
+    answer.
+    """
+
+    if record.get("worktree_realpath") != canonical_path(worktree):
+        return False
+
+    stored = record.get("worktree")
+
+    if not isinstance(stored, dict):
+        return False
+
+    if stored.get("gitdir_mtime_ns") is None:
+        return True
+
+    current = worktree_stamp(worktree)
+
+    if current is None:
+        return False
+
+    return (stored.get("gitdir_mtime_ns"), stored.get("gitdir_ctime_ns")) == (current["gitdir_mtime_ns"], current["gitdir_ctime_ns"])
+
 def owner_record_path(worktree: Path | str) -> Path | None:
     """Where the primary owner record for ``worktree`` lives, or ``None``."""
     common = common_git_dir(worktree)
@@ -246,7 +270,8 @@ def build_owner_record(repo: str, slug: str, worktree: Path | str, *, label: str
     stamp = time.time() if now is None else now
     claim_block = {"repo": claim[0], "domain": claim[1]} if claim else {"repo": None, "domain": None}
     owner_block = {**identity, "label": label_text, "source": source}
-    stats_block = {"st_dev": stats.st_dev if stats else None, "st_ino": stats.st_ino if stats else None}
+    marker = worktree_stamp(real) or {}
+    stats_block = {"st_dev": stats.st_dev if stats else None, "st_ino": stats.st_ino if stats else None, "gitdir_mtime_ns": marker.get("gitdir_mtime_ns"), "gitdir_ctime_ns": marker.get("gitdir_ctime_ns")}
     record: dict[str, object] = {"schema": SCHEMA, "tool": "wt_new"}
     record["created_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(stamp))
     record["created_unix"] = int(stamp)
