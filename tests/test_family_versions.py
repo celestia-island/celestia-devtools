@@ -37,7 +37,7 @@ def test_kirino_below_the_family_floor_is_a_violation(tmp_path):
     _cargo(tmp_path, '[dependencies]\nkirino = "^0.6"\n')
     findings = check(tmp_path)
     assert _levels(findings) == ["violation"], findings
-    assert "cannot resolve to the family's 0.9 line" in findings[0].message
+    assert "cannot resolve to the family's 0.13 line" in findings[0].message
 
 def test_a_hyphenated_family_crate_is_checked_too(tmp_path):
     # `kirino-session` is where the real split lives: evernight and
@@ -48,7 +48,7 @@ def test_a_hyphenated_family_crate_is_checked_too(tmp_path):
     assert findings[0].subject.startswith("kirino-session @")
 
 def test_kirino_at_the_family_floor_passes(tmp_path):
-    _cargo(tmp_path, '[dependencies]\nkirino = { version = "^0.9", features = ["auth-jwt"] }\n')
+    _cargo(tmp_path, '[dependencies]\nkirino = { version = "^0.13", features = ["auth-jwt"] }\n')
     assert check(tmp_path) == []
 
 def _parked_family(monkeypatch, line, parked):
@@ -129,14 +129,14 @@ def test_plana_rev_pin_is_allowed_only_for_frozen_repositories(tmp_path):
     assert check(frozen) == []
 
 def test_plana_published_member_from_the_registry_passes(tmp_path):
-    _cargo(tmp_path, '[dependencies]\nplana = "^0.8"\n')
+    _cargo(tmp_path, '[dependencies]\nplana = "^0.10"\n')
     assert check(tmp_path) == []
 
 def test_plana_published_member_must_still_admit_the_family_line(tmp_path):
     _cargo(tmp_path, '[dependencies]\nplana = "^0.7"\n')
     findings = check(tmp_path)
     assert _levels(findings) == ["violation"], findings
-    assert "published 0.8 line" in findings[0].message
+    assert "published 0.10 line" in findings[0].message
 
 def test_plana_unpublished_member_from_the_registry_is_still_a_violation(tmp_path):
     # `plana-celestia-config` has no crates.io release, so declaring it with a
@@ -151,7 +151,7 @@ def test_plana_unpublished_member_from_the_registry_is_still_a_violation(tmp_pat
 def test_plana_alias_of_a_published_member_is_recognised(tmp_path):
     # Manifests alias with underscores (`plana_celestia_types = { package = ... }`);
     # the publication check must normalise before comparing.
-    _cargo(tmp_path, '[dependencies]\nplana_celestia_types = { package = "plana-celestia-types",' ' version = "^0.5" }\n')
+    _cargo(tmp_path, '[dependencies]\nplana_celestia_types = { package = "plana-celestia-types",' ' version = "^0.6" }\n')
     assert check(tmp_path) == []
 
 def test_plana_tauri_counts_as_published(tmp_path):
@@ -222,7 +222,7 @@ def test_overrides_are_reported_too(tmp_path):
 # ── path dependencies and scanning rules ─────────────────────────────────────
 
 def test_workspace_inheritance_is_not_reported(tmp_path):
-    _cargo(tmp_path, '[workspace.dependencies]\nkirino = "^0.9"\n')
+    _cargo(tmp_path, '[workspace.dependencies]\nkirino = "^0.13"\n')
     _cargo(tmp_path, '[dependencies]\nkirino = { workspace = true }\n', path = "packages/core/Cargo.toml")
     assert check(tmp_path) == []
 
@@ -259,7 +259,7 @@ def test_non_family_crates_are_left_alone(tmp_path):
     assert check(tmp_path) == []
 
 def test_a_clean_repository_reports_nothing(tmp_path):
-    _cargo(tmp_path, '[dependencies]\nkirino = "^0.9"\n')
+    _cargo(tmp_path, '[dependencies]\nkirino = "^0.13"\n')
     _webui(tmp_path, "^0.55.71")
     assert check(tmp_path) == []
 
@@ -510,7 +510,7 @@ def test_a_family_crate_on_the_family_repository_passes(tmp_path):
     assert check(tmp_path) == []
 
 def test_the_hikari_rust_track_is_checked(tmp_path):
-    _cargo(tmp_path, '[dependencies]\nhikari-palette = "^0.5"\nhikari-components = "^0.5.20"\n')
+    _cargo(tmp_path, '[dependencies]\nhikari-palette = "^0.6"\nhikari-components = "^0.6"\n')
     assert check(tmp_path) == []
 
     _cargo(tmp_path, '[patch."https://github.com/celestia-island/hikari.git"]\n' 'hikari-palette = { path = "../hikari/packages/palette" }\n')
