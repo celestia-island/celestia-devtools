@@ -588,6 +588,14 @@ def mark_owner(target: Path, repo: str, slug: str, owner: str | None, claim: str
     installed elsewhere on ``sys.path`` cannot stand in for the one being
     asked for. Nothing here writes to stdout, which keeps the command's
     contract — everything except the summary goes to stderr.
+
+    The record always carries this process's session identity even when no
+    ``--claim`` was passed: the claim block is optional, the session is not.
+    The recycle gate compares that session id against the session asking to
+    delete the tree, so a record without one makes the ownership check
+    structurally unreachable for every tree created through this script —
+    which was PR-2's round-1 finding, and is why this is a line the caller
+    cannot turn off rather than a flag.
     """
     try:
         source = _devtools_src()
