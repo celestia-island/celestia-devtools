@@ -589,6 +589,65 @@ def test_a_held_claim_prints_the_owner_heartbeat_and_release_command(tmp_path: P
 
 # ------------------------------------------------------- the two call sites
 
+def test_the_gh_merged_pass_touches_only_the_tree_it_can_prove(tmp_path: Path) -> None:
+    # MUT:gh-scope-widened - the original selftest asserted a four-tree
+    # conjunction (the gh-merged tree goes AND the gh-none tree is held AND the
+    # gh-unverifiable tree is held). The migration dropped it, and the R3
+    # behaviour change ("a gh-known unmerged branch is stale material") makes the
+    # middle leg change meaning - so all four are re-stated here under the new
+    # semantics: gh-merged → tree gone, branch gone; gh-none → tree gone, branch
+    # KEPT and the post line says so; gh-unverified → tree and branch both kept.
+    repo, trees, kinds = _gh_scope_repo(tmp_path)
+    audit = tmp_path / "trail"
+    plan = tmp_path / "plan.md"
+    plan.write_text("nothing here\n", encoding = "utf-8")
+    verdicts = {"ghmerged": True, "ghnone": False, "gherr": None}
+    result = wt_cleanup.run_cleanup(trees["base"], plan, older_than_days = 7, dry_run = False, main_prefixes = (str(tmp_path) + "/",), github_merged = True, gh_check = lambda _slug, branch: verdicts.get(branch.split("-", 1)[1], None), switches = wt_cleanup.switch_set(legacy_untagged = "reclaim"), session = "session-a", audit = audit)
+    removed = {item["label"]: item["detail"] for item in result["removed"]}
+    assert set(removed) == {"celestia-devtools/ghmerged", "celestia-devtools/ghnone"}, result["skipped"]
+    assert "branch-force-deleted" in removed["celestia-devtools/ghmerged"]
+    assert "br-ghmerged" not in _git(repo, "branch", "--format=%(refname:short)").splitlines()
+    assert "branch-kept" in removed["celestia-devtools/ghnone"], removed["celestia-devtools/ghnone"]
+    assert "br-ghnone" in _git(repo, "branch", "--format=%(refname:short)").splitlines(), "an unmerged branch must survive"
+    assert not (trees["lane"] / "ghmerged").exists()
+    assert not (trees["lane"] / "ghnone").exists()
+    assert (trees["lane"] / "gherr").exists(), "an unverifiable tree must be kept"
+    assert "br-gherr" in _git(repo, "branch", "--format=%(refname:short)").splitlines()
+    post = {line["slug"]: line["result"] for line in _audit_lines(audit) if line["phase"] == "post"}
+    assert post["ghnone"] == "removed-with-branch-kept", post
+    assert post["ghmerged"] == "removed", post
+    assert "gherr" not in post, "a kept tree gets no post line"
+
+def _gh_scope_repo(tmp_path: Path) -> tuple[Path, dict, dict]:
+    """Three trees whose branches are gh-merged / gh-none / gh-unverifiable."""
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "master", str(origin)], check = True, capture_output = True)
+    repo = tmp_path / "main"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "master")
+    _git(repo, "config", "user.email", "a@b.c")
+    _git(repo, "config", "user.name", "x")
+    (repo / "a.txt").write_text("a\n", encoding = "utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "base")
+    _git(repo, "remote", "add", "origin", "https://github.com/fake-org/fake-repo.git")
+    _git(repo, "remote", "set-url", "--add", "--push", "origin", str(origin))
+    _git(repo, "push", "-q", str(origin), "master")
+    base = tmp_path / "_worktree"
+    lane = base / "celestia-devtools"
+    lane.mkdir(parents = True)
+
+    for slug in ("ghmerged", "ghnone", "gherr"):
+        tree = lane / slug
+        _git(repo, "worktree", "add", "-q", "-b", f"br-{slug}", str(tree))
+        (tree / "e.txt").write_text(f"{slug}\n", encoding = "utf-8")
+        _git(tree, "add", "-A")
+        _git(tree, "commit", "-q", "-m", slug)
+        _git(repo, "checkout", "-q", "master")
+        os.utime(tree, (1_600_000_000, 1_600_000_000))
+
+    return repo, {"base": base, "lane": lane}, {}
+
 def test_a_dry_run_never_removes_and_never_writes(tree: Path, tmp_path: Path) -> None:
     # MUT:dry-run-removes - report-only is what makes the gate observable before
     # anyone trusts it; MUT:dry-run-writes adds a line for something undone.
@@ -715,6 +774,56 @@ def _three_state_repo(tmp_path: Path, mode: str) -> tuple[Path, Path, Path, str]
         kind = "branch-gone"
 
     return repo, tree, (tree / "e.txt"), kind
+
+def test_a_branch_whose_tip_is_on_the_remote_trunk_is_force_deleted(tmp_path: Path) -> None:
+    # MUT:remote-trunk-ancestry-ignored - the safety invariant is "-D only on
+    # gh-merged evidence OR a tip that is an ancestor of the remote trunk". The
+    # second half had no test at all (measured, PR-2 R3 M4 survived): with a
+    # local trunk that is behind the remote, `branch -d` refuses a tip that the
+    # remote already contains, and dropping the ancestry check leaves the branch
+    # behind while still reporting success.
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "master", str(origin)], capture_output = True)
+    repo = tmp_path / "main"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "master")
+    _git(repo, "config", "user.email", "a@b.c")
+    _git(repo, "config", "user.name", "x")
+    (repo / "a.txt").write_text("a\n", encoding = "utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "base")
+    _git(repo, "remote", "add", "origin", str(origin))
+    _git(repo, "push", "-q", "origin", "master")
+    lane = tmp_path / "_worktree" / "celestia-devtools"
+    lane.mkdir(parents = True)
+    tree = lane / "remote-fixture"
+    _git(repo, "worktree", "add", "-q", "-b", "br-remote", str(tree))
+    (tree / "e.txt").write_text("x\n", encoding = "utf-8")
+    _git(tree, "add", "-A")
+    _git(tree, "commit", "-q", "-m", "lands on the remote trunk")
+    # the remote gets the commit and the local remote-tracking ref moves with it,
+    # while the LOCAL trunk stays behind - exactly the "local trunk is stale"
+    # shape the ancestry check exists for.
+    _git(repo, "push", "-q", str(origin), "br-remote:master")
+    _git(repo, "fetch", "-q", str(origin), "master:refs/remotes/origin/master")
+    assert _git(repo, "rev-parse", "master") != _git(repo, "rev-parse", "origin/master"), "the fixture needs a stale local trunk"
+    facts = wt_cleanup._worktree_facts(tree)
+    outcome, detail = wt_cleanup.remove_worktree(tree, repo, "remote-fixture", "br-remote", "branch-gone", facts["head"], False)
+    assert outcome == "REMOVED"
+    assert _branch_present(repo, "br-remote") is False, "a tip the remote trunk contains must not be kept"
+    assert "branch-force-deleted" in detail
+
+def test_a_tip_the_remote_does_not_have_is_kept(tmp_path: Path) -> None:
+    # MUT:remote-trunk-ancestry-always-true - the counterpart: making the ancestry
+    # check answer "yes" unconditionally would force-delete an unmerged tip and
+    # destroy work, so both directions are pinned here.
+    repo, tree, _probe, kind = _three_state_repo(tmp_path, "unmerged")
+    facts = wt_cleanup._worktree_facts(tree)
+    outcome, detail = wt_cleanup.remove_worktree(tree, repo, "branch-fixture", "br-x", kind, facts["head"], False)
+    assert outcome == "REMOVED"
+    assert _branch_present(repo, "br-x") is True
+    assert "branch-kept" in detail
+    assert "branch-force-deleted" not in detail
 
 def test_an_unmerged_branch_is_reported_as_kept_not_as_deleted(tmp_path: Path) -> None:
     # MUT:branch-kept-called-deleted - `git branch -d` refuses a tip that is not

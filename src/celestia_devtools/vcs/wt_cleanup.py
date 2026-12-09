@@ -1193,6 +1193,14 @@ def cmd_selftest() -> int:
         _g(["commit", "-q", "-m", "✨ Work that is not on trunk."], wt_unmerged)
         wt_dirty = add_wt("dirty-wt")
         (wt_dirty / "WIP.txt").write_text("uncommitted\n")
+        wt_ghnone = add_wt("ghnone-wt")
+        (wt_ghnone / "n.txt").write_text("never merged\n")
+        _g(["add", "-A"], wt_ghnone)
+        _g(["commit", "-q", "-m", "✨ Never merged."], wt_ghnone)
+        wt_gherr = add_wt("gherr-wt")
+        (wt_gherr / "e.txt").write_text("cannot verify\n")
+        _g(["add", "-A"], wt_gherr)
+        _g(["commit", "-q", "-m", "✨ Cannot verify."], wt_gherr)
         wt_detached = repo_lane / "detached-wt"
         _g(["worktree", "add", "-q", "--detach", str(wt_detached)], main)
         (repo_lane / "node_modules").mkdir()
@@ -1200,7 +1208,7 @@ def cmd_selftest() -> int:
         plan.write_text("task: pending\n")
         old = time.time() - (30 * 86400)
 
-        for tree in (wt_merged, wt_unmerged, wt_dirty, wt_detached):
+        for tree in (wt_merged, wt_unmerged, wt_dirty, wt_detached, wt_ghnone, wt_gherr):
             os.utime(tree, (old, old))
 
         prefixes = (str(tmp) + "/",)
@@ -1216,7 +1224,7 @@ def cmd_selftest() -> int:
         # `gh_check` returns False for the unmerged branch: the point of this pass
         # is the tail (tree removed, branch kept), not whether GitHub says the
         # work landed. Without a verdict the classifier correctly defers.
-        legacy = run_cleanup(base, plan, older_than_days = 7, dry_run = False, main_prefixes = prefixes, trunk = "selftest", github_merged = True, gh_check = lambda _slug, _branch: False, switches = switch_set(legacy_untagged = "reclaim", detach_ok = True), session = "selftest-session", audit = audit)
+        legacy = run_cleanup(base, plan, older_than_days = 7, dry_run = False, main_prefixes = prefixes, trunk = "selftest", github_merged = True, gh_check = lambda _slug, branch: (None if branch == "br-gherr-wt" else False), switches = switch_set(legacy_untagged = "reclaim", detach_ok = True), session = "selftest-session", audit = audit)
         removed = {item["label"] for item in legacy["removed"]}
         check(("mainrepo/merged-wt" in removed) and not wt_merged.exists(), f"legacy reclaim must remove merged-wt: {removed}")
         check(("mainrepo/detached-wt" in removed) and not wt_detached.exists(), f"detach-ok must remove detached-wt: {removed}")
@@ -1230,6 +1238,15 @@ def cmd_selftest() -> int:
         check(unmerged_still_there, "an unmerged branch must survive the recycle")
         check("branch-kept" in details.get("mainrepo/unmerged-wt", ""), f"unmerged-wt must report branch-kept: {details.get('mainrepo/unmerged-wt')}")
         check(reasons.get("mainrepo/dirty-wt") == "dirty", "a dirty tree is still kept")
+        # The four-tree scope the original selftest asserted, restated under the
+        # current semantics: gh-none keeps the tree? no - keeps the BRANCH; a
+        # tree gh cannot verify keeps both.
+        gh_none_kept_branch = git(["rev-parse", "-q", "--verify", "refs/heads/br-ghnone-wt"], main)[0] == 0
+        check(gh_none_kept_branch, "the gh-none branch must survive the recycle")
+        check("branch-kept" in details.get("mainrepo/ghnone-wt", ""), f"ghnone-wt must report branch-kept: {details.get('mainrepo/ghnone-wt')}")
+        check(wt_gherr.exists(), "the gh-unverifiable tree must be kept")
+        gh_err_kept_branch = git(["rev-parse", "-q", "--verify", "refs/heads/br-gherr-wt"], main)[0] == 0
+        check(gh_err_kept_branch, "the gh-unverifiable tree's branch must be kept too")
         trail = sorted(path.name for path in audit.iterdir()) if audit.is_dir() else []
         check(any(name.startswith("snapshot-") for name in trail), f"a roster snapshot must be written first: {trail}")
         lines = []
