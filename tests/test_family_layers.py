@@ -23,6 +23,7 @@ def test_bundled_table_is_pinned():
         "celestia-island/shittim-chest": {**weld, "lines": ("plana",)},
         "celestia-island/celestia-erp": weld,
         "celestia-island/evernight": {**weld, "reason": "evernight#513 moved root/celestia-types/build_info to 0.7; gateway plana03 ^0.3 remains until plana-rpc-server publishes on that line", "lines": ("plana",)},
+        "celestia-island/entelecheia": {**weld, "reason": "plana 0.10 weld: four declarations still on the 0.8/0.9 wave", "lines": ("plana",)},
     }
 
 def test_module_constants_come_from_the_data_file():

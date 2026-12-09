@@ -130,6 +130,11 @@ why = "RPC client (Layer 1, npm track)"
 # the Track B issuer flip), so its weld covers plana only now.
 "celestia-island/shittim-chest" = { until = "external-beta", reason = "plana 0.1 weld ruling 2026-11-07", lines = ["plana"] }
 "celestia-island/celestia-erp" = { until = "external-beta", reason = "plana 0.1 weld ruling 2026-11-07", lines = ["plana", "kirino-session"] }
+# entelecheia (the e.cw workspace) sits on the plana 0.8/0.9 generation
+# for four declarations while the family moved to 0.10. Its kirino line is
+# already at 0.13 (that migration landed), so only plana is welded - the same
+# shape as the erp and arona entries above.
+"celestia-island/entelecheia" = { until = "external-beta", reason = "plana 0.10 weld: four declarations still on the 0.8/0.9 wave", lines = ["plana"] }
 # 2026-11-17 (0.7 wave): evernight still declares the 0.4/0.3 generation
 # (plana ^0.4 / ^0.3, plana-bootloader ^0.6, plana-build-info ^0.4). Welding keeps
 # the gate pointed at the repos that can move now; evernight's migration is
