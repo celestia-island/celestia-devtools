@@ -38,8 +38,9 @@ from pathlib import Path
 # recycle flow runs from the canonical main checkout. Creating with the other
 # spelling shipped worktrees that needed `git worktree repair` before removal
 # (three incidents: chest #2280 / #2281 / #2286 recycles, 2026-11-08/09).
-#: The workspace root. Overridable only under an explicit test flag, so a stray
-#: variable in a real session can never redirect where worktrees are created.
+#: The workspace root. Overridden only when the explicit test flag is set;
+#: a shell profile that keeps exporting WT_NEW_TEST_SEAM would keep the override
+#: live too, so the flag is opt-in per test run and never documented for use.
 WORKSPACE = Path(os.environ.get("WT_NEW_WORKSPACE", "/mnt/codespace")) if os.environ.get("WT_NEW_TEST_SEAM") == "1" else Path("/mnt/codespace")
 WORKTREES = WORKSPACE / "_worktree"
 WT_LINK = WORKSPACE / "_tools" / "wt_link.py"

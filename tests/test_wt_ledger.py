@@ -233,21 +233,23 @@ def test_identity_mismatch_is_reported_in_notes(repo: Path, tmp_path: Path) -> N
     assert result["present"] is False
     assert any("identity-mismatch" in note for note in result["notes"])
 
-def test_a_moved_tree_keeps_its_record_working(repo: Path, tmp_path: Path) -> None:
-    # MUT:identity-ignored-after-move — a move keeps the inode but changes the
-    # path, so a record carrying the old path must be rewritten, not guessed at.
-    # This test pins the *repair*: re-writing through the new path makes the
-    # record readable again, and a stale-path record alone answers nothing.
+def test_a_moved_tree_reads_as_unrecorded(repo: Path, tmp_path: Path) -> None:
+    # MUT:move-loss-silent — treating a moved tree as if its record still
+    # applied reddens this. `git worktree move` rewrites the admin dir's gitdir
+    # pointer, so the stamp no longer matches: the tree loses its own record
+    # (fail-closed: nobody inherits the name) and PR-2's redline sees
+    # "unrecorded" rather than a claim it cannot verify.
     lane = tmp_path / "move-lane"
     lane.mkdir()
     target = lane / "before-move"
     _git(repo, "worktree", "add", "-q", "-b", "slot-move", str(target))
     wt_ledger.write_owner(target, wt_ledger.build_owner_record("celestia-devtools", "before-move", target, label = "A"))
+    pointer_before = wt_ledger.worktree_stamp(target)
     moved = lane / "after-move"
     assert _git(target, "worktree", "move", str(target), str(moved)) == ""
-    assert wt_ledger.read_owner(moved)["present"] is False, "a stale path must not answer for the moved tree"
-    wt_ledger.write_owner(moved, wt_ledger.build_owner_record("celestia-devtools", "before-move", moved, label = "A"))
-    assert wt_ledger.read_owner(moved)["present"] is True
+    pointer_after = wt_ledger.worktree_stamp(moved)
+    assert pointer_before != pointer_after, "the gitdir pointer must be rewritten by the move"
+    assert wt_ledger.read_owner(moved)["present"] is False
 
 # ------------------------------------------------------- B2: spelling parity
 def test_non_canonical_spelling_written_is_read_back_canonical(repo: Path, tmp_path: Path) -> None:

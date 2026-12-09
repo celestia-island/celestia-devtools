@@ -7,9 +7,13 @@ Two questions this module answers, and one it deliberately leaves to PR-2:
   claim pair if one was passed - written into the worktree's own git
   administration directory.
 * **Is that record still about *this* tree?** ``_worktree/<repo>/<slug>`` is a
-  fixed path and slugs get reused, so the record carries the directory's
-  ``(st_dev, st_ino)`` and is only returned while it still matches. A reused
-  path degrades to "no record"; it never inherits the previous owner.
+  fixed path and slugs get reused, so the record carries a stamp of the git
+  ``gitdir`` pointer in the admin directory. A path reused by a NEW tree gets a
+  new stamp and keeps its previous owner - never someone else's name. A tree
+  that was MOVED or REPAIRED also gets a new stamp, so it loses its own record
+  and reads as unrecorded: that is the fail-closed direction on purpose (no one
+  inherits a name), and PR-2 treats "unrecorded" as a tree it must not touch
+  without an explicit switch.
 
 The recycle audit writer (``audit_append`` and friends) is **not** here. It
 moves to PR-2 together with its only caller, ``redline()``: an append-only trail
@@ -25,9 +29,7 @@ taking this paragraph's word for it. A second copy under
 ``<git-common-dir>/wt-owner/`` outlives a removal that takes the worktree
 directory with it, which is exactly what the 2026-12-08 incident erased.
 
-Both paths are stored as ``os.path.realpath`` and compared the same way, and the
-comparison runs twice so the ``/mnt/work/codespace`` bind alias and its canonical
-spelling resolve to one answer.
+Both paths are stored as ``os.path.realpath`` and compared the same way.
 
 Nothing here raises at a caller that only wanted to create a worktree: every
 write returns an error string instead, and the caller decides whether that is
@@ -171,15 +173,15 @@ def worktree_name(worktree: Path | str) -> str | None:
     return None
 
 def worktree_stamp(worktree: Path | str) -> dict[str, int] | None:
-    """A value that changes when a worktree is created at a path, and only then.
+    """The admin directory's ``gitdir`` pointer, as a (mtime_ns, ctime_ns) pair.
 
-    Measured on this workspace's filesystem (/mnt/work, ext4): a
-    create/remove/create cycle at one path reused the same inode in 59 of 60
-    trials, so ``(st_dev, st_ino)`` cannot tell a reused path from the tree
-    that was there before. What does change is the ``gitdir`` pointer git
-    writes inside the admin directory: it is rewritten on every ``worktree add``
-    and it is left untouched by ``git worktree move`` - which is the pair of
-    properties a reused-path guard needs.
+    Measured on this workspace's filesystem with real git cycles: a
+    ``worktree add -> remove --force -> add`` round at one path reused the same
+    inode in 18 of 19 trials, so ``(st_dev, st_ino)`` cannot tell a reused path
+    from the tree that was there before. The pointer's timestamps do change on
+    every ``add`` - and also on ``move``/``repair``, which is accepted rather
+    than fought: a moved tree reads as unrecorded (fail-closed) instead of
+    keeping a stamp that might belong to someone else.
 
     Returns ``None`` when the pointer cannot be read (not a worktree).
     """
