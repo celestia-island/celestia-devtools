@@ -538,3 +538,100 @@ def test_mark_owner_warns_when_the_record_cannot_be_written(worktree: Path, monk
     module.mark_owner(worktree, "celestia-devtools", "owner-fixture", "tester")
     captured = capsys.readouterr()
     assert "owner marker not written: disk full" in captured.err
+
+# ------------------------------------------------------------------ the trail
+# The audit surface moved into this PR with its only caller, `redline()`. The
+# gate's own tests live in `tests/test_wt_cleanup.py`; what stays here is the
+# writer's contract - what a line may contain, how big it may be, and what it must
+# refuse - because that contract is a property of the trail itself.
+def test_audit_dir_is_created_0700_and_lines_0600(tmp_path: Path) -> None:
+    # MUT:audit-dir-mode-dropped — creating the trail world-readable makes every
+    # recorded removal readable by anyone who can reach /mnt/work.
+    trail = wt_ledger.ensure_audit_dir(tmp_path / "trail")
+    assert wt_ledger.file_mode(trail) == 0o700
+    written = wt_ledger.audit_append({"schema": 1, "phase": "pre", "reason": "stale-merged", "switches": []}, directory = trail)
+    assert wt_ledger.file_mode(written) == 0o600
+
+def test_an_existing_dir_with_the_wrong_mode_is_refused_not_chmodded(tmp_path: Path) -> None:
+    # MUT:audit-dir-chmods — repairing the mode silently turns a visible leak
+    # into an invisible one; MUT:audit-dir-mode-ignored writes into it anyway.
+    loose = tmp_path / "loose"
+    loose.mkdir()
+    os.chmod(loose, 0o755)
+
+    with pytest.raises(PermissionError) as refused:
+        wt_ledger.ensure_audit_dir(loose)
+
+    assert "refusing to write" in str(refused.value)
+    assert wt_ledger.file_mode(loose) == 0o755
+
+def test_an_oversized_line_is_refused_and_nothing_is_written(tmp_path: Path) -> None:
+    # MUT:audit-truncates — a shortened object is still valid JSON, so a reader
+    # could not tell a truncated record from a complete one.
+    trail = wt_ledger.ensure_audit_dir(tmp_path / "trail")
+    lowered = {**{"schema": 1, "phase": "pre", "reason": "stale-merged", "switches": []}, "path": "/x/" + ("y" * 4200)}
+
+    with pytest.raises(ValueError) as refused:
+        wt_ledger.audit_append(lowered, directory = trail)
+
+    assert "over the" in str(refused.value)
+    assert not list(trail.glob("recycle-*.jsonl"))
+    assert wt_ledger.MAX_LINE_BYTES == 4096
+
+def test_reason_and_switches_are_enumerated_sets(tmp_path: Path) -> None:
+    # MUT:reason-free-text — prose in `reason` is exactly the channel a pasted
+    # command line (and with it a token) would travel on; same for `switches`.
+    trail = wt_ledger.ensure_audit_dir(tmp_path / "trail")
+
+    with pytest.raises(ValueError):
+        wt_ledger.audit_append({"schema": 1, "phase": "pre", "reason": "because I said so", "switches": []}, directory = trail)
+
+    with pytest.raises(ValueError):
+        wt_ledger.audit_append({"schema": 1, "phase": "pre", "reason": "stale-merged", "switches": ["--token", "<value>"]}, directory = trail)
+
+    assert wt_ledger.REASON_CODES >= {"stale-merged", "batch-reclaim", "legacy-untagged-reclaim", "stale-detached"}
+    assert wt_ledger.SWITCH_NAMES >= {"--force-owner", "--detach-ok", "--legacy-untagged=reclaim"}
+
+def test_the_line_key_set_is_closed(tmp_path: Path) -> None:
+    # MUT:cwd-recorded — the fields PR-1's review struck (`cli`, `cwd`, `host`)
+    # are refused by name, so no caller can reintroduce them quietly.
+    trail = wt_ledger.ensure_audit_dir(tmp_path / "trail")
+
+    for extra in ("cli", "cwd", "host"):
+        with pytest.raises(ValueError) as refused:
+            wt_ledger.audit_append({"schema": 1, "phase": "pre", "reason": "stale-merged", "switches": [], extra: "x"}, directory = trail)
+
+        assert "unknown audit field" in str(refused.value)
+
+def test_audit_line_fills_the_closed_set_and_nothing_else() -> None:
+    # MUT:line-built-ad-hoc — a line assembled by hand drifts from the documented
+    # shape; audit_line refuses anything the set does not name.
+    line = wt_ledger.audit_line(tool = "wt_cleanup", phase = "pre", reason = "stale-merged", repo = "celestia-devtools", slug = "x", path = "/tmp/x", head = "0" * 40, branch = "b", switches = ["--dry-run"])
+    assert set(line) == {"schema", "phase", "at", "unix", "tool", "session_id", "profile", "ppid", "uid", "repo", "slug", "path", "head", "branch", "reason", "switches", "snapshot", "result"}
+
+    with pytest.raises(ValueError):
+        wt_ledger.audit_line(tool = "wt_cleanup", phase = "pre", reason = "nope", switches = [])
+
+@pytest.mark.parametrize(("text", "masked"), [("ghp_" + ("a" * 24), "<redacted:token>"), ("Authorization: Bearer abcdefghijklmnop", "Bearer <redacted:token>"), ("https://user:s3cr3t@example.com/x", "user:<<redacted:userinfo>@"), ("ops:hunter2@example.com", "<redacted:userinfo>@"), ("2001:db8::5", "<redacted:ip>"), ("fe80::1", "<redacted:ip>"), ("AKIA" + ("D" * 16), "<redacted:aws-key-id>"), ("password=hunter2", "password=<redacted:secret>"), ("192.0.2.9", "<redacted:ip>")])
+def test_redact_masks_the_documented_shapes(text: str, masked: str) -> None:
+    # MUT:redaction-not-applied — returning the value unchanged reddens every
+    # case here; the module docstring states what it does NOT cover.
+    assert masked in wt_ledger.redact(text)
+
+def test_redact_leaves_a_plain_ssh_remote_and_paths_alone() -> None:
+    # MUT:redaction-overreaches — masking `ssh://git@…` costs the trail the one
+    # fact it records about a tree's origin and buys nothing.
+    for text in ("ssh://git@github.com/celestia-island/celestia-devtools", "/mnt/codespace/_worktree/celestia-devtools/redline-pr2", "feat-redline-2"):
+        assert wt_ledger.redact(text) == text
+
+def test_a_snapshot_refuses_a_reason_outside_the_enumeration(tmp_path: Path) -> None:
+    # MUT:snapshot-reason-free-text — the roster header is an audit artefact too.
+    trail = wt_ledger.ensure_audit_dir(tmp_path / "trail")
+
+    with pytest.raises(ValueError):
+        wt_ledger.audit_snapshot("worktree /x\n", tool = "wt_cleanup", reason = "batch", directory = trail)
+
+    path = wt_ledger.audit_snapshot("worktree /x\nHEAD 0\n\n", tool = "wt_cleanup", reason = "batch-reclaim", switches = ["--dry-run"], directory = trail)
+    rows = [json.loads(row) for row in path.read_text(encoding = "utf-8").splitlines() if row.strip()]
+    assert (rows[0]["kind"] == "snapshot") and (rows[0]["reason"] == "batch-reclaim")
+    assert [row["i"] for row in rows[1:]] == [0, 1, 2]

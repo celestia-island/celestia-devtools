@@ -1,6 +1,6 @@
-"""Worktree ownership records (PR-1 scope: the record only, no audit).
+"""Worktree ownership records and the recycle audit trail.
 
-Two questions this module answers, and one it deliberately leaves to PR-2:
+Three questions this module answers:
 
 * **Who asked for this worktree, and when?** The record a worktree gets when it
   is created - owner label, the session that ran the creation, HEAD, branch, the
@@ -12,13 +12,20 @@ Two questions this module answers, and one it deliberately leaves to PR-2:
   new stamp and keeps its previous owner - never someone else's name. A tree
   that was MOVED or REPAIRED also gets a new stamp, so it loses its own record
   and reads as unrecorded: that is the fail-closed direction on purpose (no one
-  inherits a name), and PR-2 treats "unrecorded" as a tree it must not touch
-  without an explicit switch.
+  inherits a name), and :func:`canonical_path`'s reader treats "unrecorded" as a
+  tree that must not be touched without an explicit switch.
+* **What happened the last time a tree was recycled?** An append-only JSONL
+  trail (``audit_append`` and friends), written *before* anything is removed so a
+  removal can be attributed after the fact. The decision that reaches it lives in
+  :mod:`celestia_devtools.vcs.wt_cleanup`; the trail is deliberately dumb - it
+  records, it never decides - so a reader can reconstruct a batch from the file
+  alone.
 
-The recycle audit writer (``audit_append`` and friends) is **not** here. It
-moves to PR-2 together with its only caller, ``redline()``: an append-only trail
-with no reader on the decision path proves nothing, and every invariant of it
-had to be argued by its own test.
+Which claim is - and is not - checked here: ``read_owner`` answers "does a
+record exist for the tree at this path", **not** "may this session recycle it".
+The session comparison and the switch that overrides it belong to the caller
+(``wt_cleanup.redline``), because a library that silently decides "no record
+here, proceed" is exactly how the 2026-12-08 batch emptied two repos.
 
 Why the record sits in ``<git-common-dir>/worktrees/<slug>/``: that directory
 holds ``HEAD`` and ``gitdir`` too, and ``git worktree remove`` / ``git worktree
@@ -44,12 +51,29 @@ Record layout (schema 1, closed key set)::
      "repo": "...", "slug": "...", "worktree_realpath": "/mnt/codespace/_worktree/...",
      "head": "<40-hex>", "branch": "...",
      "worktree": {"st_dev": 0, "st_ino": 0}}
+
+Audit line layout (schema 1, closed key set - see :data:`AUDIT_FIELDS`)::
+
+    {"schema": 1, "phase": "pre" | "post" | "blocked", "at": "...", "unix": 0,
+     "tool": "wt_cleanup", "session_id": null, "profile": null, "ppid": 0,
+     "uid": 0, "repo": "...", "slug": "...", "head": "...", "branch": "...",
+     "path": "/mnt/codespace/_worktree/<repo>/<slug>",
+     "reason": "<REASON_CODES member>", "switches": ["<SWITCH_NAMES member>"],
+     "snapshot": null | "snapshot-<stamp>-<tool>.jsonl", "result": null}
+
+There is no free text in a line: ``reason`` is an enumerated code, ``switches``
+is a whitelist of flag names (never a argv copy), and there is no ``cwd``, no
+raw command line and no host field. :func:`redact` still runs over every string
+on the way out - that is depth, not the design: the closed key set and the two
+enumerations are what make "no credentials in the trail" true by construction.
 """
 
 from __future__ import annotations
 import hashlib
 import json
 import os
+import re
+import socket
 import stat
 import subprocess
 import tempfile
@@ -69,6 +93,54 @@ FALLBACK_DIRNAME = "wt-owner"
 #: tokens exported into the shell — stays out of the append-only trail by
 #: construction, not merely by redaction.
 SESSION_ENV = ("DSH_SESSION_ID", "DSH_PROFILE")
+
+# -------------------------------------------------------------------- audit
+
+#: Default audit directory. ``/mnt/work`` is the workspace's home for runtime
+#: data (workspace AGENTS "infra"); nothing there is a git tree.
+AUDIT_DIR = Path("/mnt/work/wt-recycle-audit")
+
+#: Mode the trail directory must have. A directory that exists with any other
+#: mode is refused rather than repaired: chmod-ing somebody else's directory is
+#: a write the caller never asked for, and a 0755 trail is a leak the operator
+#: has to see, not one this tool should paper over.
+AUDIT_DIR_MODE = 0o700
+
+#: Mode of every file this module creates in the trail.
+AUDIT_FILE_MODE = 0o600
+
+#: Hard ceiling for one appended line, in BYTES of UTF-8. A line over the
+#: ceiling is refused, never truncated: a shortened JSON object is still valid
+#: JSON, so a truncated record would be read as a complete one - the failure
+#: mode this whole trail exists to prevent.
+MAX_LINE_BYTES = 4096
+
+#: Fields one audit line may carry. Closed set, so a future caller cannot add a
+#: free-text field (a raw command line, a cwd, a commit message) by accident.
+AUDIT_FIELDS = frozenset({"schema", "phase", "at", "unix", "tool", "session_id", "profile", "ppid", "uid", "repo", "slug", "head", "branch", "path", "reason", "switches", "snapshot", "result"})
+
+#: Why a line exists. The only strings ``reason`` may hold: an enumerated code
+#: keeps the trail queryable and keeps prose (which is where a pasted command
+#: line or a token would live) out of it.
+REASON_CODES = frozenset({"stale-merged", "stale-gh-merged", "stale-branch-gone", "stale-detached", "explicit", "batch-reclaim", "legacy-untagged-reclaim"})
+
+#: Outcomes a ``post`` line may record.
+RESULT_CODES = frozenset({"removed", "failed", "kept"})
+
+#: Every command-line switch the recycle path understands. ``switches`` records
+#: which of these were passed, never the raw argv: the whitelist is what makes a
+#: line machine-readable and unmisusable for prose.
+SWITCH_NAMES = frozenset({"--dry-run", "--json", "--github-merged", "--older-than-days", "--force-owner", "--detach-ok", "--legacy-untagged=reclaim"})
+
+_CREDENTIAL_TRIPLET = re.compile(r"\b[A-Za-z][A-Za-z0-9_]*=(?:gh[pousr]_[A-Za-z0-9]{16,}|sk-[A-Za-z0-9-]{8,}|xox[abprs]-[A-Za-z0-9-]{8,})")
+_BEARER = re.compile(r"(?i)\bbearer[ \t]+[A-Za-z0-9._~+/=-]{8,}")
+_SCHEMELESS_USERINFO = re.compile(r"(?<![\w:.@/-])[A-Za-z][A-Za-z0-9._-]{0,31}:[^\s/@]{1,64}@(?=[A-Za-z0-9._-]+\.[A-Za-z0-9._-]+)")
+_URL_USERINFO = re.compile(r"(?<=://)[^\s/@]{1,128}@")
+_BARE_GITHUB_TOKEN = re.compile(r"\bgh[pousr]_[A-Za-z0-9]{16,}")
+_AWS_KEY_ID = re.compile(r"\bAKIA[0-9A-Z]{16}\b")
+_PASSWORD_ASSIGNMENT = re.compile(r"(?i)\b(?:password|passwd|pwd|secret|token|api[_-]?key)[ \t]*=[ \t]*(?P<value>[^\s&;\"']{1,128})")
+_IPV4 = re.compile(r"(?<![\w.:])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])")
+_IPV6 = re.compile(r"(?<![\w:])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?:%[0-9A-Za-z]{1,16})?(?![\w:])")
 
 # ------------------------------------------------------------------ utilities
 
@@ -404,3 +476,273 @@ def read_owner(worktree: Path | str) -> dict[str, object]:
 def file_mode(path: Path) -> int:
     """Permission bits of ``path`` (used by the tests and by callers auditing a file)."""
     return stat.S_IMODE(os.stat(str(path)).st_mode)
+
+# ------------------------------------------------------------ audit: redaction
+
+def _mask_userinfo(match: re.Match[str]) -> str:
+    """Mask the ``user:password@`` part of a URL; a bare ``git@`` is not a secret.
+
+    ``ssh://git@github.com`` is how every clone remote is spelled, and masking it
+    would cost the trail the very thing it records (which remote a tree came
+    from) while buying nothing - so only the password half is treated as
+    credentialed.
+    """
+    prefix = match.group(0)[:-1]
+
+    if ":" not in prefix:
+        return match.group(0)
+
+    user = prefix.split(":", 1)[0]
+    return f"{user}:<redacted:userinfo>@"
+
+def _mask_ip(match: re.Match[str]) -> str:
+    """Mask an IP literal; anything colon-shaped that is not one stays put."""
+
+    candidate = match.group(0).split("%", 1)[0]
+
+    if ":" not in candidate:
+        return "<redacted:ip>"
+
+    try:
+        socket.inet_pton(socket.AF_INET6, candidate)
+    except OSError:
+        return match.group(0)
+
+    return "<redacted:ip>"
+
+def redact(value: str) -> str:
+    """Mask credential-shaped spans and IP literals in one string.
+
+    Depth, not design: the audit line's key set is closed and ``reason`` /
+    ``switches`` are enumerated, so nothing free-form is supposed to reach this
+    function in the first place. It exists because a *path* or a *branch name*
+    is still caller-supplied, and because the same helper is reused wherever a
+    record of an operation is kept.
+
+    What it does not cover, stated rather than implied: a secret with no
+    recognisable shape (a bare 32-hex API key, a password on a command line
+    without ``=``, a private key body, a token split across a line break) passes
+    through unchanged; the patterns below are anchored on prefixes and on
+    ``key=value`` shapes, so a re-spelled credential is out of reach. That is
+    why the closed field set is the control and this is the second line.
+    """
+    text = _URL_USERINFO.sub(_mask_userinfo, value)
+    text = _SCHEMELESS_USERINFO.sub("<redacted:userinfo>@", text)
+    text = _BEARER.sub("Bearer <redacted:token>", text)
+    text = _BARE_GITHUB_TOKEN.sub("<redacted:token>", text)
+    text = _AWS_KEY_ID.sub("<redacted:aws-key-id>", text)
+    text = _CREDENTIAL_TRIPLET.sub("<redacted:credential>", text)
+    text = _PASSWORD_ASSIGNMENT.sub(lambda match: match.group(0).replace(match.group("value"), "<redacted:secret>"), text)
+    text = _IPV4.sub("<redacted:ip>", text)
+    return _IPV6.sub(_mask_ip, text)
+
+def _jsonable(value: object) -> object:
+    """Turn a payload into JSON types, redacting every string on the way out."""
+
+    if isinstance(value, dict):
+        return {str(key): _jsonable(item) for key, item in value.items()}
+
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [_jsonable(item) for item in value]
+
+    if isinstance(value, Path):
+        return redact(str(value))
+
+    if isinstance(value, (bool, int, float)) or (value is None):
+        return value
+
+    return redact(str(value))
+
+# -------------------------------------------------------------- audit: lines
+
+def audit_dir() -> Path:
+    """The trail directory in force for this process."""
+    return Path(os.environ.get("WT_RECYCLE_AUDIT_DIR", str(AUDIT_DIR)))
+
+def ensure_audit_dir(directory: Path | str | None = None) -> Path:
+    """Create the trail directory 0700 and return it.
+
+    An existing directory whose mode is not exactly 0700 raises
+    :class:`PermissionError` instead of being repaired: a trail other people can
+    read is a decision for the operator, and silently chmod-ing a path this tool
+    was merely pointed at is the kind of helpful write that turns a leak into an
+    invisible one. Raises ``OSError`` for everything else too - the caller is
+    expected to treat any failure here as "do not remove anything".
+    """
+    target = Path(directory) if directory is not None else audit_dir()
+
+    if target.exists():
+        mode = stat.S_IMODE(os.stat(str(target)).st_mode)
+
+        if mode != AUDIT_DIR_MODE:
+            raise PermissionError(f"audit directory {target} has mode 0{mode:o}, expected 0{AUDIT_DIR_MODE:o}; refusing to write (fix the mode yourself)")
+
+        if not target.is_dir():
+            raise NotADirectoryError(f"audit path {target} is not a directory")
+
+        return target
+
+    target.mkdir(mode = AUDIT_DIR_MODE, parents = True, exist_ok = True)
+
+    if stat.S_IMODE(os.stat(str(target)).st_mode) != AUDIT_DIR_MODE:
+        os.chmod(target, AUDIT_DIR_MODE)
+
+    return target
+
+def validate_audit_line(payload: dict[str, object]) -> str | None:
+    """``None`` when ``payload`` may be written, else the refusal reason.
+
+    Three things are checked, all of them mechanically:
+
+    * **the key set** - a field outside :data:`AUDIT_FIELDS` is refused, which is
+      what keeps a raw command line or a cwd out of the trail;
+    * **``reason``** - must be a member of :data:`REASON_CODES`;
+    * **``switches``** - every entry must be a member of :data:`SWITCH_NAMES`.
+
+    The byte ceiling is checked by :func:`audit_append` after serialisation,
+    because a line can only be measured once it is a line.
+    """
+    unknown = sorted(set(payload) - AUDIT_FIELDS)
+
+    if unknown:
+        return f"unknown audit field(s): {', '.join(unknown)}"
+
+    if payload.get("phase") not in ("pre", "post", "blocked"):
+        return f"phase must be pre/post/blocked, got {payload.get('phase')!r}"
+
+    reason = payload.get("reason")
+
+    if reason not in REASON_CODES:
+        return f"reason must be one of {sorted(REASON_CODES)}, got {reason!r}"
+
+    switches = payload.get("switches")
+
+    if not isinstance(switches, (list, tuple)):
+        return f"switches must be a list, got {type(switches).__name__}"
+
+    unknown_switches = sorted(str(item) for item in switches if item not in SWITCH_NAMES)
+
+    if unknown_switches:
+        return f"switch not in the whitelist: {', '.join(unknown_switches)}"
+
+    result = payload.get("result")
+
+    if (result is not None) and (result not in RESULT_CODES):
+        return f"result must be one of {sorted(RESULT_CODES)} or null, got {result!r}"
+
+    return None
+
+def audit_append(payload: dict[str, object], *, directory: Path | str | None = None, name: str | None = None) -> Path:
+    """Append one JSON line durably. Raises ``OSError`` — the caller must refuse.
+
+    Refusals come back as :class:`ValueError` *before* the file is opened, so a
+    rejected line leaves the trail untouched. One ``os.write`` of one short line
+    under ``O_APPEND`` keeps concurrent appenders from interleaving and keeps the
+    append at the end even when another session wrote in between; ``fsync`` is
+    what makes "written" survive the crash the removal itself might cause, which
+    is the whole reason the caller writes ``pre`` first.
+    """
+    refusal = validate_audit_line(payload)
+
+    if refusal is not None:
+        raise ValueError(refusal)
+
+    target = ensure_audit_dir(directory)
+
+    if name is None:
+        name = f"recycle-{time.strftime('%Y%m%d')}.jsonl"
+
+    path = target / name
+    data = (json.dumps(_jsonable(payload), sort_keys = True, ensure_ascii = False) + "\n").encode("utf-8")
+
+    if len(data) > MAX_LINE_BYTES:
+        raise ValueError(f"audit line is {len(data)} bytes, over the {MAX_LINE_BYTES}-byte ceiling; refusing to write it (a truncated line would read as a complete one)")
+
+    fd = os.open(str(path), os.O_WRONLY | os.O_APPEND | os.O_CREAT, AUDIT_FILE_MODE)
+
+    try:
+        written = os.write(fd, data)
+
+        if written != len(data):
+            raise OSError(f"short write: {written} of {len(data)} bytes")
+
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+    return path
+
+def audit_snapshot(porcelain: str, *, tool: str, reason: str, switches: list[str] | None = None, directory: Path | str | None = None) -> Path:
+    """Freeze a ``git worktree list --porcelain`` roster before a batch runs.
+
+    Written to its own file so the roster stays complete even if a later step
+    fails: the header carries the same identity block a line does, then one
+    record per porcelain line tagged with its index. ``restorable_by`` records
+    what a reader would need to put a tree back, which is the only reason to
+    keep a roster at all.
+
+    Raises ``ValueError`` when ``reason`` is not a :data:`REASON_CODES` member —
+    the header is an audit artefact and is held to the same enumeration as a
+    line.
+    """
+
+    if reason not in REASON_CODES:
+        raise ValueError(f"snapshot reason must be one of {sorted(REASON_CODES)}, got {reason!r}")
+
+    unknown_switches = sorted(str(item) for item in (switches or []) if item not in SWITCH_NAMES)
+
+    if unknown_switches:
+        raise ValueError(f"switch not in the whitelist: {', '.join(unknown_switches)}")
+
+    target = ensure_audit_dir(directory)
+    identity = session_identity()
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    name = f"snapshot-{stamp}-{_safe_token(tool)}-{os.getpid()}.jsonl"
+    path = target / name
+    header = {"schema": SCHEMA, "kind": "snapshot", "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "unix": int(time.time()), "tool": tool, "reason": reason, "switches": list(switches or [])}
+    header.update({"session_id": identity["session_id"], "profile": identity["profile"], "ppid": identity["ppid"], "uid": identity["uid"]})
+    header["restorable_by"] = "git worktree add <path> <sha>"
+    lines = [json.dumps(_jsonable(header), sort_keys = True, ensure_ascii = False)]
+
+    for index, entry in enumerate(porcelain.splitlines()):
+        lines.append(json.dumps(_jsonable({"i": index, "line": entry}), sort_keys = True, ensure_ascii = False))
+
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, AUDIT_FILE_MODE)
+
+    try:
+        data = ("\n".join(lines) + "\n").encode("utf-8")
+        written = os.write(fd, data)
+
+        if written != len(data):
+            raise OSError(f"short write: {written} of {len(data)} bytes")
+
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+    return path
+
+def _safe_token(value: str) -> str:
+    token = re.sub(r"[^A-Za-z0-9._-]+", "-", value).strip("-")
+    return token or "tool"
+
+def audit_line(*, tool: str, phase: str, reason: str, repo: str | None = None, slug: str | None = None, path: Path | str | None = None, head: str | None = None, branch: str | None = None, switches: list[str] | None = None, snapshot: str | None = None, result: str | None = None) -> dict[str, object]:
+    """Assemble one audit line. Pure: it validates and returns, it writes nothing.
+
+    The parameters are exactly the closed key set - there is no ``payload`` or
+    ``extra`` escape hatch, so a caller cannot add a field a reviewer never saw
+    in :data:`AUDIT_FIELDS`. :func:`validate_audit_line` runs here as well so a
+    caller can refuse *before* deciding anything, and again inside
+    :func:`audit_append` for the path that skips this helper.
+    """
+    identity = session_identity()
+    line: dict[str, object] = {"schema": SCHEMA, "phase": phase, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "unix": int(time.time()), "tool": tool}
+    line.update({"session_id": identity["session_id"], "profile": identity["profile"], "ppid": identity["ppid"], "uid": identity["uid"]})
+    line.update({"repo": repo, "slug": slug, "path": (redact(str(path)) if path is not None else None), "head": head, "branch": branch})
+    line.update({"reason": reason, "switches": sorted(str(item) for item in (switches or [])), "snapshot": snapshot, "result": result})
+    refusal = validate_audit_line(line)
+
+    if refusal is not None:
+        raise ValueError(refusal)
+
+    return line

@@ -9,8 +9,21 @@ switching a worktree is ``cd``, not a rebuild storm.
 Commands (dispatched on ``sys.argv[0]``, mirroring the mock-* pattern)::
 
     celestia-devtools worktree-create <name> [base=master]  # + cargo patch re-register
-    celestia-devtools worktree-remove <name>               # delete worktree + prune
+    celestia-devtools worktree-remove <repo> <slug> [--force-owner] [--detach-ok]
+                                    [--legacy-untagged=reclaim] [--dry-run]
     git worktree list                                     # (linewise recipe)
+
+``worktree-remove`` takes ``<repo> <slug>`` rather than a name relative to the
+current directory. Until 2026-12-09 it computed ``../<repo>-<name>`` and called
+``git worktree remove --force`` with nothing in between, which is the shape that
+emptied two repositories' worktrees in the 2026-12-08 incident. It now resolves
+``<workspace>/_worktree/<repo>/<slug>`` and hands the decision to
+:func:`celestia_devtools.vcs.wt_cleanup.redline` - claim, processes inside the
+tree, owner record, session, detached HEAD - before anything is deleted, and it
+records the outcome in the recycle audit trail. Inside the workspace this is the
+one explicit, compliant way to recycle a single tree; outside it (no
+``<workspace>/_worktree`` layout) the old neighbour-directory form still works
+and the gates still apply, with the tree read from ``git worktree list``.
 
 The default base is ``master`` because ``dev`` is retired (workspace AGENTS
 "branch model"); before 2026-10-24 this command defaulted to the forbidden
@@ -23,9 +36,11 @@ when it detects the workspace layout.
 """
 
 from __future__ import annotations
+import os
 import subprocess
 import sys
 from pathlib import Path
+from celestia_devtools.vcs import wt_cleanup
 
 def _git(*args: str, capture: bool = True) -> subprocess.CompletedProcess:
     return subprocess.run(["git", *args], capture_output = capture, text = True)
@@ -93,27 +108,66 @@ def _create(name: str, base: str) -> int:
     subprocess.run([sys.executable, "-m", "celestia_devtools", "register-patches"], cwd = Path(target))
     return 0
 
-def _remove(name: str) -> int:
-    repo = _repo_name()
+def _workspace_root() -> Path | None:
+    """``<root>`` when this checkout sits in a ``<root>_worktree`` lane."""
+    top = _git("rev-parse", "--show-toplevel")
 
-    if repo is None:
-        print("error: not inside a git repository", file = sys.stderr)
+    if top.returncode != 0:
+        return None
+
+    candidate = Path(top.stdout.strip()).parent
+
+    if (candidate / "_worktree").is_dir():
+        return candidate
+
+    return None
+
+def _registered_worktree(path: Path) -> Path | None:
+    """``path`` as git spells it in ``worktree list``, or ``None`` if unregistered."""
+    listed = _git("worktree", "list", "--porcelain")
+
+    if listed.returncode != 0:
+        return None
+
+    real = os.path.realpath(str(path))
+
+    for line in listed.stdout.splitlines():
+        if line.startswith("worktree "):
+            registered = line[len("worktree "):].strip()
+
+            if registered and (os.path.realpath(registered) == real):
+                return Path(registered)
+
+    return None
+
+def _remove(target: Path, args: list[str]) -> int:
+    """Recycle one worktree: the ownership gates first, then the removal."""
+    registered = _registered_worktree(target)
+
+    if registered is None:
+        print(f"error: no worktree is registered at {target}", file = sys.stderr)
         return 1
 
-    target = f"../{repo}-{name}"
+    switches = wt_cleanup.switch_set(force_owner = "--force-owner" in args, detach_ok = "--detach-ok" in args, legacy_untagged = "reclaim" if "--legacy-untagged=reclaim" in args else None)
+    dry_run = "--dry-run" in args
+    outcome = wt_cleanup.lifecycle(registered, switches = switches, dry_run = dry_run)
 
-    if not Path(target).is_dir():
-        print(f"worktree not found: {target}", file = sys.stderr)
-        return 1
+    if outcome.get("blocked"):
+        print(wt_cleanup.blocked_message(outcome["finding"], f"{registered.parent.name}/{registered.name}"), file = sys.stderr)
+        return 3
 
-    removed = _git("worktree", "remove", target, "--force")
+    audit_note = outcome.get("audit") or "audit not written"
 
-    if removed.returncode != 0:
-        print(removed.stderr, file = sys.stderr)
+    if dry_run:
+        print(f"(dry-run) would remove worktree: {registered} ({audit_note})")
+        return 0
+
+    if outcome.get("outcome") == "FAILED":
+        print(f"error: git worktree remove refused {registered}", file = sys.stderr)
         return 1
 
     _git("worktree", "prune")
-    print(f"removed worktree: {target}")
+    print(f"removed worktree: {registered} ({audit_note})")
     return 0
 
 def main() -> int:
@@ -128,11 +182,33 @@ def main() -> int:
         return _create(args[0], args[1] if len(args) > 1 else "master")
 
     if cmd == "worktree-remove":
-        if not args:
-            print("usage: celestia-devtools worktree-remove <name>", file = sys.stderr)
+        positional = [item for item in args if not item.startswith("-")]
+        flags = [item for item in args if item.startswith("-")]
+        unknown = [item for item in flags if item not in ("--force-owner", "--detach-ok", "--legacy-untagged=reclaim", "--dry-run")]
+
+        if unknown:
+            print(f"error: unknown option(s): {' '.join(unknown)}", file = sys.stderr)
             return 2
 
-        return _remove(args[0])
+        if len(positional) != 2:
+            print("usage: celestia-devtools worktree-remove <repo> <slug> [--force-owner] [--detach-ok] [--legacy-untagged=reclaim] [--dry-run]", file = sys.stderr)
+            return 2
+
+        repo, slug = positional
+        root = _workspace_root()
+
+        if root is not None:
+            target = root / "_worktree" / repo / slug
+        else:
+            # outside the workspace the tree is whatever git registered for the
+            # neighbour-directory spelling the old form implied.
+            target = Path(f"../{repo}-{slug}")
+
+        if not target.is_dir():
+            print(f"error: no worktree at {target}", file = sys.stderr)
+            return 1
+
+        return _remove(target, flags)
 
     print(f"error: unknown worktree command '{cmd}'", file = sys.stderr)
     return 2
