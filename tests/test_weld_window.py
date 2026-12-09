@@ -162,13 +162,15 @@ def test_an_unrelated_info_line_is_not_counted_as_welded(tmp_path, monkeypatch, 
 
 def test_the_shipped_table_welds_the_ruling_and_laggard_repos():
     # Three repos carry the 2026-11-07 ruling; evernight was added by the
-    # 2026-11-17 0.7-wave sweep. fuuka's dated row left with its migration
-    # (fuuka#36), so it no longer appears here.
+    # 2026-11-17 0.7-wave sweep; entelecheia was added when the table moved
+    # to kirino 0.13 / plana 0.10 and its four plana declarations needed the
+    # window. fuuka's dated row left with its migration (fuuka#36).
     assert set(fv.WELD_WINDOW) == {
         "celestia-island/arona",
         "celestia-island/shittim-chest",
         "celestia-island/celestia-erp",
         "celestia-island/evernight",
+        "celestia-island/entelecheia",
     }
 
     for repo, entry in fv.WELD_WINDOW.items():
