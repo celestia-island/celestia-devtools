@@ -139,4 +139,4 @@ why = "RPC client (Layer 1, npm track)"
 # (plana ^0.4 / ^0.3, plana-bootloader ^0.6, plana-build-info ^0.4). Welding keeps
 # the gate pointed at the repos that can move now; evernight's migration is
 # tracked as the W4 consumer-baseline item.
-"celestia-island/evernight" = { until = "external-beta", reason = "evernight#513 moved root/celestia-types/build_info to 0.7; gateway plana03 ^0.3 remains until plana-rpc-server publishes on that line", lines = ["plana"] }
+"celestia-island/evernight" = { until = "external-beta", reason = "evernight#513 moved root/celestia-types/build_info to 0.7; gateway plana03 ^0.3 remains until plana-rpc-server publishes on that line", lines = ["plana", "kirino-config", "kirino-session"] }
