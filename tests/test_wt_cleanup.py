@@ -511,9 +511,9 @@ def test_a_trail_directory_that_is_not_0700_stops_the_whole_batch(tree: Path, tm
     assert any("refusing to write" in (item.get("detail") or "") for item in result["skipped"]), result["skipped"]
 
 def test_the_batch_roster_is_written_before_anything_is_removed(tree: Path, lane: Path, repo: Path, tmp_path: Path) -> None:
-    # MUT:snapshot-after-removal - a roster taken after the walk lists the
-    # survivors only, which is the state the 2026-12-08 incident could not
-    # reconstruct. MUT:snapshot-skipped - a batch with no roster at all.
+    # MUT:snapshot-skipped - a batch that walks without minting a roster leaves
+    # the trail with lines and no "what was registered when this started" file,
+    # which is the state the 2026-12-08 incident could not reconstruct.
     second = lane / "second-fixture"
     _git(repo, "worktree", "add", "-q", "-b", "second-fixture", str(second))
     audit = tmp_path / "trail"
