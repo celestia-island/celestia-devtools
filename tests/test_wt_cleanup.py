@@ -318,6 +318,44 @@ def test_the_trail_directory_is_created_0700(tmp_path: Path) -> None:
     assert wt_ledger.file_mode(created) == 0o700
     assert wt_ledger.file_mode(wt_ledger.audit_append({"schema": 1, "phase": "pre", "reason": "stale-merged", "switches": []}, directory = created)) == 0o600
 
+def test_a_freshly_created_trail_is_never_chmod_ed_into_shape(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # MUT:fresh-dir-chmods - the create branch used to chmod 0700 right after
+    # mkdir, which contradicted "an existing non-0700 trail is refused, not
+    # repaired" (measured, PR-2 R1 S2). With a umask that strips owner bits the
+    # create must fail like any other non-0700 trail, not silently fix itself.
+    calls: list[object] = []
+    real_chmod = os.chmod
+
+    def tracking_chmod(path, mode, *args, **kwargs):
+        calls.append((str(path), mode))
+        return real_chmod(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(os, "chmod", tracking_chmod)
+    created = tmp_path / "fresh-trail"
+    wt_ledger.ensure_audit_dir(created)
+    assert wt_ledger.file_mode(created) == 0o700
+    assert calls == [], f"the create path must not chmod anything: {calls}"
+    # and the mode the create branch accepts comes from mkdir, so asking for a
+    # path that already exists with another mode still goes through the refusal
+    os.chmod(created, 0o750)
+
+    try:
+        wt_ledger.ensure_audit_dir(created)
+    except PermissionError as exc:
+        assert "refusing to write" in str(exc)
+    else:
+        raise AssertionError("an existing 0750 trail must be refused, not repaired")
+
+def test_two_rosters_in_the_same_second_get_different_names(tmp_path: Path) -> None:
+    # MUT:snapshot-name-second-granularity - a second-resolution + pid name made
+    # the second batch of a selftest run hit O_EXCL and be refused as
+    # "roster already exists" (measured, PR-2 R1 S2).
+    trail = wt_ledger.ensure_audit_dir(tmp_path / "trail")
+    first = wt_ledger.audit_snapshot("worktree /a\n", tool = "wt_cleanup", reason = "batch-reclaim", directory = trail)
+    second = wt_ledger.audit_snapshot("worktree /b\n", tool = "wt_cleanup", reason = "batch-reclaim", directory = trail)
+    assert first != second
+    assert first.read_text(encoding = "utf-8") and second.read_text(encoding = "utf-8")
+
 def test_an_existing_audit_dir_with_another_mode_is_refused_not_repaired(tmp_path: Path) -> None:
     # MUT:audit-dir-chmods - silently repairing somebody's 0755 trail hides the
     # leak; MUT:audit-dir-mode-ignored writes into it. Both redden this.
@@ -571,11 +609,60 @@ def test_the_single_tree_lifecycle_gates_then_removes(tree: Path, tmp_path: Path
     assert blocked["blocked"] is True
     assert tree.exists()
     assert blocked["audit"].startswith("recycle-")
+    assert blocked["reason"] == "unrecorded", "the blocked line must name the check that refused"
     allowed = wt_cleanup.lifecycle(tree, switches = wt_cleanup.switch_set(legacy_untagged = "reclaim"), session = "session-a", audit = audit)
     assert allowed["blocked"] is False
     assert allowed["outcome"] == "REMOVED"
     assert not tree.exists()
-    assert [line["phase"] for line in _audit_lines(audit)] == ["blocked", "pre", "post"]
+    lines = _audit_lines(audit)
+    assert [line["phase"] for line in lines] == ["blocked", "pre", "post"]
+    assert lines[0]["reason"] == "unrecorded"
+    assert lines[1]["reason"] == "legacy-untagged-reclaim"
+    assert lines[2]["result"] == "removed"
+
+def test_a_blocked_line_records_the_check_not_the_removal_reason(tree: Path, tmp_path: Path) -> None:
+    # MUT:blocked-reason-from-audited - writing `finding.audited` (which defaults
+    # to "stale-merged" and is only overwritten by two of the five checks) landed
+    # a session-mismatch refusal under "stale-merged" (measured, PR-2 R1). Every
+    # check that can refuse is exercised here, so a default cannot hide.
+    _record(tree, session = "session-b")
+    audit = tmp_path / "trail"
+    cases = [("session-mismatch", wt_cleanup.switch_set(), {"held": False}, _no_procs), ("proc-in-use", wt_cleanup.switch_set(legacy_untagged = "reclaim"), {"held": False}, lambda _root: {str(tree / "x")}), ("proc-unreadable", wt_cleanup.switch_set(legacy_untagged = "reclaim"), {"held": False}, lambda _root: None)]
+
+    for code, switches, lease, scanner in cases:
+        finding = wt_cleanup.redline(tree, session = "session-a", switches = switches, claim_reader = lambda _r, _d, state = lease: state, proc_scanner = scanner)
+        assert finding.blocked is True, code
+        assert wt_cleanup.blocked_reason_code(finding) == code
+
+    held = wt_cleanup.verdict(blocked = True, code = "claim-held", detail = {"repo": "r", "domain": "d", "owner": "o"})
+    assert wt_cleanup.blocked_reason_code(held) == "claim-held"
+    assert set(wt_cleanup.BLOCKED_REASONS.values()) <= wt_ledger.REASON_CODES, "every refusal code must be an auditable reason"
+    ledger = wt_cleanup.lifecycle(tree, switches = wt_cleanup.switch_set(force_owner = True), session = "session-a", audit = audit, proc_scanner = _no_procs)
+    assert ledger["blocked"] is False
+
+def test_a_single_tree_blocked_line_says_which_check(tree: Path, tmp_path: Path) -> None:
+    # MUT:blocked-reason-from-audited (same mutation): driven end to end through
+    # the command-less lifecycle path, so the assertion is on the file, not on a
+    # return value.
+    _record(tree, session = "session-b")
+    audit = tmp_path / "trail"
+    report = wt_cleanup.lifecycle(tree, switches = wt_cleanup.switch_set(), session = "session-a", audit = audit, proc_scanner = _no_procs)
+    assert report["blocked"] is True
+    lines = _audit_lines(audit)
+    assert [line["phase"] for line in lines] == ["blocked"]
+    assert lines[0]["reason"] == "session-mismatch", f"recorded {lines[0]['reason']!r}"
+
+def test_the_main_checkout_being_unresolvable_still_closes_its_pre_line(tree: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # MUT:pre-line-left-open - the branch that cannot find the main checkout
+    # wrote a pre line and returned, leaving an open record no reader can close.
+    audit = tmp_path / "trail"
+    monkeypatch.setattr(wt_cleanup.wt_ledger, "common_git_dir", lambda _path: None)
+    report = wt_cleanup.lifecycle(tree, switches = wt_cleanup.switch_set(legacy_untagged = "reclaim"), session = "session-a", audit = audit, proc_scanner = _no_procs)
+    assert report["outcome"] == "FAILED"
+    assert tree.exists(), "nothing may be removed when the main checkout is unknown"
+    lines = _audit_lines(audit)
+    assert [line["phase"] for line in lines] == ["pre", "post"]
+    assert lines[1]["result"] == "failed"
 
 def test_worktree_remove_refuses_a_blocked_tree_and_says_why(tree: Path, lane: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
     # MUT:worktree-remove-ungated - calling `git worktree remove --force`

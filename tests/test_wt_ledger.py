@@ -487,6 +487,19 @@ def test_wt_new_main_records_owner_and_claim_flags(tmp_path: Path) -> None:
     assert payload["owner"]["source"] == "--owner"
     assert payload["claim"] == {"repo": "celestia-devtools", "domain": "wt-guard"}
 
+def test_default_creation_stamps_the_session_so_the_ownership_gate_can_fire(tmp_path: Path) -> None:
+    # MUT:session-not-stamped - dropping the session from a record created
+    # without --claim makes the recycle gate's (iv) check unreachable for every
+    # tree this script makes; this test drives the REAL script and reads the
+    # marker back, so an injected-identity unit test cannot stand in for it.
+    fake, repo = _fixture_workspace(tmp_path, mirror_helper = True)
+    session = "6f0d6d0a-0000-4000-8000-00000000cafe"
+    done = _create(fake, extra_env = {"DSH_SESSION_ID": session})
+    assert done.returncode == 0, done.stderr
+    payload = json.loads(_marker(repo).read_text(encoding = "utf-8"))
+    assert payload["claim"] == {"repo": None, "domain": None}, "no --claim was passed"
+    assert payload["owner"]["session_id"] == session, "the session must survive without a claim"
+
 def test_mark_owner_propagates_keyboard_interrupt(worktree: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # MUT:interrupt-swallowed — letting the broad handler eat KeyboardInterrupt
     # reddens this: an interactive stop must not be turned into a WARN.

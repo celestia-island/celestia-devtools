@@ -122,7 +122,13 @@ AUDIT_FIELDS = frozenset({"schema", "phase", "at", "unix", "tool", "session_id",
 #: Why a line exists. The only strings ``reason`` may hold: an enumerated code
 #: keeps the trail queryable and keeps prose (which is where a pasted command
 #: line or a token would live) out of it.
-REASON_CODES = frozenset({"stale-merged", "stale-gh-merged", "stale-branch-gone", "stale-detached", "explicit", "batch-reclaim", "legacy-untagged-reclaim"})
+#:
+#: Two families, one field: an **outcome** code says property of the removal that
+#: happened (``stale-merged`` and friends, ``legacy-untagged-reclaim``,
+#: ``batch-reclaim`` for a roster), and a **refusal** code names the check that
+#: stopped a ``blocked`` line (``claim-held`` … ``detached``). They are disjoint
+#: by construction, so a reader never has to guess which family a row is in.
+REASON_CODES = frozenset({"stale-merged", "stale-gh-merged", "stale-branch-gone", "stale-detached", "explicit", "batch-reclaim", "legacy-untagged-reclaim", "claim-held", "proc-in-use", "proc-unreadable", "unrecorded", "session-mismatch", "detached"})
 
 #: Outcomes a ``post`` line may record.
 RESULT_CODES = frozenset({"removed", "failed", "kept"})
@@ -566,8 +572,15 @@ def ensure_audit_dir(directory: Path | str | None = None) -> Path:
     :class:`PermissionError` instead of being repaired: a trail other people can
     read is a decision for the operator, and silently chmod-ing a path this tool
     was merely pointed at is the kind of helpful write that turns a leak into an
-    invisible one. Raises ``OSError`` for everything else too - the caller is
-    expected to treat any failure here as "do not remove anything".
+    invisible one.
+
+    A directory this call CREATES is never chmod-ed either, and that is the same
+    rule rather than an exception to it: the mode comes from ``mkdir`` and the
+    umask, and a umask that strips bits makes the freshly created directory fail
+    the check below like any other, so the caller sees "the trail is not 0700"
+    instead of this function quietly pretending it is. Raises ``OSError`` for
+    everything else too - the caller is expected to treat any failure here as
+    "do not remove anything".
     """
     target = Path(directory) if directory is not None else audit_dir()
 
@@ -584,8 +597,12 @@ def ensure_audit_dir(directory: Path | str | None = None) -> Path:
 
     target.mkdir(mode = AUDIT_DIR_MODE, parents = True, exist_ok = True)
 
-    if stat.S_IMODE(os.stat(str(target)).st_mode) != AUDIT_DIR_MODE:
-        os.chmod(target, AUDIT_DIR_MODE)
+    # no chmod: a mode this call did not get from mkdir + umask is exactly what
+    # the branch above refuses, so repairing it here would be the same silent fix.
+    created = stat.S_IMODE(os.stat(str(target)).st_mode)
+
+    if created != AUDIT_DIR_MODE:
+        raise PermissionError(f"audit directory {target} was created with mode 0{created:o}, expected 0{AUDIT_DIR_MODE:o}; refusing to write (the umask is stripping bits)")
 
     return target
 
@@ -696,8 +713,11 @@ def audit_snapshot(porcelain: str, *, tool: str, reason: str, switches: list[str
 
     target = ensure_audit_dir(directory)
     identity = session_identity()
+    # Second resolution + pid collides for two batches started in the same
+    # second (measured: the selftest's second pass hit O_EXCL and the whole batch
+    # was refused as "roster already exists"), so the stamp carries nanoseconds.
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-    name = f"snapshot-{stamp}-{_safe_token(tool)}-{os.getpid()}.jsonl"
+    name = f"snapshot-{stamp}-{time.time_ns() % 1_000_000_000:09d}-{_safe_token(tool)}-{os.getpid()}.jsonl"
     path = target / name
     header = {"schema": SCHEMA, "kind": "snapshot", "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "unix": int(time.time()), "tool": tool, "reason": reason, "switches": list(switches or [])}
     header.update({"session_id": identity["session_id"], "profile": identity["profile"], "ppid": identity["ppid"], "uid": identity["uid"]})

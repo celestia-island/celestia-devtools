@@ -467,7 +467,12 @@ def lifecycle(worktree: Path | str, *, switches: switch_set | None = None, sessi
     slug_name = slug if slug is not None else target.name
     finding = redline(target, session = session, switches = answers, proc_scanner = proc_scanner)
     switch_names = answers.names()
-    report: dict[str, object] = {"path": str(target), "repo": repo_name, "slug": slug_name, "dry_run": dry_run, "blocked": finding.blocked, "finding": finding, "code": finding.code, "reason": finding.audited}
+    # A blocked line records the CHECK that refused, never the reason a removal
+    # would have carried: ``audited`` defaults to "stale-merged" and only two of
+    # the five checks overwrite it, so reusing it wrote "stale-merged" for a tree
+    # that was actually refused as another session's (measured, PR-2 R1).
+    blocked_reason = blocked_reason_code(finding) if finding.blocked else None
+    report: dict[str, object] = {"path": str(target), "repo": repo_name, "slug": slug_name, "dry_run": dry_run, "blocked": finding.blocked, "finding": finding, "code": finding.code, "reason": blocked_reason or finding.audited}
 
     if finding.blocked:
         if dry_run:
@@ -475,7 +480,7 @@ def lifecycle(worktree: Path | str, *, switches: switch_set | None = None, sessi
             return report
 
         try:
-            path = audit_blocked(target, repo = repo_name, slug = slug_name, reason = finding.audited, switches = switch_names, snapshot = snapshot, directory = audit)
+            path = audit_blocked(target, repo = repo_name, slug = slug_name, reason = blocked_reason, switches = switch_names, snapshot = snapshot, directory = audit)
         except (OSError, ValueError) as exc:
             report["audit"] = f"blocked line refused: {exc}"
             return report
@@ -500,7 +505,15 @@ def lifecycle(worktree: Path | str, *, switches: switch_set | None = None, sessi
     main = common.parent if common is not None else None
 
     if main is None:
+        # the pre line is already durable; leaving it without a post line would
+        # be an open record a reader cannot close (measured, PR-2 R1 S2).
+        try:
+            audit_post(target, repo = repo_name, slug = slug_name, reason = finding.audited, switches = switch_names, snapshot = snapshot, result = "failed", directory = audit)
+        except (OSError, ValueError) as exc:
+            report["audit"] = f"{report['audit']} post-line-failed: {exc}"
+
         report["outcome"] = "FAILED"
+        report["detail"] = "the common git directory could not be resolved, so nothing was removed"
         return report
 
     outcome, detail = remove_worktree(target, main, slug_name, str(facts.get("branch") or ""), "explicit", str(facts.get("head") or ""), False)
@@ -513,6 +526,26 @@ def lifecycle(worktree: Path | str, *, switches: switch_set | None = None, sessi
         report["audit"] = f"{report['audit']} post-line-failed: {exc}"
 
     return report
+
+#: Which audit reason a refusal is recorded under. One code per check, so the
+#: trail answers "which gate stopped this tree" without a second file to read;
+#: a check added without an entry here raises instead of defaulting to a lie.
+BLOCKED_REASONS = {"claim-held": "claim-held", "proc-in-use": "proc-in-use", "proc-unreadable": "proc-unreadable", "unrecorded": "unrecorded", "session-mismatch": "session-mismatch", "detached": "detached"}
+
+def blocked_reason_code(finding: verdict) -> str:
+    """The :data:`wt_ledger.REASON_CODES` member a blocked line is written under.
+
+    The check's own code, not the reason the removal would have carried: those
+    are different facts ("which gate refused" vs "why this tree was eligible"),
+    and the trail keeps both - the first in ``reason``, the second nowhere,
+    because a tree that was refused has no removal to explain.
+    """
+    code = finding.code or ""
+
+    if code not in BLOCKED_REASONS:
+        raise ValueError(f"no audit reason code for refusal {code!r}; add one to BLOCKED_REASONS and to wt_ledger.REASON_CODES")
+
+    return BLOCKED_REASONS[code]
 
 def remove_result(outcome: str) -> str:
     """Map a removal outcome onto the audit trail's ``result`` enumeration."""
