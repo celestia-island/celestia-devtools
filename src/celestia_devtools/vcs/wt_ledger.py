@@ -241,14 +241,23 @@ def owner_record_path(worktree: Path | str) -> Path | None:
     return common / "worktrees" / name / OWNER_NAME
 
 def fallback_record_path(worktree: Path | str) -> Path | None:
-    """The path of the copy that survives the admin directory being deleted."""
+    """The path of the copy that survives the admin directory being deleted.
+
+    The key is the FULL canonical path, never the slug: two lanes can hold a
+    ``same-slug`` directory at once (that is what a review round looks like),
+    and a slug-keyed file would let one lane's record overwrite the other's.
+    ``wt-owner/<repo>/`` keeps the repository name readable - it is part of the
+    layout, not of the key.
+    """
     common = common_git_dir(worktree)
 
     if common is None:
         return None
 
-    digest = hashlib.sha256(os.path.realpath(str(worktree)).encode("utf-8")).hexdigest()[:32]
-    return common / FALLBACK_DIRNAME / f"{digest}.json"
+    real = canonical_path(worktree)
+    digest = hashlib.sha256(real.encode("utf-8")).hexdigest()[:32]
+    repo = Path(real).parent.name or "unknown-repo"
+    return common / FALLBACK_DIRNAME / repo / f"{digest}.json"
 
 # -------------------------------------------------------------------- record
 

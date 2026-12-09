@@ -18,6 +18,7 @@ import os
 import shutil
 import subprocess
 import sys
+import types
 from pathlib import Path
 import pytest
 from celestia_devtools.vcs import wt_ledger
@@ -505,3 +506,33 @@ def test_owner_record_path_ignores_a_foreign_gitdir_pointer(worktree: Path, tmp_
     assert wt_ledger.worktree_name(other) == "other-tree"
     (common / "worktrees" / "other-tree" / "gitdir").write_text(f"gitdir: {worktree}/.git\n", encoding = "utf-8")
     assert wt_ledger.worktree_name(other) is None
+
+def test_two_lanes_with_the_same_slug_keep_separate_fallback_copies(repo: Path, tmp_path: Path) -> None:
+    # MUT:fallback-key-by-slug — keying the surviving copy on the slug alone
+    # reddens this: two review lanes routinely hold a directory of the same
+    # name, and one record would silently overwrite the other's.
+    first = tmp_path / "lane-one" / "same-slug"
+    second = tmp_path / "lane-two" / "same-slug"
+    _git(repo, "worktree", "add", "-q", "-b", "lane-one-slug", str(first))
+    _git(repo, "worktree", "add", "-q", "-b", "lane-two-slug", str(second))
+    assert wt_ledger.fallback_record_path(first) != wt_ledger.fallback_record_path(second), "the keys must be path-scoped"
+    one = wt_ledger.write_owner(first, wt_ledger.build_owner_record("celestia-devtools", "same-slug", first, label = "OWNER-ONE"))
+    two = wt_ledger.write_owner(second, wt_ledger.build_owner_record("celestia-devtools", "same-slug", second, label = "OWNER-TWO"))
+    assert one["fallback"] != two["fallback"]
+    assert json.loads(Path(one["fallback"]).read_text(encoding = "utf-8"))["owner"]["label"] == "OWNER-ONE"
+    assert json.loads(Path(two["fallback"]).read_text(encoding = "utf-8"))["owner"]["label"] == "OWNER-TWO"
+
+def test_mark_owner_warns_when_the_record_cannot_be_written(worktree: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+    # MUT:not-written-warn-dropped — removing that WARN line reddens this: a
+    # helper that returns primary=None without raising must still be visible.
+    spec = importlib.util.spec_from_file_location("wt_new_nowrite", Path(__file__).resolve().parents[1] / "_tools" / "wt_new.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setattr(module, "_devtools_src", lambda: Path(__file__).resolve().parents[1] / "src")
+    # The script loads the module by file path, so it is a separate object from
+    # the imported one: patch the loader's copy, not the test's.
+    stub = types.SimpleNamespace(build_owner_record = lambda *_a, **_k: {"schema": 1}, write_owner = lambda *_a, **_k: {"primary": None, "fallback": None, "errors": ["disk full"], "notes": []})
+    monkeypatch.setattr(module, "_load_ledger", lambda _source: stub)
+    module.mark_owner(worktree, "celestia-devtools", "owner-fixture", "tester")
+    captured = capsys.readouterr()
+    assert "owner marker not written: disk full" in captured.err
