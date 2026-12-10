@@ -834,6 +834,82 @@ class test_zwj_gitmoji:
         fixture = "\u200b\U0001f9d1\u200d\U0001f4bb Add the pair-programming banner."
         assert title_problems(fixture) == []
 
+#: Version-word refusal, as a table (L14484).  Two columns, because this gate's
+#: only failure modes are both silent: a REFUSED title blocks a merge that
+#: should land, and an ADMITTED one lets a banned word into the squash subject.
+#: The original pattern started at `\b`, and `\b` holds between `/` and `v` (a
+#: slash is not a word character), so every title naming a route was refused —
+#: #636 was blocked by exactly this.  The lookbehind excludes a `v` that
+#: continues a word or a path segment, so `-v2`, ` v3` and a bare `v2` still bite.
+#:
+#: Each row is the word ALONE after the emoji ("✨Ship {word}."), so the
+#: character the lookbehind sees in front of the `v` is the space after "Ship"
+#: unless the row itself supplies one (a `/`, a `.`, a `#`).
+_VERSION_WORD_REFUSED = (("bare", "v2"), ("bare spaced", "v 2"), ("bare two-digit", "v12"), ("mid-sentence", "fix v1 bug"), ("uppercase", "V2"), ("hash-attached (no space)", "#v2"), ("sentinel (a PR number, then a space)", "#636 v2"), ("second of two", "upgrades v2 to v3"), ("after a hyphen", "over-v2"), ("after a colon", "v1: stub"))
+_VERSION_WORD_ADMITTED = (("route", "/v1/responses"), ("route", "/v2/api"), ("nested route", "docs/v3/readme"), ("beta route", "api/v1beta"), ("semver (tag exemption)", "v1.2.3"), ("dot-prefixed file", "session.v4.jsonl"))
+
+def _version_problems(word: str) -> list[str]:
+    # Only the version-word entry: every other refusal has its own tests, and
+    # folding them in would make this table red for an unrelated reason.
+    return [p for p in title_problems(f"\u2728Ship {word}.") if "version word" in p]
+
+def _version_ids(rows) -> list[str]:
+    return [row[0] for row in rows]
+
+class test_version_word_route_names:
+    r"""A path segment is not a version word, and a version word still is (L14484).
+
+    The `hash-attached` row is what pins "the lookbehind must not exclude `#`":
+    in `#v2` the `v` sits DIRECTLY after the number sign, so the lookbehind sees
+    `#`, and an exclusion set containing it would admit the word. The `sentinel`
+    row cannot pin that, and I first mistook it for the pin: in `#636 v2` the
+    `v` follows a SPACE (the old boundary sits between the space and the `v`),
+    so the lookbehind sees a space and adding `#` to the set changes nothing
+    there. Both rows stay — one pins the character class, the other pins that a
+    PR number followed by a version word is still refused.
+
+    Two of the `admitted` rows (`semver`, `beta route`) already passed before
+    the fix: `v1.2.3` is exempt by the dotted-token rule, and `api/v1beta` has
+    no word boundary after the digits (`finditer` finds zero matches for both
+    under BOTH patterns, so neither row is vacuous). They stay as the pins that
+    the fix must not break those two exemptions.
+
+    MUT:route-segment-skip — four directions, each measured against its own
+    rows (counts are `failed` from a `-k test_version_word_route_names` run):
+    reverting to a bare `\\bv` start fails the five rows naming a path or file
+    segment (route, route, nested route, dot-prefixed file, end-to-end);
+    dropping the lookbehind fails those same five and no `refused` row, since a
+    lookbehind can only ever ADD refusals; adding `#` to the lookbehind fails
+    exactly `hash-attached`; removing `.` from it fails the dot-prefixed file
+    and the end-to-end rows.
+    comment-gate-ok: the paragraph above records which rows were ALREADY green,
+    so that a reader does not mistake them for evidence of the defect; the
+    behaviour itself is asserted in the tests below, not claimed here.
+    """
+
+    @pytest.mark.parametrize("label,word", _VERSION_WORD_REFUSED, ids = _version_ids(_VERSION_WORD_REFUSED))
+    def test_a_version_word_is_still_refused(self, label, word):
+        assert _version_problems(word), f"\u2728Ship {word}."
+
+    @pytest.mark.parametrize("label,word", _VERSION_WORD_ADMITTED, ids = _version_ids(_VERSION_WORD_ADMITTED))
+    def test_a_path_segment_is_not_a_version_word(self, label, word):
+        assert _version_problems(word) == [], f"\u2728Ship {word}."
+
+    def test_the_reported_shape_passes_end_to_end(self):
+        # The whole refusal list, not just the version-word entry: a real title
+        # must come out COMPLETELY clean, because a second refusal (a banned
+        # word, a self-PR-reference, ...) would block the merge just the same.
+        #
+        # Both fixtures carry a path segment AND (the second one) a dotted file
+        # name, i.e. the two characters the lookbehind excludes. One all-slash
+        # fixture would not be enough: every `v` in it follows a `/`, so a
+        # lookbehind that wrongly excluded more than `/` (or that excluded only
+        # `/` and missed `.`) could still come out green here.
+        fixtures = ("✨ Route the proxy through /v1/responses before the cut.", "✨ Compress the session trail to session.v4.jsonl.zstd for the archive.")
+
+        for fixture in fixtures:
+            assert title_problems(fixture) == [], fixture
+
 class test_l910_residue:
     """The three latent items recorded as L910 — closed."""
 
@@ -2764,3 +2840,511 @@ class test_verify_chain_join:
         (root / "celestia-island__noa.jsonl").write_text("{not json}\n" + json.dumps({"head": "f" * 40}) + "\n", encoding = "utf-8")
         problems, _ = ledger_join("celestia-island/noa", "f" * 40, ledger_root = root)
         assert problems == []
+
+# ── snapshot gate (fifth member, 2026-12-10 L14500) ─────────────────────────
+#
+# The incident: arona #644 changed `packages/webui/src/App.tsx` + `host.ts` and
+# did not rebuild the committed `crates/arona-ui-assets/dist` the engine embeds,
+# so master's console kept the old sign-out while every gate stayed green. The
+# repository HAD `scripts/check_ui_assets_fresh.py`; it was author-run.
+#
+# What these cases pin:
+#
+#   * the rule itself (glob semantics live in `tests/test_derived_artifacts.py`,
+#     one level down);
+#   * the manifest is read at `base.sha` — MUT:snapshot-base-read: reading the
+#     HEAD manifest instead turns the head-narrowed case green;
+#   * the refusal reaches `gated` — MUT:snapshot-gated: dropping the
+#     `gated.extend` makes every stale case green;
+#   * `--waiver` cannot reach it (the signed file's waivable set stays
+#     `c3 < 3`), and the PR-body `snapshot-gate-waiver:` entry is the one
+#     exception, announced on stdout;
+#   * `--no-snapshot-gate` skips LOUDLY (MUT:snapshot-break-glass).
+SNAPSHOT_MANIFEST_TEXT = """# Committed build outputs and the sources they are built from.
+[[artifact]]
+name = "console"
+sources = ["packages/webui/**", "packages/ui/**"]
+exclude = ["**/*.test.ts", "**/__snapshots__/**"]
+output = ["crates/arona-ui-assets/dist/**"]
+"""
+
+class snapshot_runner:
+    """A gh stub answering the PR payload, its file list, and the base manifest.
+
+    The file list is paginated like the real endpoint: a page of exactly 100
+    files makes the gate ask for page 2, which is how the "paths from the
+    second page are seen" case is exercised without a network.
+
+    ``manifest_status`` defaults to 404 (a repository that has not opted in);
+    ``manifest`` is the raw text the contents endpoint answers.
+    """
+
+    def __init__(self, pr, files, *, manifest = None, manifest_status = None, page_size = 100):
+        self.pr = pr
+        self.files = list(files)
+        self.manifest = manifest
+        self.manifest_status = manifest_status if manifest_status is not None else (200 if manifest is not None else 404)
+        self.page_size = page_size
+        self.calls: list[tuple] = []
+
+    def __call__(self, cmd, **kwargs):
+        argv = [str(part) for part in cmd]
+        accepted = ""
+
+        for index, part in enumerate(argv):
+            if (part == "-H") and ((index + 1) < len(argv)):
+                accepted = argv[index + 1]
+
+        self.calls.append(tuple(argv))
+        joined = " ".join(argv)
+
+        class _P:
+            returncode = 0
+            stdout = ""
+            stderr = ""
+
+        probe = _P()
+
+        if accepted and ("vnd.github.diff" in accepted):
+            probe.stdout = "HTTP/2.0 200 OK\n\n" + NEUTRAL_DIFF
+            return probe
+
+        if "/files" in joined:
+            page = 1
+            # `(?<![a-z_])page=` so `per_page=100` does not read as page 100 —
+            # the regex once did, and every page request then answered empty.
+            # MUT:stub-page-param
+            matched = re.search(r"(?<![a-z_])page=(\d+)", joined)
+
+            if matched:
+                page = int(matched.group(1))
+
+            start = (page - 1) * self.page_size
+            chunk = self.files[start : start + self.page_size]
+
+            # The artifact and lockfile gates read the same endpoint, and every
+            # page after the first is answered EMPTY: the pagination walk in
+            # `_pr_file_list` is keyed on "fewer than 100 entries", so an empty
+            # tail ends it. Without the empty tail a 100-path fixture makes
+            # those two gates re-read page 1 forever.
+            if page > 1 and (len(self.files) <= self.page_size):
+                chunk = []
+
+            # A bare string is a plain file; a dict is the endpoint's own entry
+            # (a rename carries `previous_filename` beside `filename`).
+            probe.stdout = "HTTP/2.0 200 OK\n\n" + json.dumps([entry if isinstance(entry, dict) else {"filename": entry} for entry in chunk])
+            return probe
+
+        if "/contents/" in joined:
+            # The manifest lives at the BASE commit, so the stub answers it only
+            # for `ref=<base sha>`; any other ref gets the 404 a head whose copy
+            # was deleted or narrowed gives. MUT:stub-ref-blind — answering
+            # whatever the ref makes a HEAD-side read look like the base read.
+            if self.manifest_status == 200 and f"ref={BASE_SHA}" not in joined:
+                probe.returncode = 1
+                probe.stdout = "HTTP/2.0 404 Not Found\n\n" + json.dumps({"message": "Not Found"})
+            elif self.manifest_status != 200:
+                probe.returncode = 1
+                probe.stdout = f"HTTP/2.0 {self.manifest_status} Not Found\n\n" + json.dumps({"message": "Not Found"})
+            else:
+                probe.stdout = "HTTP/2.0 200 OK\n\n" + self.manifest
+
+            return probe
+
+        if "/pulls/" in joined:
+            probe.stdout = "HTTP/2.0 200 OK\n\n" + json.dumps(self.pr)
+            return probe
+
+        raise AssertionError(f"unexpected gh call: {argv}")
+
+BASE_SHA = "b" * 40
+HEAD_SHA = "a" * 40
+
+def snapshot_payload(body = None, *, base_sha = BASE_SHA, head = HEAD_SHA):
+    """A clean PR payload carrying the base SHA the gate reads the manifest at."""
+    return {"state": "open", "mergeable": True, "title": GOOD_TITLE, "body": body if body is not None else GOOD_BODY + GOOD_RECORD, "head": {"sha": head}, "base": {"ref": "master", "sha": base_sha}}
+
+class test_snapshot_gate:
+    """The fifth gate: a source change must carry the snapshot it rebuilds."""
+
+    def _run(self, files, *, body = None, manifest = SNAPSHOT_MANIFEST_TEXT, manifest_status = None, **kwargs):
+        runner = snapshot_runner(snapshot_payload(body), files, manifest = manifest, manifest_status = manifest_status)
+        rc = _gate("o/r", 1, HEAD_SHA, allow_cjk = False, do_merge = False, runner = runner, **kwargs)
+        return rc, runner
+
+    def test_a_source_only_change_refuses_with_the_count(self, capsys):
+        """The #644 shape: two webui sources, no dist. MUT:snapshot-gated."""
+        rc, _runner = self._run(["packages/webui/src/App.tsx", "packages/webui/src/host.ts", "packages/webui/src/sessionLogout.test.ts"])
+        assert rc == 1
+        err = capsys.readouterr().err
+        # The test file is excluded, so the count is 2, not 3 — the number the
+        # refusal prints is the number of SOURCES that moved.
+        assert 'snapshot-gate: artifact "console" has 2 changed source path(s) but no change under crates/arona-ui-assets/dist/** — rebuild the committed snapshot in this PR (or declare snapshot-gate-waiver: <reason>)' in err
+        assert "MERGE REFUSED" in err
+
+    def test_a_source_change_with_the_snapshot_passes(self, capsys):
+        rc, _runner = self._run(["packages/webui/src/App.tsx", "crates/arona-ui-assets/dist/index.html", "crates/arona-ui-assets/dist/assets/index-abc.js"])
+        assert rc == 0
+        assert "snapshot-gate: 1 committed artifact(s) consistent" in capsys.readouterr().out
+
+    def test_an_output_only_change_passes(self, capsys):
+        rc, _runner = self._run(["crates/arona-ui-assets/dist/index.html"])
+        assert rc == 0
+        capsys.readouterr()
+
+    def test_an_excluded_path_is_not_a_source_change(self, capsys):
+        # A test file under `packages/ui/**` is pruned by `exclude`; nothing else
+        # moved, so the snapshot is not stale.
+        rc, _runner = self._run(["packages/ui/src/host/index.test.ts", "packages/webui/src/__snapshots__/chrome.snap"])
+        assert rc == 0
+        out = capsys.readouterr().out
+        # Nothing related: the green line says so instead of certifying the
+        # entry anyway. MUT:judged-counts-all — counting the whole manifest
+        # brings the "consistent" line back on a PR that touched none.
+        assert "no declared artifact relates to the 2 changed path(s)" in out
+        assert "committed artifact(s) consistent" not in out
+
+    def test_a_rename_out_of_the_sources_refuses(self, capsys):
+        """A source moved OUT of the globs is still a source change.
+
+        GitHub lists a rename as the NEW name plus `previous_filename`; a file
+        list that kept only the new name would show nothing under the console
+        and let the artifact go stale silently. MUT:rename-origin-dropped —
+        reading only `filename` turns this case green.
+        """
+        runner = snapshot_runner(snapshot_payload(None), [], manifest = SNAPSHOT_MANIFEST_TEXT)
+        runner.files = [{"filename": "docs/App.tsx", "previous_filename": "packages/webui/src/App.tsx", "status": "renamed"}]
+        rc = _gate("o/r", 1, HEAD_SHA, allow_cjk = False, do_merge = False, runner = runner)
+        assert rc == 1
+        assert 'artifact "console" has 1 changed source path(s)' in capsys.readouterr().err
+
+    def test_a_rename_the_api_calls_changed_still_refuses(self, capsys):
+        """`changed` is the pull-files endpoint's own bucket, and it moves the origin too.
+
+        GitHub reports a rename it could not classify (a truncated diff, a mode
+        change) as `status: "changed"`; the entry still carries
+        `previous_filename`. Keeping the origin only for `renamed` would let a
+        source moved out of the globs present as a docs change — the #644
+        direction this gate exists to close. MUT:rename-origin-dropped (the
+        status list narrowed to `renamed` alone) reds this.
+        """
+        runner = snapshot_runner(snapshot_payload(None), [], manifest = SNAPSHOT_MANIFEST_TEXT)
+        runner.files = [{"filename": "docs/App.tsx", "previous_filename": "packages/webui/src/App.tsx", "status": "changed"}]
+        rc = _gate("o/r", 1, HEAD_SHA, allow_cjk = False, do_merge = False, runner = runner)
+        assert rc == 1
+        assert 'artifact "console" has 1 changed source path(s)' in capsys.readouterr().err
+
+    def test_an_entry_whose_two_names_are_equal_is_one_path(self, capsys):
+        """A `previous_filename` equal to `filename` is no move — count it once.
+
+        Without the dedupe the same path is listed twice and the refusal's
+        count doubles. MUT:rename-origin-dropped (the `previous != filename`
+        guard dropped) reds this: `has 2 changed source path(s)`.
+        """
+        runner = snapshot_runner(snapshot_payload(None), [], manifest = SNAPSHOT_MANIFEST_TEXT)
+        runner.files = [{"filename": "packages/webui/src/App.tsx", "previous_filename": "packages/webui/src/App.tsx", "status": "renamed"}]
+        rc = _gate("o/r", 1, HEAD_SHA, allow_cjk = False, do_merge = False, runner = runner)
+        assert rc == 1
+        assert 'has 1 changed source path(s)' in capsys.readouterr().err
+
+    def test_a_copied_entrys_origin_is_not_a_source_change(self, capsys):
+        """A COPY leaves its origin where it was: no source changed.
+
+        GitHub lists a copy with `previous_filename` too; only a RENAME moves
+        the origin out of the tree. MUT:copy-origin-counted — keeping the
+        previous name for every status reds this.
+        """
+        runner = snapshot_runner(snapshot_payload(None), [], manifest = SNAPSHOT_MANIFEST_TEXT)
+        runner.files = [{"filename": "docs/App.tsx", "previous_filename": "packages/webui/src/App.tsx", "status": "copied"}]
+        rc = _gate("o/r", 1, HEAD_SHA, allow_cjk = False, do_merge = False, runner = runner)
+        assert rc == 0
+        out = capsys.readouterr().out
+        assert "no declared artifact relates to the 1 changed path(s)" in out
+
+    def test_a_rename_into_the_sources_refuses(self, capsys):
+        # The other direction: a file arriving under `sources` counts too —
+        # the artifact predates it, so it needs a rebuild. (The mirrored case;
+        # MUT:rename-origin-dropped above covers the direction the old names
+        # exist for, and this one passes either way, which is why it is a
+        # regression guard rather than a pin.)
+        runner = snapshot_runner(snapshot_payload(None), [], manifest = SNAPSHOT_MANIFEST_TEXT)
+        runner.files = [{"filename": "packages/webui/src/App.tsx", "previous_filename": "docs/App.tsx", "status": "renamed"}]
+        rc = _gate("o/r", 1, HEAD_SHA, allow_cjk = False, do_merge = False, runner = runner)
+        assert rc == 1
+        assert 'artifact "console" has 1 changed source path(s)' in capsys.readouterr().err
+
+    def test_two_artifacts_only_the_stale_one_refuses(self, capsys):
+        manifest = SNAPSHOT_MANIFEST_TEXT + """
+[[artifact]]
+name = "docs-bundle"
+sources = ["docs/**"]
+output = ["static/docs/**"]
+"""
+        rc, _runner = self._run(["packages/webui/src/App.tsx", "crates/arona-ui-assets/dist/index.html", "docs/en/guide.md"], manifest = manifest)
+        assert rc == 1
+        err = capsys.readouterr().err
+        assert 'artifact "docs-bundle"' in err
+        assert 'artifact "console"' not in err
+
+    def test_two_stale_artifacts_are_both_named(self, capsys):
+        # MUT:snapshot-second-refusal — swallowing every refusal after the
+        # first loses a line a rebuild needs; both artifacts are named.
+        manifest = SNAPSHOT_MANIFEST_TEXT + """
+[[artifact]]
+name = "docs-bundle"
+sources = ["docs/**"]
+output = ["static/docs/**"]
+"""
+        rc, _runner = self._run(["packages/webui/src/App.tsx", "docs/en/guide.md"], manifest = manifest)
+        assert rc == 1
+        err = capsys.readouterr().err
+        assert 'artifact "console"' in err and 'artifact "docs-bundle"' in err
+
+    def test_paths_from_a_second_page_are_seen(self, capsys):
+        # 100 filler paths make the first page full; the source change sits on
+        # page 2. MUT:snapshot-file-list — a single-page read goes green here.
+        # The filler stays OUTSIDE the console's globs: a page of `dist/**`
+        # paths would make the output side changed and mask the stale source.
+        filler = [f"docs/en/filler-{index}.md" for index in range(100)]
+        rc, runner = self._run([*filler, "packages/webui/src/App.tsx"])
+        assert rc == 1
+        assert any("page=2" in " ".join(call) for call in runner.calls), "the gate must read the second page"
+        assert 'artifact "console"' in capsys.readouterr().err
+
+    def test_the_manifest_is_read_at_the_base_commit(self, capsys):
+        """MUT:snapshot-base-read — the contents request must carry `ref=<base sha>`."""
+        _rc, runner = self._run(["crates/arona-ui-assets/dist/index.html"])
+        contents = [call for call in runner.calls if "/contents/" in " ".join(call)]
+        assert contents, "the gate must ask GitHub for the manifest"
+        assert f"repos/o/r/contents/derived-artifacts.toml?ref={BASE_SHA}" in " ".join(contents[0])
+        capsys.readouterr()
+
+    def test_a_missing_manifest_is_an_inert_loud_skip(self, capsys):
+        rc, _runner = self._run(["packages/webui/src/App.tsx"], manifest = None, manifest_status = 404)
+        assert rc == 0
+        captured = capsys.readouterr()
+        assert "no derived-artifacts.toml at the base of #1 — nothing to judge" in captured.out
+        assert "snapshot-gate" not in captured.err
+
+    def test_a_pr_that_deletes_the_manifest_is_still_judged(self, capsys):
+        """The base copy is what judges a PR that removes or narrows it.
+
+        MUT:snapshot-base-read — with a HEAD-side read the manifest is gone
+        (deleted) or narrowed by this very PR, and the case goes green.
+        """
+        rc, _runner = self._run(["derived-artifacts.toml", "packages/webui/src/App.tsx"])
+        assert rc == 1
+        err = capsys.readouterr().err
+        assert 'artifact "console" has 1 changed source path(s)' in err
+
+    def test_a_pr_editing_the_manifest_says_the_new_one_applies_next_merge(self, capsys):
+        rc, _runner = self._run(["derived-artifacts.toml", "packages/webui/src/App.tsx", "crates/arona-ui-assets/dist/index.html"])
+        assert rc == 0
+        assert "applies from that merge on, not to itself" in capsys.readouterr().out
+
+    @pytest.mark.parametrize("status", [204, 301, 302, 308, 401, 403, 429, 500, 502, 503])
+    def test_an_unreadable_manifest_refuses_blind(self, status, capsys):
+        """Every status but 404 refuses: auth, rate limit, the server's own errors.
+
+        MUT:snapshot-status-pin — widening the skip to any one of these
+        statuses in the gate reds its row (a 403 is the shape a rate-limited
+        or under-permissioned token answers with on the real merge path; a 2xx
+        or 3xx that is not 200 is no manifest either).
+        """
+        rc, _runner = self._run(["packages/webui/src/App.tsx"], manifest = None, manifest_status = status)
+        assert rc == 1
+        assert "cannot read derived-artifacts.toml at the base of #1" in capsys.readouterr().err
+
+    def test_an_invalid_manifest_refuses_with_the_gate_category(self, capsys):
+        rc, _runner = self._run(["packages/webui/src/App.tsx"], manifest = '[[artifact]]\nname = "console"\nsources = ["packages/webui/**"]\n')
+        assert rc == 1
+        assert "snapshot-gate: derived-artifacts.toml" in capsys.readouterr().err
+
+    def test_the_signed_waiver_never_covers_the_snapshot_gate(self, tmp_path, capsys):
+        """Both layers together: `--waiver` cannot reach a stale snapshot.
+
+        A c3=0 body makes the signed file fire (it suppresses the record floor),
+        so the run would be green — except the stale snapshot is structural.
+        Layers keep it so, each redundant while another stands: this block runs
+        AFTER the waiver split and routes its refusals into `gated`, the
+        callee's category clause holds them out of any later split
+        (`split_waivable`'s docstring), and the waivable regex matches the c3
+        floor line only. With one layer removed — the refusals rerouted into
+        `problems`, or the clause dropped — the refusal still stands (review
+        ran both): that is the depth, so this is a property test, not a
+        revert drill (the callee layer's drill is the pair in the next test).
+        """
+        alerts = tmp_path / "_alerts"
+        alerts.mkdir()
+        waiver = alerts / "pr-merge-waiver-r-1.md"
+        waiver.write_text("pr: 1\nhead: " + HEAD_SHA + "\nbasis: " + ("x" * 60) + "\nc3-not-fabricated: yes\nsigned: lead 2026-12-10\n", encoding = "utf-8")
+        body = GOOD_BODY + "verify: rounds=1 clean=0 S0=0 S1=0 S2=0 S3=0 hardcap=no gates=5 head=aaaaaaaaaaaaa c3=0"
+        rc, _runner = self._run(["packages/webui/src/App.tsx"], body = body, waiver = waiver)
+        assert rc == 1
+        captured = capsys.readouterr()
+        assert "🔓 waiver" in captured.out
+        assert 'artifact "console" has 1 changed source path(s)' in captured.err
+
+    def test_the_body_entry_is_the_only_exception(self, capsys):
+        body = GOOD_BODY + GOOD_RECORD + "\nsnapshot-gate-waiver: the rebuild lands in the follow-up commit this merge unblocks\n"
+        rc, _runner = self._run(["packages/webui/src/App.tsx"], body = body)
+        assert rc == 0
+        captured = capsys.readouterr()
+        assert "snapshot-gate-waiver (PR body)" in captured.out
+        assert "suppressed 1 snapshot-gate refusal(s)" in captured.out
+        assert "the signed --waiver file never covers this gate" in captured.out
+
+    def test_a_quoted_refusal_line_is_not_a_waiver(self, capsys):
+        """A body that quotes the gate's own refusal is not a waiver.
+
+        The refusal line carries the bare token and a colon; the waiver entry
+        is the whole `snapshot-gate-waiver` token (the family matcher, as for
+        the four sibling gates). Two layers keep a quote inert: `_gate_waiver`
+        skips any line without the token at all, and the matcher needs the
+        whole token — so the drill that reds this widens BOTH
+        (MUT:snapshot-entry-bare-token), and widening the matcher alone is
+        green because the line never reaches it.
+        """
+        quote = 'snapshot-gate: artifact "console" has 1 changed source path(s) but no change under crates/arona-ui-assets/dist/**'
+        rc, _runner = self._run(["packages/webui/src/App.tsx"], body = GOOD_BODY + GOOD_RECORD + "\n> " + quote + "\n")
+        assert rc == 1
+        captured = capsys.readouterr()
+        assert "snapshot-gate-waiver (PR body)" not in captured.out
+        assert 'artifact "console" has 1 changed' in captured.err
+
+    def test_the_body_entry_cannot_excuse_an_invalid_manifest(self, capsys):
+        """A malformed glob is structural, whatever its line looks like.
+
+        The library renders a glob problem as `artifact "console": sources glob
+        …` — the same lead a stale refusal carries — so classifying by the
+        rendered text read it as stale and let the body entry absorb it: a
+        broken manifest merged green. The discriminator is the library's verdict
+        (EXIT_USAGE), not the wording.
+        MUT:verdict-by-exit — splitting on the rendered prefix reds this.
+        """
+        broken = SNAPSHOT_MANIFEST_TEXT.replace("sources = [\"packages/webui/**\"", "sources = [\"packages/webui/[x\"")
+        assert broken != SNAPSHOT_MANIFEST_TEXT, "the fixture must actually be broken"
+        body = GOOD_BODY + GOOD_RECORD + "\nsnapshot-gate-waiver: the rebuild lands in the very next commit after this merge, tracked in #999\n"
+        rc, _runner = self._run(["packages/webui/src/App.tsx"], body = body, manifest = broken)
+        assert rc == 1
+        captured = capsys.readouterr()
+        assert "unclosed '['" in captured.err or "glob" in captured.err
+        assert "suppressed" not in captured.out
+
+    def test_the_body_entry_cannot_excuse_an_unreadable_manifest(self, capsys):
+        """MUT:waiver-reaches-blind — a waiver excuses a stale artifact only.
+
+        The one fail-closed branch stays fail-closed; the drill is
+        MUT:waiver-reaches-blind — routing every refusal through the grant.
+        """
+        body = GOOD_BODY + GOOD_RECORD + "\nsnapshot-gate-waiver: the engine embeds a pinned bundle for now, rebuilt next sprint\n"
+        rc, _runner = self._run(["packages/webui/src/App.tsx"], body = body, manifest = None, manifest_status = 403)
+        assert rc == 1
+        captured = capsys.readouterr()
+        assert "cannot read derived-artifacts.toml at the base of #1" in captured.err
+        assert "suppressed" not in captured.out
+
+    def test_a_hyphen_joined_flag_and_entry_is_not_a_waiver(self, capsys):
+        """``--no-snapshot-gate snapshot-gate-waiver: <reason>`` on one line is no waiver.
+
+        The flag's own text runs straight into the entry with a space between:
+        a matcher looking for the token "as a whole word" anywhere in the line
+        binds it (the hyphen before the token counts as a word boundary — a
+        first cut of this gate shipped exactly that matcher, and review pulled
+        it). The family matcher anchors the entry at the line's start, past
+        decoration only, which is why this gate uses it unchanged.
+        MUT:snapshot-entry-word-boundary — matching the token at any word
+        boundary instead reds this.
+        """
+        line = "the merge uses --no-snapshot-gate snapshot-gate-waiver: " + ("x" * 40)
+        rc, _runner = self._run(["packages/webui/src/App.tsx"], body = GOOD_BODY + GOOD_RECORD + "\n" + line + "\n")
+        assert rc == 1
+        captured = capsys.readouterr()
+        assert "snapshot-gate-waiver (PR body)" not in captured.out
+        assert 'artifact "console" has 1 changed' in captured.err
+
+    def test_a_short_body_entry_is_refused_not_ignored(self, capsys):
+        body = GOOD_BODY + GOOD_RECORD + "\nsnapshot-gate-waiver: ok\n"
+        rc, _runner = self._run(["packages/webui/src/App.tsx"], body = body)
+        assert rc == 1
+        err = capsys.readouterr().err
+        assert "below the" in err
+
+    def test_break_glass_flag_skips_loudly(self, capsys):
+        # MUT:snapshot-break-glass — the skip must leave a trace; a silent skip
+        # is a green line that certifies nothing.
+        rc, _runner = self._run(["packages/webui/src/App.tsx"], snapshot_gate = False)
+        assert rc == 0
+        assert "SKIPPED by --no-snapshot-gate" in capsys.readouterr().out
+
+    def test_break_glass_flag_reports_an_unused_waiver(self, capsys):
+        body = GOOD_BODY + GOOD_RECORD + "\nsnapshot-gate-waiver: the rebuild lands in the follow-up commit this merge unblocks\n"
+        rc, _runner = self._run(["packages/webui/src/App.tsx"], body = body, snapshot_gate = False)
+        assert rc == 0
+        out = capsys.readouterr().out
+        assert "snapshot-gate-waiver declared but the gate was skipped (--no-snapshot-gate)" in out
+        assert "SKIPPED by --no-snapshot-gate" not in out
+
+    def test_the_snapshot_category_is_never_waivable(self):
+        """The callee layer: the category lands in `blocking`, like the body gate's twin.
+
+        Belt-and-braces by design (see `split_waivable`'s docstring): with the
+        regex unwidened the generic branch blocks the line anyway, so dropping
+        the clause ALONE is invisible. MUT:snapshot-split — dropping the clause
+        AND widening `_WAIVABLE_C3_RE` to `.*` reds this, the pair the body
+        gate's own twin is exercised with.
+        """
+        from celestia_devtools.vcs.pr_gate import split_waivable
+
+        stale = 'snapshot-gate: artifact "console" has 1 changed source path(s) but no change under crates/arona-ui-assets/dist/** — rebuild'
+        blocking, waivable = split_waivable(["verify record c3=0 < 3", stale])
+        assert waivable == ["verify record c3=0 < 3"]
+        assert blocking == [stale]
+
+    def test_a_payload_without_a_base_sha_is_inert_not_red(self, capsys):
+        # A fixture payload (or an API that stopped sending `base.sha`) has no
+        # base commit to read a manifest from: inert, and said out loud.
+        pr = snapshot_payload()
+        del pr["base"]["sha"]
+        runner = snapshot_runner(pr, ["packages/webui/src/App.tsx"], manifest = SNAPSHOT_MANIFEST_TEXT)
+        assert _gate("o/r", 1, HEAD_SHA, allow_cjk = False, do_merge = False, runner = runner) == 0
+        assert "carries no base commit SHA" in capsys.readouterr().out
+
+    def test_a_snapshot_refusal_never_reaches_the_merge_put(self, capsys):
+        runner = snapshot_runner(snapshot_payload(), ["packages/webui/src/App.tsx"], manifest = SNAPSHOT_MANIFEST_TEXT)
+        assert _gate("o/r", 1, HEAD_SHA, allow_cjk = False, do_merge = True, runner = runner) == 1
+        assert _writes(runner) == []
+        capsys.readouterr()
+
+class test_cli_accepts_the_snapshot_flags:
+    def test_both_lanes_take_the_switch(self, monkeypatch):
+        from celestia_devtools.vcs import pr_gate
+
+        seen: dict = {}
+
+        def fake_gate(repo, pr, expect_head, **kwargs):
+            seen.update(kwargs)
+            return 0
+
+        monkeypatch.setattr(pr_gate, "_gate", fake_gate)
+
+        for lane in ("check", "merge"):
+            assert pr_gate.main([lane, "--repo", "o/r", "--pr", "1", "--expect-head", HEAD_SHA, "--no-snapshot-gate"]) == 0
+            assert seen["snapshot_gate"] is False
+            assert seen["do_merge"] is (lane == "merge")
+
+        assert pr_gate.main(["check", "--repo", "o/r", "--pr", "1", "--expect-head", HEAD_SHA]) == 0
+        assert seen["snapshot_gate"] is True
+
+class snapshot_entry_re:
+    """The body entry matcher must not read the break-glass FLAG as a waiver."""
+
+    def test_a_flag_mention_is_not_a_waiver(self):
+        grant, problems = pr_gate_module.snapshot_waiver("The merge ran with --no-snapshot-gate because the lane was red.\n")
+        assert (grant is None) and (problems == [])
+
+    def test_a_real_entry_binds_with_decoration(self):
+        grant, problems = pr_gate_module.snapshot_waiver("**snapshot-gate-waiver**: the rebuild lands in the follow-up commit this merge unblocks\n")
+        assert problems == []
+        assert grant is not None
+        assert "follow-up" in grant.reason
