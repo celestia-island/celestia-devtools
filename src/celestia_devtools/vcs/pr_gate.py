@@ -445,6 +445,8 @@ def _gate_entry_re(token: str) -> "re.Pattern[str]":
 
 COMMENT_WAIVER_ENTRY_RE = _gate_entry_re("comment-gate-waiver")
 ARTIFACT_WAIVER_ENTRY_RE = _gate_entry_re("artifact-gate-waiver")
+
+
 #: A reason shorter than this is not a reason: "ok", "meh" and "n/a" all pass a
 #: bare non-empty test, and a waiver channel whose bar is that low is a mute
 #: button. The floor matches the signed file's ``basis:`` field, for the same
@@ -453,6 +455,13 @@ COMMENT_WAIVER_REASON_MIN = 20
 #: The category the comment-gate refusal carries internally, so the printed
 #: suppression list names WHAT was waived and a reader can grep it.
 COMMENT_GATE_CATEGORY = "comment-gate"
+#: The FIFTH member of the family: a committed snapshot whose sources moved
+#: without the snapshot (L14500 — arona #644). Its refusals ride the same
+#: ``gated`` list as its four older siblings, and its category is held out of
+#: the waiver split here so `--waiver` cannot reach it (see
+#: :func:`split_waivable`); the constant lives with the other categories
+#: because that guard reads it at import time.
+SNAPSHOT_GATE_CATEGORY = "snapshot-gate"
 #: The PR-BODY prose gate (``celestia_devtools.lint.body_gate``) rides the same
 #: family: its category is held out of the waiver split exactly like the
 #: comment gate's, its exception token is its own, and its refusals are
@@ -616,8 +625,9 @@ def read_waiver(path: str | Path, *, repo: str, pr: int, head: str, prefix: str 
 def split_waivable(problems: list[str]) -> tuple[list[str], list[str]]:
     """Split ``(blocking, waivable)``; the only waivable refusal is ``c3<3``.
 
-    A refusal carrying the comment-gate, body-gate or lockfile-gate category is
-    NEVER waivable, whatever ``_WAIVABLE_C3_RE`` happens to say. That check lives HERE
+    A refusal carrying the comment-gate, body-gate, lockfile-gate or
+    snapshot-gate category is NEVER waivable, whatever ``_WAIVABLE_C3_RE``
+    happens to say. That check lives HERE
     rather than at the call site on purpose: review rounds 3 and 4 each broke
     the guarantee by editing the CALLER (widen the regex, move one statement,
     and the signed ``--waiver`` file suppressed an unanchored claim). A property
@@ -636,7 +646,7 @@ def split_waivable(problems: list[str]) -> tuple[list[str], list[str]]:
     for problem in problems:
         # The lockfile gate joins the family R2: its refusals are as structural
         # as the comment gate's, so the signed --waiver file cannot reach them.
-        if (problem.startswith(COMMENT_GATE_CATEGORY) or problem.startswith(BODY_GATE_CATEGORY) or problem.startswith(LOCKFILE_GATE_CATEGORY)):
+        if (problem.startswith(COMMENT_GATE_CATEGORY) or problem.startswith(BODY_GATE_CATEGORY) or problem.startswith(LOCKFILE_GATE_CATEGORY) or problem.startswith(SNAPSHOT_GATE_CATEGORY)):
             blocking.append(problem)
         elif _WAIVABLE_C3_RE.match(problem):
             waivable.append(problem)
@@ -778,8 +788,11 @@ def body_problems(body: str) -> list[str]:
 
     # The comment-gate exception is validated here so a malformed one is
     # refused at merge time — before anything runs the comment gate — instead of
-    # being discovered as "the gate still says no" with no explanation.
-    for grant_fn in (comment_waiver, artifact_waiver, body_waiver, lockfile_waiver):
+    # being discovered as "the gate still says no" with no explanation. The
+    # snapshot gate joins the list for exactly that reason: its entry is the
+    # newest way to ask for an exception, so a thin one must say so rather than
+    # leave the author staring at a refusal that quotes the fix they did write.
+    for grant_fn in (comment_waiver, artifact_waiver, body_waiver, lockfile_waiver, snapshot_waiver):
         _grant, waiver_problems = grant_fn(body)
         problems.extend(waiver_problems)
 
@@ -1680,8 +1693,19 @@ def _artifact_root() -> tuple[str | None, list[str]]:
 
     return None, [f"{ARTIFACT_GATE_CATEGORY}: no packages/wasm in {Path.cwd()} — this is not a hikari checkout; set CELESTIA_ARTIFACT_ROOT to the tree the merge should be judged against (refusing blind rather than judging a tree nobody named)"]
 
-def _pr_file_list(repo: str, pr: int, *, runner = None) -> tuple[list[str] | None, list[str]]:
-    """Every path the PR touches, paginated; ``(paths, problems)``."""
+def _pr_file_list(repo: str, pr: int, *, runner = None, include_previous: bool = False) -> tuple[list[str] | None, list[str]]:
+    """Every path the PR touches, paginated; ``(paths, problems)``.
+
+    ``include_previous`` adds the OLD name of every move (a rename, or a
+    `changed` entry carrying `previous_filename` — a copy does not move its
+    origin and is left out), because a move is a change to BOTH trees it
+    touches: the snapshot gate has to see a source
+    moved OUT of its globs (``packages/webui/src/App.tsx`` → ``docs/App.tsx``
+    presents only the new name otherwise, and the artifact could go stale
+    silently — the one direction the plain list is blind to). Renames INTO the
+    globs are visible either way; the other three gates read the new names
+    only, which is what their rules are about.
+    """
     paths: list[str] = []
     page = 1
 
@@ -1701,7 +1725,28 @@ def _pr_file_list(repo: str, pr: int, *, runner = None) -> tuple[list[str] | Non
 
             break
 
-        paths.extend(str(entry.get("filename") or "") for entry in files if isinstance(entry, dict))
+        for entry in files:
+            if not isinstance(entry, dict):
+                continue
+
+            paths.append(str(entry.get("filename") or ""))
+
+            if include_previous:
+                previous = entry.get("previous_filename")
+
+                # Every status that carries a `previous_filename` — `renamed`,
+                # and `changed`, which is the pull-files endpoint's bucket for a
+                # change it could not classify (a truncated diff reports
+                # `changed`) — moved the old path OUT of the tree. A COPY is the
+                # one that did not: it leaves its origin in place, so counting
+                # that origin would call an untouched source changed.
+                # MUT:rename-origin-dropped — reading only `filename` turns the
+                # rename-out test green; MUT:copy-origin-counted — dropping the
+                # copy exception reds the copied-entry test.
+                moved = entry.get("status") != "copied"
+
+                if moved and isinstance(previous, str) and previous and previous != entry.get("filename"):
+                    paths.append(previous)
 
         if len(files) < 100:
             break
@@ -1817,6 +1862,129 @@ def lockfile_pin_problems(repo: str, pr: int, *, runner = None, head: str = "", 
 
     return [f"{LOCKFILE_GATE_CATEGORY}: the pin check could not run — " + "; ".join(out.lines[:3])]
 
+#: The manifest the snapshot gate reads — at the BASE commit of the PR, which is
+#: what makes the gate structural (see :func:`snapshot_gate_verdict`).
+SNAPSHOT_MANIFEST = "derived-artifacts.toml"
+
+def snapshot_gate_verdict(repo: str, pr: int, base_sha: str, *, runner = None, manifest: str | None = None, paths: list[str] | None = None) -> tuple[list[str], list[str]]:
+    """``(stale, structural)`` — the two shapes the merge lane treats differently.
+
+    A STALE ARTIFACT is what the PR-body entry locks into: a manifest that
+    parsed, a PR whose sources moved, an output that did not. Everything else
+    — a manifest the gate could not read, a manifest that did not validate, a
+    file list it could not read — means the gate judged NOTHING, and the entry
+    must not reach it.
+
+    The split is the library's own verdict (``EXIT_REFUSED`` vs ``EXIT_USAGE``),
+    never a prefix of the rendered text: batch 3 found that a malformed glob
+    renders as ``artifact "console": sources glob …`` and a text split read it
+    as stale, so a broken manifest became waivable. MUT:verdict-by-exit —
+    classifying by the rendered prefix again lets that case through.
+
+    Stale committed snapshots this PR would land: sources moved, artifact did not.
+
+    *Why this gate exists (L14500):* arona #644 changed
+    ``packages/webui/src/App.tsx`` + ``host.ts`` and did not rebuild
+    ``crates/arona-ui-assets/dist`` — the bundle the engine embeds — so
+    ``master``'s console kept the old sign-out while every gate stayed green.
+    arona HAD ``scripts/check_ui_assets_fresh.py``; it was author-run, so
+    nobody ran it. This is the machine check.
+
+    *Both inputs come from GitHub, so the gate works on any machine.*
+
+    * the changed paths are the same paginated ``/pulls/<n>/files`` list the
+      artifact and lockfile gates read (renames and deletions are in it, and
+      both count: a rebuild has to follow them);
+    * the manifest is ``derived-artifacts.toml`` **at the PR's BASE commit**
+      (``?ref=<base.sha>``). Reading it at the base is the whole structure: a
+      head-side read would let a PR delete or narrow the entry it is judged by
+      and merge green. Only a reviewed change to the manifest itself —
+      reviewed, because it lands in a diff and applies to the PRs after it —
+      can move the rule.
+
+    Three answers, and the third is loud: a base with no manifest is an INERT
+    skip (``no derived-artifacts.toml at the base …``), a manifest that cannot
+    be read or does not validate REFUSES with this gate's category (never a
+    silent pass), and a stale artifact refuses by name with the count and the
+    expected output. A ``404`` is the one error that means "not there"; every
+    other status refuses, because an unreadable manifest is not an absent one.
+    """
+    # py-style-ok: no-block-imports: lazy, the same contract as the other gates.
+    from celestia_devtools.lint import derived_artifacts
+
+    if paths is None:
+        listed, listing_problems = _pr_file_list(repo, pr, runner = runner, include_previous = True)
+
+        if listed is None:
+            return [], [problem.replace(ARTIFACT_GATE_CATEGORY, SNAPSHOT_GATE_CATEGORY, 1) for problem in listing_problems]
+
+        paths = listed
+
+    if manifest is None:
+        if not base_sha:
+            # No `base.sha` in the payload: the base commit is unknowable, so
+            # there is no manifest to read and no PR to judge. Inert, and said
+            # out loud — a fixture payload (or an API that stopped sending the
+            # field) must not turn every merge in the family red.
+            print(f"⏭️  {SNAPSHOT_GATE_CATEGORY}: the PR payload carries no base commit SHA — no manifest to read, nothing judged")
+            return [], []
+
+        # `raw=True`: the body IS the file. Without it `gh_api` would
+        # `json.loads` a TOML text into `{}` — "no manifest", a skip — which
+        # is the silent green this gate exists to delete.
+        status, payload, stderr = gh_api(f"repos/{repo}/contents/{SNAPSHOT_MANIFEST}?ref={base_sha}", runner = runner, accept = "application/vnd.github.raw", raw = True)
+
+        if status == 404:
+            print(f"⏭️  {SNAPSHOT_GATE_CATEGORY}: no {SNAPSHOT_MANIFEST} at the base of #{pr} — nothing to judge")
+            return [], []
+
+        if status != 200:
+            return [], [f"{SNAPSHOT_GATE_CATEGORY}: cannot read {SNAPSHOT_MANIFEST} at the base of #{pr} ({_failure_detail(status, payload, stderr)}) — refusing blind"]
+
+        # With `raw=True` the text arrives verbatim under `_raw`.
+        if not isinstance(manifest, str):
+            manifest = (payload or {}).get("_raw") if isinstance(payload, dict) else payload
+
+        if (not isinstance(manifest, str)) or (not manifest.strip()):
+            return [], [f"{SNAPSHOT_GATE_CATEGORY}: {SNAPSHOT_MANIFEST} at the base of #{pr} came back empty — refusing rather than judging a manifest nobody read"]
+
+    out = derived_artifacts.check(manifest, paths, label = SNAPSHOT_MANIFEST)
+
+    for note in derived_artifacts.notes(manifest, paths):
+        print(f"ℹ️ {SNAPSHOT_GATE_CATEGORY}: {note}")
+
+    if out.ok == derived_artifacts.EXIT_OK:
+        # The count is the artifacts this PR touches, so a green line never
+        # certifies an entry the PR never went near.
+        # MUT:judged-counts-all — the whole-manifest count makes this line lie.
+        if out.judged:
+            print(f"✅ {SNAPSHOT_GATE_CATEGORY}: {out.judged} committed artifact(s) consistent with {len(paths)} changed path(s)")
+        else:
+            print(f"✅ {SNAPSHOT_GATE_CATEGORY}: no declared artifact relates to the {len(paths)} changed path(s) — nothing to judge")
+
+        return [], []
+
+    # A stale-artifact line already names the artifact; the library prefixes it
+    # with the manifest filename for its CLI, and the merge log drops that
+    # prefix so the refusal reads as one sentence. A MANIFEST problem keeps it
+    # — there the filename is what tells a reader which file to open.
+    prefix = f"{SNAPSHOT_MANIFEST}: artifact "
+    rendered: list[str] = []
+
+    for problem in out.problems:
+        if problem.startswith(prefix):
+            rendered.append(f"{SNAPSHOT_GATE_CATEGORY}: artifact {problem.removeprefix(prefix)}")
+        else:
+            rendered.append(f"{SNAPSHOT_GATE_CATEGORY}: {problem}")
+
+    # The library's verdict is the discriminator: REFUSED means it parsed a
+    # manifest and found a stale artifact (the one waivable shape); USAGE means
+    # it judged nothing, and those lines are structural whatever they say.
+    if out.ok == derived_artifacts.EXIT_REFUSED:
+        return rendered, []
+
+    return [], rendered
+
 def _head_blob(root: str, head: str, name: str, *, absent_is_empty: bool = False) -> str:
     """The PR head's copy of *root*'s ``name``, straight out of git.
 
@@ -1858,6 +2026,19 @@ def _head_blob(root: str, head: str, name: str, *, absent_is_empty: bool = False
 
     return probe.stdout
 
+def snapshot_waiver(body: str) -> tuple[comment_grant | None, list[str]]:
+    """Read the PR-body snapshot-gate exception; ``(grant, problems)``.
+
+    Same contract as the other four — one entry, a real reason, prose only,
+    under a token of its own — with one difference that is the point of this
+    gate: the reason has to say WHY the committed snapshot is allowed to lag
+    (it is rebuilt in the follow-up, the source change is unreachable, the
+    artifact no longer embeds …). A stale snapshot is otherwise the exact shape
+    that shipped #644, so the exception must be an argument on the PR, not a
+    flag in a shell history.
+    """
+    return _gate_waiver(body, "snapshot-gate-waiver")
+
 def artifact_waiver(body: str) -> tuple[comment_grant | None, list[str]]:
     """Read the PR-body artifact-gate exception; ``(grant, problems)``.
 
@@ -1879,7 +2060,7 @@ def lockfile_waiver(body: str) -> tuple[comment_grant | None, list[str]]:
     """
     return _gate_waiver(body, "lockfile-gate-waiver")
 
-def _gate(repo: str, pr: int, expect_head: str | None, *, allow_cjk: bool, do_merge: bool, base: str = DEFAULT_BASE, runner = None, waiver: str | Path | None = None, comment_gate: bool = True, artifact_drift: bool = True, body_gate: bool = True, lockfile_gate: bool = True) -> int:
+def _gate(repo: str, pr: int, expect_head: str | None, *, allow_cjk: bool, do_merge: bool, base: str = DEFAULT_BASE, runner = None, waiver: str | Path | None = None, comment_gate: bool = True, artifact_drift: bool = True, body_gate: bool = True, lockfile_gate: bool = True, snapshot_gate: bool = True) -> int:
     status, data, stderr = gh_api(f"repos/{repo}/pulls/{pr}", runner = runner)
 
     if status != 200:
@@ -2011,6 +2192,34 @@ def _gate(repo: str, pr: int, expect_head: str | None, *, allow_cjk: bool, do_me
             print(f"🔓 {LOCKFILE_GATE_CATEGORY}-waiver declared but the gate was skipped (--no-lockfile-gate)")
         else:
             print(f"⏭️  {LOCKFILE_GATE_CATEGORY}: SKIPPED by --no-lockfile-gate on #{pr} — no same-day-pin comparison ran")
+
+    # The snapshot gate is the FIFTH member of the family, and it rides the same
+    # channel for the same structural reason: `gated` is the list
+    # `split_waivable` never sees, so the signed `--waiver` file cannot reach a
+    # stale committed bundle. Its category has its own clause in
+    # `split_waivable` too (the callee-side guard), and its one exception is the
+    # PR-body `snapshot-gate-waiver:` entry.
+    #
+    # The manifest is read at `base.sha`, not at the head: a PR that deleted or
+    # narrowed `derived-artifacts.toml` would otherwise certify itself.
+    snapshot_grant, _snapshot_waiver_problems = snapshot_waiver(data.get("body") or "")
+
+    if snapshot_gate:
+        payload_base = (data.get("base") or {}).get("sha") or ""
+        stale, structural = snapshot_gate_verdict(repo, pr, payload_base, runner = runner)
+
+        if stale and (snapshot_grant is not None):
+            print(f"🔓 {SNAPSHOT_GATE_CATEGORY}-waiver (PR body): {snapshot_grant.entry!r} — reason: {snapshot_grant.reason}")
+            print(f"   suppressed {len(stale)} {SNAPSHOT_GATE_CATEGORY} refusal(s); the signed --waiver file never covers this gate, and neither does the body entry reach a manifest the gate could not read")
+        else:
+            gated.extend(stale)
+
+        gated.extend(structural)
+    else:
+        if snapshot_grant is not None:
+            print(f"🔓 {SNAPSHOT_GATE_CATEGORY}-waiver declared but the gate was skipped (--no-snapshot-gate)")
+        else:
+            print(f"⏭️  {SNAPSHOT_GATE_CATEGORY}: SKIPPED by --no-snapshot-gate on #{pr} — no stale-snapshot comparison ran")
 
     problems = [*problems, *gated]
 
@@ -2172,9 +2381,10 @@ def main(argv: list[str] | None = None) -> int:
         sp.add_argument("--no-artifact-gate", dest = "artifact_drift", action = "store_false", help = "skip the WIT-vs-bindings drift gate (the ONLY supported exception is the PR-body `artifact-gate-waiver: <reason>` entry, which needs no flag)")
         sp.add_argument("--no-body-gate", dest = "body_gate", action = "store_false", help = "skip the PR-body prose gate (break-glass: the ONLY supported exception is the PR-body `body-gate-waiver: <reason>` entry, which needs no flag)")
         sp.add_argument("--no-lockfile-gate", dest = "lockfile_gate", action = "store_false", help = "skip the same-day-pin lockfile gate (break-glass: the ONLY supported exception is the PR-body `lockfile-gate-waiver: <reason>` entry, which needs no flag)")
+        sp.add_argument("--no-snapshot-gate", dest = "snapshot_gate", action = "store_false", help = "skip the stale-committed-snapshot gate (break-glass: the ONLY supported exception is the PR-body `snapshot-gate-waiver: <reason>` entry, which needs no flag)")
 
     args = parser.parse_args(argv)
-    return _gate(args.repo, args.pr, args.expect_head, allow_cjk = args.allow_cjk, do_merge = args.cmd == "merge", base = args.base, waiver = args.waiver, comment_gate = args.comment_gate, artifact_drift = args.artifact_drift, body_gate = args.body_gate, lockfile_gate = args.lockfile_gate)
+    return _gate(args.repo, args.pr, args.expect_head, allow_cjk = args.allow_cjk, do_merge = args.cmd == "merge", base = args.base, waiver = args.waiver, comment_gate = args.comment_gate, artifact_drift = args.artifact_drift, body_gate = args.body_gate, lockfile_gate = args.lockfile_gate, snapshot_gate = args.snapshot_gate)
 
 if __name__ == "__main__":
     raise SystemExit(main())
