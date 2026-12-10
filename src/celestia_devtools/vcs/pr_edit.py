@@ -151,11 +151,12 @@ def body_path_problems(path: str, repo: str, pr: int) -> list[str]:
 
     name = repo_name(repo)
     flat = _flatten(path)
+    name_flat = _flatten(name)
 
     if not flat:
         return [f"--body-file {path!r} has no usable basename"]
 
-    if ("-".join(filter(None, ("celestia-island", name))) not in flat) and (name not in flat):
+    if ("-".join(filter(None, ("celestia-island", name_flat))) not in flat) and (name_flat not in flat):
         return [f"--body-file basename {Path(resolved).name!r} does not name the repo {name!r} — " f"the file must identify its target: <repo>-<pr>-pr-body.md (e.g. {name}-{pr}-pr-body.md). " "A generic scratch name is how hikari#1586 was overwritten by chest#2866's " "body on 2026-11-27"]
 
     if not re.search(rf"(?<![0-9]){pr}(?![0-9])", flat):
