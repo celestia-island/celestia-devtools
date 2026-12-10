@@ -183,9 +183,13 @@ _PR_REF_IN_TITLE = re.compile(r"(?:\(\s*#\s*\d+\s*\)|（\s*#\s*\d+\s*）)|#\s*\d
 # not excluded — a hyphen-joined form is still a version word) and `#636 v2`
 # still bite.
 #
-# Deliberately NOT excluded: `#`. A version word one character after a number
-# sign is still banned, and that is the exact spelling the #636 report used
-# (`#636 v2 …`), so excluding it would have turned a real refusal into a pass.
+# Deliberately NOT excluded: `#`. A version word attached directly to a number
+# sign (`#v2`) is still banned, so excluding `#` would turn a real refusal into
+# a pass. The distinguishing shape has to be the ATTACHED one: in the reported
+# `#636 v2 …` the `v` follows a SPACE (the word boundary sits between the space
+# and the `v`), so that title cannot tell a lookbehind that excludes `#` from
+# one that does not — it refuses either way. Both shapes are pinned in the
+# table test; only `#v2` actually bites.
 # `.` IS excluded, for the opposite reason: `X.vN` is a file-name shape
 # (`session.v4.jsonl.zstd`) whose `v` clearly starts a segment after a dot,
 # and leaving it refused would keep the same false-positive family alive.
