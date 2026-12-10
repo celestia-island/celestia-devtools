@@ -834,6 +834,82 @@ class test_zwj_gitmoji:
         fixture = "\u200b\U0001f9d1\u200d\U0001f4bb Add the pair-programming banner."
         assert title_problems(fixture) == []
 
+#: Version-word refusal, as a table (L14484).  Two columns, because this gate's
+#: only failure modes are both silent: a REFUSED title blocks a merge that
+#: should land, and an ADMITTED one lets a banned word into the squash subject.
+#: The original pattern started at `\b`, and `\b` holds between `/` and `v` (a
+#: slash is not a word character), so every title naming a route was refused —
+#: #636 was blocked by exactly this.  The lookbehind excludes a `v` that
+#: continues a word or a path segment, so `-v2`, ` v3` and a bare `v2` still bite.
+#:
+#: Each row is the word ALONE after the emoji ("✨Ship {word}."), so the
+#: character the lookbehind sees in front of the `v` is the space after "Ship"
+#: unless the row itself supplies one (a `/`, a `.`, a `#`).
+_VERSION_WORD_REFUSED = (("bare", "v2"), ("bare spaced", "v 2"), ("bare two-digit", "v12"), ("mid-sentence", "fix v1 bug"), ("uppercase", "V2"), ("hash-attached (no space)", "#v2"), ("sentinel (a PR number, then a space)", "#636 v2"), ("second of two", "upgrades v2 to v3"), ("after a hyphen", "over-v2"), ("after a colon", "v1: stub"))
+_VERSION_WORD_ADMITTED = (("route", "/v1/responses"), ("route", "/v2/api"), ("nested route", "docs/v3/readme"), ("beta route", "api/v1beta"), ("semver (tag exemption)", "v1.2.3"), ("dot-prefixed file", "session.v4.jsonl"))
+
+def _version_problems(word: str) -> list[str]:
+    # Only the version-word entry: every other refusal has its own tests, and
+    # folding them in would make this table red for an unrelated reason.
+    return [p for p in title_problems(f"\u2728Ship {word}.") if "version word" in p]
+
+def _version_ids(rows) -> list[str]:
+    return [row[0] for row in rows]
+
+class test_version_word_route_names:
+    r"""A path segment is not a version word, and a version word still is (L14484).
+
+    The `hash-attached` row is what pins "the lookbehind must not exclude `#`":
+    in `#v2` the `v` sits DIRECTLY after the number sign, so the lookbehind sees
+    `#`, and an exclusion set containing it would admit the word. The `sentinel`
+    row cannot pin that, and I first mistook it for the pin: in `#636 v2` the
+    `v` follows a SPACE (the old boundary sits between the space and the `v`),
+    so the lookbehind sees a space and adding `#` to the set changes nothing
+    there. Both rows stay — one pins the character class, the other pins that a
+    PR number followed by a version word is still refused.
+
+    Two of the `admitted` rows (`semver`, `beta route`) already passed before
+    the fix: `v1.2.3` is exempt by the dotted-token rule, and `api/v1beta` has
+    no word boundary after the digits (`finditer` finds zero matches for both
+    under BOTH patterns, so neither row is vacuous). They stay as the pins that
+    the fix must not break those two exemptions.
+
+    MUT:route-segment-skip — four directions, each measured against its own
+    rows (counts are `failed` from a `-k test_version_word_route_names` run):
+    reverting to a bare `\\bv` start fails the five rows naming a path or file
+    segment (route, route, nested route, dot-prefixed file, end-to-end);
+    dropping the lookbehind fails those same five and no `refused` row, since a
+    lookbehind can only ever ADD refusals; adding `#` to the lookbehind fails
+    exactly `hash-attached`; removing `.` from it fails the dot-prefixed file
+    and the end-to-end rows.
+    comment-gate-ok: the paragraph above records which rows were ALREADY green,
+    so that a reader does not mistake them for evidence of the defect; the
+    behaviour itself is asserted in the tests below, not claimed here.
+    """
+
+    @pytest.mark.parametrize("label,word", _VERSION_WORD_REFUSED, ids = _version_ids(_VERSION_WORD_REFUSED))
+    def test_a_version_word_is_still_refused(self, label, word):
+        assert _version_problems(word), f"\u2728Ship {word}."
+
+    @pytest.mark.parametrize("label,word", _VERSION_WORD_ADMITTED, ids = _version_ids(_VERSION_WORD_ADMITTED))
+    def test_a_path_segment_is_not_a_version_word(self, label, word):
+        assert _version_problems(word) == [], f"\u2728Ship {word}."
+
+    def test_the_reported_shape_passes_end_to_end(self):
+        # The whole refusal list, not just the version-word entry: a real title
+        # must come out COMPLETELY clean, because a second refusal (a banned
+        # word, a self-PR-reference, ...) would block the merge just the same.
+        #
+        # Both fixtures carry a path segment AND (the second one) a dotted file
+        # name, i.e. the two characters the lookbehind excludes. One all-slash
+        # fixture would not be enough: every `v` in it follows a `/`, so a
+        # lookbehind that wrongly excluded more than `/` (or that excluded only
+        # `/` and missed `.`) could still come out green here.
+        fixtures = ("✨ Route the proxy through /v1/responses before the cut.", "✨ Compress the session trail to session.v4.jsonl.zstd for the archive.")
+
+        for fixture in fixtures:
+            assert title_problems(fixture) == [], fixture
+
 class test_l910_residue:
     """The three latent items recorded as L910 — closed."""
 
