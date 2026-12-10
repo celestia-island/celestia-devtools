@@ -172,7 +172,24 @@ _PR_REF_IN_TITLE = re.compile(r"(?:\(\s*#\s*\d+\s*\)|（\s*#\s*\d+\s*）)|#\s*\d
 # unreachable dead code (`\d+\b` consumes the whole run, so the next group
 # can never match) — a comment claiming a capability the pattern does not
 # have is worse than the missing capability.
-_VERSION_MID_RE = re.compile(r"\bv\s?\d+\b(?!\s*\.\s*\d)", re.IGNORECASE)
+#
+# Position rule (L14484): a `v` that CONTINUES a path segment or a word is not
+# a version word. The original `\bv` proved too coarse on the left — `\b` holds
+# between `/` and `v` (a slash is not a word character), so every title naming
+# a route ("…through /v1/responses…") was refused; #636 was blocked by exactly
+# that. The lookbehind replaces the boundary test with the real intent: the
+# word must not open mid-token, so `/v1`, `docs/v3/readme` and a bare
+# `session.v4.jsonl` pass, while `v2`, ` v 2`, `fix v1 bug`, `over-v2` (`-` is
+# not excluded — a hyphen-joined form is still a version word) and `#636 v2`
+# still bite.
+#
+# Deliberately NOT excluded: `#`. A version word one character after a number
+# sign is still banned, and that is the exact spelling the #636 report used
+# (`#636 v2 …`), so excluding it would have turned a real refusal into a pass.
+# `.` IS excluded, for the opposite reason: `X.vN` is a file-name shape
+# (`session.v4.jsonl.zstd`) whose `v` clearly starts a segment after a dot,
+# and leaving it refused would keep the same false-positive family alive.
+_VERSION_MID_RE = re.compile(r"(?<![\w/.])v\s?\d+\b(?!\s*\.\s*\d)", re.IGNORECASE)
 
 # A reviewed head must be pinned to a real SHA: an empty value would silently
 # switch the check off (the exact failure mode this gate exists to prevent),

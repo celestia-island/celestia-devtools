@@ -834,6 +834,63 @@ class test_zwj_gitmoji:
         fixture = "\u200b\U0001f9d1\u200d\U0001f4bb Add the pair-programming banner."
         assert title_problems(fixture) == []
 
+#: Version-word refusal, as a table (L14484).  Two columns, because this gate's
+#: only failure modes are both silent: a REFUSED title blocks a merge that
+#: should land, and an ADMITTED one lets a banned word into the squash subject.
+#: The original pattern started at `\b`, and `\b` holds between `/` and `v` (a
+#: slash is not a word character), so every title naming a route was refused —
+#: #636 was blocked by exactly this.  The lookbehind excludes a `v` that
+#: continues a word or a path segment, so `-v2`, ` v3` and a bare `v2` still bite.
+#:
+#: Each row is the word ALONE after the emoji ("✨Ship {word}."), so the
+#: character the lookbehind sees in front of the `v` is the space after "Ship"
+#: unless the row itself supplies one (a `/`, a `.`, a `#`).
+_VERSION_WORD_REFUSED = (("bare", "v2"), ("bare spaced", "v 2"), ("bare two-digit", "v12"), ("mid-sentence", "fix v1 bug"), ("uppercase", "V2"), ("sentinel (the '#' in `#636`)", "#636 v2"), ("second of two", "upgrades v2 to v3"), ("after a hyphen", "over-v2"), ("after a colon", "v1: stub"))
+_VERSION_WORD_ADMITTED = (("route", "/v1/responses"), ("route", "/v2/api"), ("nested route", "docs/v3/readme"), ("beta route", "api/v1beta"), ("semver (tag exemption)", "v1.2.3"), ("dot-prefixed file", "session.v4.jsonl"))
+
+def _version_problems(word: str) -> list[str]:
+    # Only the version-word entry: every other refusal has its own tests, and
+    # folding them in would make this table red for an unrelated reason.
+    return [p for p in title_problems(f"\u2728Ship {word}.") if "version word" in p]
+
+def _version_ids(rows) -> list[str]:
+    return [row[0] for row in rows]
+
+class test_version_word_route_names:
+    r"""A path segment is not a version word, and a version word still is (L14484).
+
+    The `sentinel` row is why the lookbehind does not exclude `#`: a version
+    word is still banned one character after a number sign, and that is the
+    spelling the `#636` defect was reported in.
+
+    Two of the `admitted` rows (`semver`, `beta route`) already passed before
+    the fix, and they pass for reasons the lookbehind does not touch: `v1.2.3`
+    is exempt by the dotted-token rule, and `api/v1beta` has no word boundary
+    after the digits (`finditer` finds zero matches for both under BOTH
+    patterns, so neither row is vacuous). They stay as the pins that the fix
+    must not break those two exemptions.
+
+    MUT:route-segment-skip — reverting `_VERSION_MID_RE` to a bare `\bv`
+    start reds the four `admitted` rows the old boundary misjudged (route,
+    route, nested route, dot-prefixed file); dropping the lookbehind entirely
+    reds all nine `refused` rows.
+    """
+
+    @pytest.mark.parametrize("label,word", _VERSION_WORD_REFUSED, ids = _version_ids(_VERSION_WORD_REFUSED))
+    def test_a_version_word_is_still_refused(self, label, word):
+        assert _version_problems(word), f"\u2728Ship {word}."
+
+    @pytest.mark.parametrize("label,word", _VERSION_WORD_ADMITTED, ids = _version_ids(_VERSION_WORD_ADMITTED))
+    def test_a_path_segment_is_not_a_version_word(self, label, word):
+        assert _version_problems(word) == [], f"\u2728Ship {word}."
+
+    def test_the_reported_shape_passes_end_to_end(self):
+        # The whole refusal list, not just the version-word entry: #636's title
+        # must come out COMPLETELY clean, because a second refusal (a banned
+        # word, a self-PR-reference, ...) would block the merge just the same.
+        fixture = "\u2728 Route the proxy through /v1/responses before the cut."
+        assert title_problems(fixture) == []
+
 class test_l910_residue:
     """The three latent items recorded as L910 — closed."""
 
