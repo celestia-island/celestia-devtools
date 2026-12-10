@@ -171,7 +171,13 @@ class test_anchor_shapes:
 class test_scope:
     """Only test files, only comments, only added or modified lines."""
 
-    @pytest.mark.parametrize("path", ["packages/vue/src/useHighlight.test.ts", "packages/vue/src/useHighlight.spec.tsx", "src/repository_test.py", "tests/test_thing.py", "pkg/test/helpers.ts", "pkg/tests/deep/helpers.ts", "pkg/__tests__/helpers.js"])
+    @pytest.mark.parametrize("path", ["packages/vue/src/useHighlight.test.ts", "packages/vue/src/useHighlight.spec.tsx", "src/repository_test.py", "tests/test_thing.py", "pkg/test/helpers.ts", "pkg/tests/deep/helpers.ts", "pkg/__tests__/helpers.js",
+        # #376: a `test_*.py` in a SUBDIRECTORY is a test file — the `^`
+        # anchor bound it to the repo root only, so a changed
+        # `scripts/icons/test_foo.py` contributed zero scanned lines and the
+        # gate caught nothing over a real test file. (MUT:376 — restoring
+        # the `^`-only alternative reds these two cases and no others.)
+        "scripts/icons/test_lucide_map.py", "a/b/test_c.py"])
     def test_test_paths(self, path):
         assert comment_gate.is_test_path(path)
 

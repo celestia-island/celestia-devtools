@@ -147,7 +147,7 @@ _SEMI_COMMENT = re.compile(r"^\s*;")
 #: ``<!-- -->`` HTML/Markdown.
 _HTML_COMMENT = re.compile(r"^\s*<!--")
 
-_TEST_NAME = re.compile(r"(?:\.(?:test|spec)\.[^/]+$)|(?:_test\.[^/]+$)|(?:^test_[^/]+$)", re.IGNORECASE)
+_TEST_NAME = re.compile(r"(?:\.(?:test|spec)\.[^/]+$)|(?:_test\.[^/]+$)|(?:(?:^|/)test_[^/]+$)", re.IGNORECASE)
 _TEST_SEGMENTS = frozenset({"test", "tests", "__tests__", "spec", "specs"})
 _HUNK_HEADER = re.compile(r"^@@ -\d+(?:,\d+)? \+(?P<start>\d+)(?:,\d+)? @@")
 _FILE_HEADER = re.compile(r"^diff --git a/(?P<old>.+?) b/(?P<new>.+)$")
