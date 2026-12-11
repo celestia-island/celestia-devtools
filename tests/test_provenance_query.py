@@ -75,3 +75,36 @@ def test_readme_worthy_defaults_and_guards(monkeypatch) -> None:
 
     payload = p._json_rows([("2", p.service_record("a", "1", "a", "master:abc1234", "commit", "t"))])
     assert payload[0]["node"] == "node-2"
+
+def test_the_columns_line_up_when_a_unit_name_is_long() -> None:
+    # A fixed width shifted everything after a long unit name; the longest is
+    # 44 characters today. Nothing asserted the layout, so the width could be
+    # pinned back to a constant and stay green (review q3-b, mutation 3).
+    long_unit = "facility_sim@1509-pem-electrolyzer-c.service"
+    # Identities as long as the real ones: a base64 SHA-256 is 44 characters
+    # and a family line is 13, so a width pinned to a small constant overflows
+    # here and shifts every column after it.
+    long_id = "QGHVEXGFBNOJQ2OUBPOH3RBQMDTYV5KEF2MJN6BD3LY6OJ35YCNA===="
+    rows = [("2", service_record(long_unit, "1", "svc-a", long_id, "file", "2026-12-12 05:47:53")), ("3", service_record("short.service", "2", "svc-b", "master:abc1234", "commit", "2026-12-12 06:35:31"))]
+
+    lines = _render(rows).splitlines()
+    head = lines[0]
+    body = [ln for ln in lines if ln.startswith("node-")]
+
+    assert len(body) == 2
+    # Anchor on a token that appears in every row: the identity must begin at
+    # the same column in the header and in both rows.
+    identity_col = head.index("identity")
+    built_col = head.index("built")
+
+    for line, want, built in zip(body, [long_id, "master:abc1234"], ["2026-12-12 05:47:53", "2026-12-12 06:35:31"], strict = True):
+        assert line.index(want) == identity_col, (line, identity_col)
+        assert line.index(built) == built_col, (line, built_col)
+
+def test_a_node_with_a_host_but_no_user_is_refused(monkeypatch) -> None:
+    # The guard needs both. Checking only HOST would dial "@host"
+    # (review q3-b, mutation 5).
+    monkeypatch.setenv("NODE_7_HOST", "example.invalid")
+    monkeypatch.delenv("NODE_7_USER", raising = False)
+
+    assert p._ssh("7") is None

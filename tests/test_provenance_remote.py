@@ -10,6 +10,7 @@ test, the feature is not pinned.
 from __future__ import annotations
 import os
 import subprocess
+import time
 from pathlib import Path
 from celestia_devtools.deploy.provenance import REMOTE, _json_rows, parse_node, service_record
 
@@ -165,3 +166,59 @@ def test_a_non_loopback_listener_is_never_considered(tmp_path):
 
     assert len(rows) == 1
     assert rows[0].kind == "none", "a 0.0.0.0 listener must not be read"
+
+def test_the_default_proc_root_actually_finds_a_malkuth_process(tmp_path):
+    # Every other case injects MALKUTH_PROC, so the production default
+    # (PROC=/proc) was never executed: `PROC=/proc/self` returned nothing and
+    # all fourteen tests stayed green, which would have deleted the fix this
+    # PR exists for (review q3-b, mutation 1).
+    #
+    # So run a real process whose comm is malkuth: comm comes from the
+    # executable name, so a copy of sleep under that name is enough, and the
+    # default /proc tree answers for it.
+    fake = tmp_path / "malkuth"
+    fake.write_bytes(Path("/bin/sleep").read_bytes())
+    fake.chmod(0o755)
+    proc = subprocess.Popen([str(fake), "30"])
+
+    try:
+        for _ in range(100):
+            if Path("/proc/" + str(proc.pid) + "/comm").read_text().strip() == "malkuth":
+                break
+
+            time.sleep(0.05)
+
+        assert Path("/proc/" + str(proc.pid) + "/comm").read_text().strip() == "malkuth"
+
+        units = {"live.service": {"exe": MALKUTH_EXE, "pid": proc.pid}}
+        listeners = ['LISTEN 0 4096 127.0.0.1:41000 0.0.0.0:* users:(("malkuth",pid=%d,fd=5))' % proc.pid]
+        bodies = {"41000": JSON_OK}
+        env = _env(tmp_path, units, listeners, bodies)
+        env.pop("MALKUTH_PROC", None)
+
+        rows = parse_node(_run(env))
+
+        assert len(rows) == 1, "the default /proc root must find a real malkuth process"
+        assert rows[0].unit == "live.service"
+    finally:
+        proc.kill()
+        proc.wait()
+
+def test_a_process_named_like_malkuth_is_not_malkuth(tmp_path):
+    # "malkuth-worker" contains "malkuth"; a substring test would supervise it.
+    # The reverse case used to be "evernight", which does not contain the
+    # target, so a loose match passed it (review q3-a, mutation 1).
+    units = {"worker.service": {"exe": MALKUTH_EXE, "pid": 555, "comm": "malkuth-worker"}}
+    listeners = ['LISTEN 0 4096 127.0.0.1:42000 0.0.0.0:* users:(("malkuth-worker",pid=555,fd=5))']
+    bodies = {"42000": JSON_OK}
+
+    assert parse_node(_run(_env(tmp_path, units, listeners, bodies))) == []
+
+def test_a_unit_with_no_main_pid_is_skipped(tmp_path):
+    # A unit between restarts reports MainPID=0; dialling /proc/0/comm is not
+    # a thing (review q3-a, mutation 5).
+    units = {"idle.service": {"exe": MALKUTH_EXE, "pid": 0}}
+    listeners: list[str] = []
+    bodies: dict[str, str] = {}
+
+    assert parse_node(_run(_env(tmp_path, units, listeners, bodies))) == []
