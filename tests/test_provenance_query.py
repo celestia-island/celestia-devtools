@@ -179,3 +179,12 @@ def test_a_body_that_is_not_a_list_is_no_answer_not_a_crash() -> None:
     assert len(rows) == 1
     assert rows[0].unit == "odd.service"
     assert rows[0].kind == "none"
+
+def test_the_colon_decides_and_padding_does_not_get_a_vote() -> None:
+    # A branch named to end in "=" is still a commit, and a digest is never
+    # a commit because base32 has no colon. An earlier cut also tested the
+    # padding; that half was dead (no digest carries a colon) and would have
+    # misfiled such a branch (review q7-c).
+    out = _line("a.service", [{"name": "a", "hash": "release/x=:abc1234"}, {"name": "b", "hash": "PB4HQ6DYPB4A===="}])
+
+    assert [r.kind for r in parse_node(out)] == ["commit", "file"]

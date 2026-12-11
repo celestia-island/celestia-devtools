@@ -119,10 +119,12 @@ def parse_node(output: str) -> list[service_record]:
             identity = str(entry.get("hash", ""))
             # plana_build_info writes `<x.y.z> <branch>:<hash>`; collect_binaries
             # reports the `<branch>:<hash>` half. A file digest arrives as
-            # base32 (56 characters, `====` padding) and carries padding, which
-            # is what tells the two apart. The branch `:` is the stronger half
-            # of the test; the padding check only catches a digest that lost it.
-            kind = "commit" if (":" in identity) and not identity.endswith("=") else "file"
+            # base32 (56 characters, `====` padding). The colon is the whole
+            # test: a digest's alphabet is [A-Z2-7=] and never contains one, so
+            # `master:abc1234` is a commit and a padded digest is not. Checking
+            # the padding as well was dead logic, and a branch name ending in
+            # `=` would have been misfiled by it.
+            kind = "commit" if ":" in identity else "file"
             rows.append(service_record(unit = unit, port = str(raw.get("port", "")), name = str(entry.get("name", "")), identity = identity, kind = kind, compile_time = str(entry.get("compile_time", ""))))
 
     return rows
