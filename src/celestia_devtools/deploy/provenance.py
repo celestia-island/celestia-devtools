@@ -28,15 +28,19 @@ from typing import Sequence
 REMOTE = r"""
 set -u
 for u in $(systemctl list-units --type=service --state=running --no-legend --plain 2>/dev/null | awk '{print $1}'); do
-  exe=$(systemctl show -p ExecStart --value "$u" 2>/dev/null)
-  # Match the EXECUTABLE, not the whole ExecStart: a unit whose script merely
-  # mentions malkuth is not supervised by it. facility_sim@*.service runs
-  # /bin/sh and was being listed as a supervised service.
-  path=$(printf '%s' "$exe" | sed -n 's/.*path=[ ]*\([^ ;]*\).*/\1/p')
-  case "$(basename "$path")" in malkuth) ;; *) continue ;; esac
   pid=$(systemctl show -p MainPID --value "$u" 2>/dev/null)
   [ -z "$pid" ] && continue
   [ "$pid" = "0" ] && continue
+  # Ask what the PROCESS is, not what ExecStart says. facility_sim@*.service
+  # has `path=/bin/sh` and a script that execs malkuth, so reading the
+  # ExecStart path dropped all twenty of them on a node even though the
+  # running process IS malkuth. comm is the ground truth and needs no
+  # permission, unlike /proc/<pid>/exe. MALKUTH_PROC is a seam for the test,
+  # which has no real processes to point at.
+  PROC=/proc
+  [ -n "${MALKUTH_PROC:-}" ] && PROC="$MALKUTH_PROC"
+  comm=$(cat "$PROC/$pid/comm" 2>/dev/null)
+  [ "$comm" = "malkuth" ] || continue
   # A malkuth bound with --host 127.0.0.1 has TWO loopback listeners: its
   # info page and provenance. Which one is which depends on --host, so the
   # port cannot be picked by order; the one that answers /provenance with a
@@ -148,11 +152,17 @@ def _render(rows: Sequence[tuple[str, service_record]]) -> str:
     if not rows:
         return "no supervised units answered"
 
-    lines = ["node   unit                              program             identity                    built", "-" * 108]
+    # Widths from the data: a fixed 33 shifts every column after a longer unit
+    # name (the longest today is 36 characters).
+    unit_w = max(len(s.unit) for _, s in rows) + 1
+    name_w = max(len(s.name) for _, s in rows) + 1
+    ident_w = max(len(s.identity or "(no answer)") for _, s in rows) + 1
+    head = f"{'node':<7}{'unit':<{unit_w}}{'program':<{name_w}}{'identity':<{ident_w}}built"
+    lines = [head, "-" * len(head)]
 
     for node, s in rows:
         identity = s.identity if s.identity else "(no answer)"
-        lines.append(f"node-{node} {s.unit:<33} {s.name:<19} {identity:<27} {s.compile_time}")
+        lines.append(f"node-{node:<2}{s.unit:<{unit_w}}{s.name:<{name_w}}{identity:<{ident_w}}{s.compile_time}")
 
     commits = sum(1 for _, s in rows if s.kind == "commit")
     files = sum(1 for _, s in rows if s.kind == "file")

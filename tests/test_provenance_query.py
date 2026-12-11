@@ -47,3 +47,33 @@ def test_the_table_counts_commits_files_and_silence() -> None:
 
 def test_an_empty_result_says_so() -> None:
     assert _render([]) == "no supervised units answered"
+
+def test_the_summary_distinguishes_silent_from_hashed() -> None:
+    # last time files and silent were both 1.
+    # `silent = files` produced the same sentence and survived (review q2-b,
+    # mutation 3). Two files against one silent keeps them apart.
+    from celestia_devtools.deploy.provenance import _render, service_record
+
+    rows = [("2", service_record("a", "1", "a", "master:abc1234", "commit", "t")), ("2", service_record("b", "2", "b", "master:def5678", "commit", "t")), ("2", service_record("c", "3", "c", "AAAA==", "file", "t")), ("2", service_record("d", "4", "d", "BBBB==", "file", "t")), ("3", service_record("e", "", "", "", "none", ""))]
+    text = _render(rows)
+
+    assert "2 a file hash" in text
+    assert "1 did not answer" in text
+
+def test_readme_worthy_defaults_and_guards(monkeypatch) -> None:
+    # Three behaviours nothing exercised until review q2-b (mutations 4, 5,
+    # 6): the guard that refuses a node with no address, the default node
+    # list, and the node prefix in the JSON view.
+    from celestia_devtools.deploy import provenance as p
+
+    monkeypatch.delenv("NODE_9_HOST", raising = False)
+    monkeypatch.delenv("NODE_9_USER", raising = False)
+    assert p._ssh("9") is None, "a node with no address must not be dialled"
+
+    asked = []
+    monkeypatch.setattr(p, "collect", lambda node, timeout = 0: asked.append(node) or [])
+    p.main(["--json"])
+    assert asked == ["2", "3"], "no argument means both deploy nodes"
+
+    payload = p._json_rows([("2", p.service_record("a", "1", "a", "master:abc1234", "commit", "t"))])
+    assert payload[0]["node"] == "node-2"

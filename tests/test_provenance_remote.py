@@ -72,12 +72,27 @@ def _env(tmp_path: Path, units: dict[str, dict], listeners: list[str], bodies: d
         path.write_text(text)
         path.chmod(0o755)
 
+    # The unit filter asks /proc/<pid>/comm, so give it a proc tree of its own:
+    # the fixture pids do not exist on this host.
+    procdir = tmp_path / "proc"
+    procdir.mkdir()
+
+    for name, spec in units.items():
+        entry = procdir / str(spec["pid"])
+        entry.mkdir()
+        (entry / "comm").write_text(spec.get("comm", "malkuth") + "\n")
+
     env = dict(os.environ)
     env["PATH"] = str(bindir) + ":" + env["PATH"]
     env["STUB_DIR"] = str(fixdir)
+    env["MALKUTH_PROC"] = str(procdir)
     return env
 
 MALKUTH_EXE = "{ path=/usr/local/bin/malkuth ; argv[]=/usr/local/bin/malkuth --host 0.0.0.0 -- x }"
+# A unit that reaches malkuth through a shell wrapper. The PROCESS is malkuth
+# even though ExecStart says /bin/sh; twenty facility_sim@* units on a node
+# look exactly like this and were being dropped (review q-a).
+SHELL_EXE = "{ path=/bin/sh ; argv[]=/bin/sh -c exec /usr/local/bin/malkuth -- x }"
 SHELL_EXE = "{ path=/bin/sh ; argv[]=/bin/sh -c exec /usr/local/bin/malkuth -- x }"
 JSON_OK = '[{"name":"svc","hash":"master:abc1234"}]'
 
@@ -98,16 +113,25 @@ def test_the_port_that_answers_json_is_chosen_not_the_first_loopback(tmp_path):
     assert rows[0].port == "35167", "the JSON port, not the first listener"
     assert rows[0].identity == "master:abc1234"
 
-def test_a_unit_whose_script_only_mentions_malkuth_is_not_supervised(tmp_path):
-    # facility_sim@*.service runs /bin/sh; matching the whole ExecStart text
-    # listed every one of them as a supervised service (review q-b, mutation 6).
-    units = {"real.service": {"exe": MALKUTH_EXE, "pid": 111}, "shell.service": {"exe": SHELL_EXE, "pid": 222}}
-    listeners = ['LISTEN 0 4096 127.0.0.1:40000 0.0.0.0:* users:(("malkuth",pid=111,fd=5))']
+def test_a_unit_reaching_malkuth_through_a_shell_wrapper_is_supervised(tmp_path):
+    # facility_sim@*.service has path=/bin/sh and a script that execs malkuth.
+    # Reading the ExecStart path dropped all twenty of them on a node; what
+    # matters is the process, and its comm is malkuth (review q-a).
+    units = {"wrapped.service": {"exe": SHELL_EXE, "pid": 222, "comm": "malkuth"}}
+    listeners = ['LISTEN 0 4096 127.0.0.1:40000 0.0.0.0:* users:(("malkuth",pid=222,fd=5))']
     bodies = {"40000": JSON_OK}
 
     seen = {r.unit for r in parse_node(_run(_env(tmp_path, units, listeners, bodies)))}
 
-    assert seen == {"real.service"}
+    assert seen == {"wrapped.service"}
+
+def test_a_unit_whose_process_is_not_malkuth_is_skipped(tmp_path):
+    # The other direction: a service this command has no business reporting.
+    units = {"other.service": {"exe": MALKUTH_EXE, "pid": 333, "comm": "evernight"}}
+    listeners = ['LISTEN 0 4096 127.0.0.1:40000 0.0.0.0:* users:(("other",pid=333,fd=5))']
+    bodies = {"40000": JSON_OK}
+
+    assert parse_node(_run(_env(tmp_path, units, listeners, bodies))) == []
 
 def test_a_unit_with_no_json_answer_is_still_reported(tmp_path):
     units = {"dead.service": {"exe": MALKUTH_EXE, "pid": 111}}
@@ -117,6 +141,9 @@ def test_a_unit_with_no_json_answer_is_still_reported(tmp_path):
 
     assert len(rows) == 1
     assert rows[0].kind == "none", "a unit that answered nothing is a row"
+    # The port that was tried is reported, not an empty string: that is what
+    # tells an operator which listener to look at (review q2-b, mutation 1).
+    assert rows[0].port == "8411"
 
 def test_json_output_carries_every_field():
     # The --json view is what a tracker consumes; dropping a field there
@@ -126,3 +153,16 @@ def test_json_output_carries_every_field():
 
     assert set(payload[0]) == {"node", "unit", "port", "name", "identity", "kind", "compile_time"}
     assert payload[0]["kind"] == "commit"
+
+def test_a_non_loopback_listener_is_never_considered(tmp_path):
+    # Only 127.0.0.1 listeners are candidates. Without that filter a service
+    # whose provenance had been exposed on 0.0.0.0 would be read happily, and
+    # the exposure is the thing this endpoint exists to avoid (review q2-c).
+    units = {"exposed.service": {"exe": MALKUTH_EXE, "pid": 444, "comm": "malkuth"}}
+    listeners = ['LISTEN 0 4096 0.0.0.0:5000 0.0.0.0:* users:(("malkuth",pid=444,fd=5))']
+    bodies = {"5000": JSON_OK}
+
+    rows = parse_node(_run(_env(tmp_path, units, listeners, bodies)))
+
+    assert len(rows) == 1
+    assert rows[0].kind == "none", "a 0.0.0.0 listener must not be read"
