@@ -156,7 +156,9 @@ def _render(rows: Sequence[tuple[str, service_record]]) -> str:
         return "no supervised units answered"
 
     # Widths from the data. A fixed width shifted every column after a longer
-    # unit name, and the longest is 41 characters (facility_sim@*).
+    # unit name; the longest today is 44 characters
+    # (facility_sim@1507-alk-electrolyzer-a.service), so nothing is truncated
+    # and nothing is padded to a guess.
     unit_w = max(len(s.unit) for _, s in rows) + 1
     name_w = max(len(s.name) for _, s in rows) + 1
     ident_w = max(len(s.identity or "(no answer)") for _, s in rows) + 1

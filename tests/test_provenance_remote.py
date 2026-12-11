@@ -93,7 +93,6 @@ MALKUTH_EXE = "{ path=/usr/local/bin/malkuth ; argv[]=/usr/local/bin/malkuth --h
 # even though ExecStart says /bin/sh; twenty facility_sim@* units on a node
 # look exactly like this and were being dropped (review q-a).
 SHELL_EXE = "{ path=/bin/sh ; argv[]=/bin/sh -c exec /usr/local/bin/malkuth -- x }"
-SHELL_EXE = "{ path=/bin/sh ; argv[]=/bin/sh -c exec /usr/local/bin/malkuth -- x }"
 JSON_OK = '[{"name":"svc","hash":"master:abc1234"}]'
 
 def _run(env: dict[str, str]) -> str:
