@@ -34,9 +34,13 @@ def test_one_unit_supervising_several_programs_yields_a_row_each() -> None:
     assert [r.name for r in rows] == ["one", "two"]
 
 def test_the_table_counts_commits_files_and_silence() -> None:
-    rows = [("2", service_record("a.service", "1", "a", "master:abc1234", "commit", "t1")), ("2", service_record("b.service", "2", "b", "AAAA==", "file", "t2")), ("3", service_record("c.service", "", "", "", "none", ""))]
+    # Two commits against one file hash on purpose: with 1 and 1, swapping
+    # the two counters in _render produced the same string and the mutation
+    # survived (review q-c). The real fleet is 5 commits to 14 file hashes, so
+    # an asymmetric fixture is also the honest one.
+    rows = [("2", service_record("a.service", "1", "a", "master:abc1234", "commit", "t1")), ("2", service_record("b.service", "2", "b", "master:def5678", "commit", "t2")), ("2", service_record("c.service", "3", "c", "AAAA==", "file", "t3")), ("3", service_record("d.service", "", "", "", "none", ""))]
     text = _render(rows)
-    assert "1 report a commit" in text
+    assert "2 report a commit" in text
     assert "1 a file hash" in text
     assert "1 did not answer" in text
     assert "(no answer)" in text

@@ -165,6 +165,12 @@ def _render(rows: Sequence[tuple[str, service_record]]) -> str:
 
     return "\n".join(lines)
 
+def _json_rows(rows: Sequence[tuple[str, service_record]]) -> list[dict]:
+    """The --json view. Every field the table shows is here too: a consumer
+    that loses `kind` cannot tell a commit from a file digest, and would
+    present both as the same thing."""
+    return [{"node": f"node-{n}", **record.__dict__} for n, record in rows]
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = list(argv if argv is not None else sys.argv[1:])
     as_json = "--json" in args
@@ -177,7 +183,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         collected.extend((node, s) for s in collect(node))
 
     if as_json:
-        print(json.dumps([{"node": f"node-{n}", **s.__dict__}for n, s in collected], indent = 2, ensure_ascii = False))
+        print(json.dumps(_json_rows(collected), indent = 2, ensure_ascii = False))
         return 0 if collected else 1
 
     print(_render(collected))
