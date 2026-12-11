@@ -124,3 +124,12 @@ def test_the_exit_code_says_whether_anything_answered(monkeypatch) -> None:
 
     monkeypatch.setattr(p, 'collect', lambda node, timeout = 0: [])
     assert p.main([]) == 1, "the table mode reports the same thing"
+
+def test_whitespace_around_a_node_address_is_stripped(monkeypatch) -> None:
+    # An address pasted out of a dotenv with a trailing newline used to become
+    # "ssh user@ host". Nothing exercised the positive path of _ssh, so it
+    # survived (review q6-b, mutation 5).
+    monkeypatch.setenv("NODE_8_HOST", "  example.invalid\n")
+    monkeypatch.setenv("NODE_8_USER", " lab ")
+
+    assert p._ssh("8") == ("example.invalid", "lab")

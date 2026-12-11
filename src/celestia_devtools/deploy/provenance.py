@@ -36,8 +36,8 @@ for u in $(systemctl list-units --type=service --state=running --no-legend --pla
   [ "$pid" = "0" ] && continue
   # Ask what the PROCESS is, not what ExecStart says. facility_sim@*.service
   # has `path=/bin/sh` and a script that execs malkuth, so reading the
-  # ExecStart path dropped all twenty of them on a node even though the
-  # running process IS malkuth. comm is the ground truth and needs no
+  # ExecStart path dropped all twenty of them on each node (measured), even
+  # though the running process IS malkuth. comm is the ground truth and needs no
   # permission, unlike /proc/<pid>/exe. MALKUTH_PROC is a seam for the test,
   # which has no real processes to point at.
   PROC=/proc
@@ -118,16 +118,21 @@ def parse_node(output: str) -> list[service_record]:
         for entry in entries:
             identity = str(entry.get("hash", ""))
             # plana_build_info writes `<x.y.z> <branch>:<hash>`; collect_binaries
-            # reports the `<branch>:<hash>` half. A file digest is base64 and
-            # carries padding, which is what tells the two apart.
+            # reports the `<branch>:<hash>` half. A file digest arrives as
+            # base32 (56 characters, `====` padding) and carries padding, which
+            # is what tells the two apart. The branch `:` is the stronger half
+            # of the test; the padding check only catches a digest that lost it.
             kind = "commit" if (":" in identity) and not identity.endswith("=") else "file"
             rows.append(service_record(unit = unit, port = str(raw.get("port", "")), name = str(entry.get("name", "")), identity = identity, kind = kind, compile_time = str(entry.get("compile_time", ""))))
 
     return rows
 
 def _ssh(node: str) -> tuple[str, str] | None:
-    host = os.environ.get(f"NODE_{node}_HOST", "")
-    user = os.environ.get(f"NODE_{node}_USER", "")
+    # Stripped: an address pasted with a trailing newline or a leading space
+    # would otherwise become "ssh user@ host" and fail with a message that
+    # says nothing about the whitespace.
+    host = os.environ.get(f"NODE_{node}_HOST", "").strip()
+    user = os.environ.get(f"NODE_{node}_USER", "").strip()
 
     if host and user:
         return host, user
