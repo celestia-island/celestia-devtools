@@ -54,7 +54,7 @@ def test_an_empty_result_says_so() -> None:
 def test_the_summary_distinguishes_silent_from_hashed() -> None:
     # last time files and silent were both 1.
     # `silent = files` produced the same sentence and survived (review q2-b,
-    # mutation 3). Two files against one silent keeps them apart.
+    # mutation 3). Two files against one silent keeps them apart. MUT:silent-as-files
     rows = [("2", service_record("a", "1", "a", "master:abc1234", "commit", "t")), ("2", service_record("b", "2", "b", "master:def5678", "commit", "t")), ("2", service_record("c", "3", "c", "AAAA==", "file", "t")), ("2", service_record("d", "4", "d", "BBBB==", "file", "t")), ("3", service_record("e", "", "", "", "none", ""))]
     text = _render(rows)
 
@@ -116,7 +116,7 @@ def test_a_node_with_a_host_but_no_user_is_refused(monkeypatch) -> None:
 def test_the_exit_code_says_whether_anything_answered(monkeypatch) -> None:
     # A tracker scripts this: "nothing answered" must not exit 0, or a total
     # rollout failure reads as success. Nothing asserted the code, so
-    # inverting it was invisible (review q5-b, mutation 4).
+    # inverting it was invisible. MUT:return-code-inverted
     monkeypatch.setattr(p, 'collect', lambda node, timeout = 0: [])
     assert p.main(["--json"]) == 1
 
@@ -144,7 +144,7 @@ def test_the_exit_code_says_whether_anything_answered(monkeypatch) -> None:
 def test_whitespace_around_a_node_address_is_stripped(monkeypatch) -> None:
     # An address pasted out of a dotenv with a trailing newline used to become
     # "ssh user@ host". Nothing exercised the positive path of _ssh, so it
-    # survived (review q6-b, mutation 5).
+    # survived. MUT:host-strip
     monkeypatch.setenv("NODE_8_HOST", "  example.invalid\n")
     monkeypatch.setenv("NODE_8_USER", " lab ")
 

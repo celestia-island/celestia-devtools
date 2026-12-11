@@ -102,7 +102,7 @@ def _run(env: dict[str, str]) -> str:
 def test_the_port_that_answers_json_is_chosen_not_the_first_loopback(tmp_path):
     # A malkuth started with --host 127.0.0.1 has two loopback listeners: its
     # info page and provenance. Taking the first by port order reads the info
-    # page, gets HTML, and reports the unit as dead (review q-b, mutation 1).
+    # page, gets HTML, and reports the unit as dead. MUT:first-loopback-no-probe
     units = {"two.service": {"exe": MALKUTH_EXE, "pid": 111}}
     listeners = ['LISTEN 0 4096 127.0.0.1:8411 0.0.0.0:* users:(("malkuth",pid=111,fd=5))', 'LISTEN 0 4096 127.0.0.1:35167 0.0.0.0:* users:(("malkuth",pid=111,fd=6))']
     bodies = {"8411": "<html>info page</html>", "35167": JSON_OK}
@@ -142,12 +142,12 @@ def test_a_unit_with_no_json_answer_is_still_reported(tmp_path):
     assert len(rows) == 1
     assert rows[0].kind == "none", "a unit that answered nothing is a row"
     # The port that was tried is reported, not an empty string: that is what
-    # tells an operator which listener to look at (review q2-b, mutation 1).
+    # tells an operator which listener to look at. MUT:tried-port-fallback
     assert rows[0].port == "8411"
 
 def test_json_output_carries_every_field():
     # The --json view is what a tracker consumes; dropping a field there
-    # silently downgrades every row downstream (review q-b, mutation 5).
+    # silently downgrades every row downstream. MUT:json-drops-fields
     rows = [("2", service_record("a.service", "1", "a", "master:abc1234", "commit", "t"))]
     payload = _json_rows(rows)
 
@@ -157,7 +157,7 @@ def test_json_output_carries_every_field():
 def test_a_non_loopback_listener_is_never_considered(tmp_path):
     # Only 127.0.0.1 listeners are candidates. Without that filter a service
     # whose provenance had been exposed on 0.0.0.0 would be read happily, and
-    # the exposure is the thing this endpoint exists to avoid (review q2-c).
+    # the exposure is the thing this endpoint exists to avoid. MUT:loopback-filter
     units = {"exposed.service": {"exe": MALKUTH_EXE, "pid": 444, "comm": "malkuth"}}
     listeners = ['LISTEN 0 4096 0.0.0.0:5000 0.0.0.0:* users:(("malkuth",pid=444,fd=5))']
     bodies = {"5000": JSON_OK}
@@ -216,7 +216,7 @@ def test_a_process_named_like_malkuth_is_not_malkuth(tmp_path):
 
 def test_a_unit_with_no_main_pid_is_skipped(tmp_path):
     # A unit between restarts reports MainPID=0; dialling /proc/0/comm is not
-    # a thing (review q3-a, mutation 5).
+    # a thing. MUT:main-pid-zero
     units = {"idle.service": {"exe": MALKUTH_EXE, "pid": 0}}
     listeners: list[str] = []
     bodies: dict[str, str] = {}
