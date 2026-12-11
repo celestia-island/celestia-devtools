@@ -1,7 +1,8 @@
 """provenance: parsing one node's reply into rows."""
 from __future__ import annotations
 import json
-from celestia_devtools.deploy.provenance import service_record, _render, parse_node
+from celestia_devtools.deploy import provenance as p
+from celestia_devtools.deploy.provenance import _render, parse_node, service_record
 
 def _line(unit: str, entries: list[dict] | None) -> str:
     body = json.dumps(entries) if entries is not None else ""
@@ -52,8 +53,6 @@ def test_the_summary_distinguishes_silent_from_hashed() -> None:
     # last time files and silent were both 1.
     # `silent = files` produced the same sentence and survived (review q2-b,
     # mutation 3). Two files against one silent keeps them apart.
-    from celestia_devtools.deploy.provenance import _render, service_record
-
     rows = [("2", service_record("a", "1", "a", "master:abc1234", "commit", "t")), ("2", service_record("b", "2", "b", "master:def5678", "commit", "t")), ("2", service_record("c", "3", "c", "AAAA==", "file", "t")), ("2", service_record("d", "4", "d", "BBBB==", "file", "t")), ("3", service_record("e", "", "", "", "none", ""))]
     text = _render(rows)
 
@@ -64,8 +63,6 @@ def test_readme_worthy_defaults_and_guards(monkeypatch) -> None:
     # Three behaviours nothing exercised until review q2-b (mutations 4, 5,
     # 6): the guard that refuses a node with no address, the default node
     # list, and the node prefix in the JSON view.
-    from celestia_devtools.deploy import provenance as p
-
     monkeypatch.delenv("NODE_9_HOST", raising = False)
     monkeypatch.delenv("NODE_9_USER", raising = False)
     assert p._ssh("9") is None, "a node with no address must not be dialled"

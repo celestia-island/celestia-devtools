@@ -9,9 +9,12 @@ The port is not parsed out of the log. tracing colours `addr` and `=`
 separately, so the line reads ESC[3maddr ESC[0m ESC[2m= ESC[0m127.0.0.1:PORT
 and a plain pattern for `addr=` never matches; the log also carries the
 `--serve` backend address, which is a different port again. The listener is
-taken from ss instead: malkuth binds its proxy on 0.0.0.0, its info page on
-`--host`, and provenance on 127.0.0.1, so the loopback listener of the
-malkuth PID is the provenance one.
+taken from ss instead, and only 127.0.0.1 listeners are considered at all:
+that is where provenance binds, and a listener exposed on 0.0.0.0 is not read
+even if it answers. A malkuth started with --host 127.0.0.1 also has its info
+page on loopback, so the port cannot simply be the first one either; each
+candidate is asked for /provenance and the one that answers with a JSON array
+is the one. The info page answers that path with HTML.
 
 Node addresses come from the environment (NODE_2_HOST / NODE_2_USER and so
 on), never from this file: they are private addresses and this is a git repo.
@@ -152,8 +155,8 @@ def _render(rows: Sequence[tuple[str, service_record]]) -> str:
     if not rows:
         return "no supervised units answered"
 
-    # Widths from the data: a fixed 33 shifts every column after a longer unit
-    # name (the longest today is 36 characters).
+    # Widths from the data. A fixed width shifted every column after a longer
+    # unit name, and the longest is 41 characters (facility_sim@*).
     unit_w = max(len(s.unit) for _, s in rows) + 1
     name_w = max(len(s.name) for _, s in rows) + 1
     ident_w = max(len(s.identity or "(no answer)") for _, s in rows) + 1

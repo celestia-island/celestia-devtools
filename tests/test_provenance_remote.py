@@ -77,7 +77,7 @@ def _env(tmp_path: Path, units: dict[str, dict], listeners: list[str], bodies: d
     procdir = tmp_path / "proc"
     procdir.mkdir()
 
-    for name, spec in units.items():
+    for spec in units.values():
         entry = procdir / str(spec["pid"])
         entry.mkdir()
         (entry / "comm").write_text(spec.get("comm", "malkuth") + "\n")
