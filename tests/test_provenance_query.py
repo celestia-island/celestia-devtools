@@ -81,10 +81,12 @@ def test_the_columns_line_up_when_a_unit_name_is_long() -> None:
     # 44 characters today. Nothing asserted the layout, so the width could be
     # pinned back to a constant and stay green (review q3-b, mutation 3).
     long_unit = "facility_sim@1509-pem-electrolyzer-c.service"
-    # Identities as long as the real ones: a base64 SHA-256 is 44 characters
-    # and a family line is 13, so a width pinned to a small constant overflows
-    # here and shifts every column after it.
-    long_id = "QGHVEXGFBNOJQ2OUBPOH3RBQMDTYV5KEF2MJN6BD3LY6OJ35YCNA===="
+    # Identities as long as the real ones, measured off the fleet: a file
+    # digest arrives as 56 characters (base32 of the SHA-256, `====` padding)
+    # and a family line as 14 (`master:` plus seven hex). A width pinned below
+    # 56 leaves the long identity unpadded, so every column after it shifts.
+    # 56 characters, the length the fleet actually reports.
+    long_id = "OLETI2TWHCWC7WAL4IRG2CGFWPUT5KM4VF6EHUADTWKDS42CZJSA===="
     rows = [("2", service_record(long_unit, "1", "svc-a", long_id, "file", "2026-12-12 05:47:53")), ("3", service_record("short.service", "2", "svc-b", "master:abc1234", "commit", "2026-12-12 06:35:31"))]
 
     lines = _render(rows).splitlines()
@@ -108,3 +110,17 @@ def test_a_node_with_a_host_but_no_user_is_refused(monkeypatch) -> None:
     monkeypatch.delenv("NODE_7_USER", raising = False)
 
     assert p._ssh("7") is None
+
+def test_the_exit_code_says_whether_anything_answered(monkeypatch) -> None:
+    # A tracker scripts this: "nothing answered" must not exit 0, or a total
+    # rollout failure reads as success. Nothing asserted the code, so
+    # inverting it was invisible (review q5-b, mutation 4).
+    monkeypatch.setattr(p, 'collect', lambda node, timeout = 0: [])
+    assert p.main(["--json"]) == 1
+
+    found = [p.service_record("a.service", "1", "a", "master:abc1234", "commit", "t")]
+    monkeypatch.setattr(p, 'collect', lambda node, timeout = 0: found[:1])
+    assert p.main(["--json"]) == 0
+
+    monkeypatch.setattr(p, 'collect', lambda node, timeout = 0: [])
+    assert p.main([]) == 1, "the table mode reports the same thing"
