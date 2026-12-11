@@ -194,15 +194,8 @@ def test_a_body_that_is_not_a_list_is_no_answer_not_a_crash() -> None:
     assert rows[0].kind == "none"
 
 def test_a_colon_is_a_commit_and_a_digest_is_not() -> None:
-    # comment-gate-ok: this states the contract and the reason a dead half was dropped, not a caught mutation; no input distinguishes the two forms so no test can.
-    # A family identity carries a colon, a base32 digest does not; that is the
-    # whole classification. comment-gate-ok: contract statement, not a caught
-    # mutation, and no input can tell the two forms apart.
-    #
-    # The `not identity.endswith("=")` half is gone: the hash after the colon is
-    # hex and never ends in "=", so on every real input the two forms were
-    # indistinguishable with it. Dead, not harmful; an earlier comment claimed
-    # it would misfile a branch ending in "=", which was never true.
+    # The classification is one test: a colon. A base32 digest has none.
+    # comment-gate-ok: contract statement about the classifier, not a caught mutation; no real input can separate the two forms.
     out = _line("a.service", [{"name": "a", "hash": "master:abc1234"}, {"name": "b", "hash": "PB4HQ6DYPB4A===="}])
 
     assert [r.kind for r in parse_node(out)] == ["commit", "file"]
