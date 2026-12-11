@@ -138,3 +138,44 @@ def test_whitespace_around_a_node_address_is_stripped(monkeypatch) -> None:
     monkeypatch.setenv("NODE_8_USER", " lab ")
 
     assert p._ssh("8") == ("example.invalid", "lab")
+
+def test_main_prints_json_or_a_table_as_asked(monkeypatch, capsys) -> None:
+    # Nothing looked at what main() printed, so a main that ignored --json
+    # and always printed the table was invisible (review q7-b, mutation 3).
+    rows = [("2", service_record("a.service", "40497", "erp", "master:abc1234", "commit", "2026-12-09 15:02:01"))]
+    monkeypatch.setattr(p, 'collect', lambda node, timeout = 0: [r[1] for r in rows])
+
+    assert p.main(["2", "--json"]) == 0
+    out = capsys.readouterr().out
+    payload = json.loads(out)
+    assert payload[0]["unit"] == "a.service"
+    assert payload[0]["node"] == "node-2"
+
+    assert p.main(["2"]) == 0
+    table = capsys.readouterr().out
+    assert ("master:abc1234" in table) and ("a.service" in table)
+    assert not table.lstrip().startswith("["), "the table mode must not print JSON"
+
+def test_the_build_time_travels_from_the_endpoint_to_the_table() -> None:
+    # compile_time was read and carried but never asserted, so dropping it
+    # was invisible (review q7-b, mutation 1).
+    stamp = "2026-12-09 15:02:01"
+    out = _line("erp-org.service", [{"name": "erp", "hash": "master:abc1234", "compile_time": stamp}])
+
+    rows = parse_node(out)
+
+    assert rows[0].compile_time == stamp
+    assert stamp in _render([("3", rows[0])])
+
+def test_a_body_that_is_not_a_list_is_no_answer_not_a_crash() -> None:
+    # REMOTE only forwards a body that starts with "[", so this shape cannot
+    # arrive from a node today; it is the parser's contract, and a dict body
+    # must land on the same "no answer" row as anything else that is not a
+    # list (review q7-b, mutation 6).
+    line = json.dumps({"unit": "odd.service", "port": "1", "body": '{"name": "x"}'})
+
+    rows = parse_node(line)
+
+    assert len(rows) == 1
+    assert rows[0].unit == "odd.service"
+    assert rows[0].kind == "none"
