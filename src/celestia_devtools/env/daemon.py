@@ -57,6 +57,42 @@ def _find_sibling_dir(repo: str) -> Path | None:
 
 # ── Commands ─────────────────────────────────────────────────────────────────
 
+def _provenance_env(work_dir: Path) -> dict[str, str]:
+    """CELESTIA_BUILD_* for the build process, read from the repo's git.
+
+    malkuth's provenance hook (malkuth#237) captures these once at process
+    start and never re-reads them, so a binary reports the branch and commit
+    it was BUILT from even when shipped to another host. Git is the only
+    source; a tree without git gets nothing, and the hook falls back to what
+    build.rs baked or says "no provenance" rather than guessing.
+    """
+    def _git(*args: str, allow_empty: bool = False) -> str | None:
+        try:
+            out = subprocess.run(
+                ["git", *args], cwd = work_dir, capture_output = True, text = True, timeout = 10,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if out.returncode != 0:
+            return None
+        value = out.stdout.strip()
+        return value if (value or allow_empty) else None
+
+    env = dict(os.environ)
+    commit = _git("rev-parse", "HEAD")
+    branch = _git("rev-parse", "--abbrev-ref", "HEAD")
+    if commit and branch:
+        env["CELESTIA_BUILD_COMMIT"] = commit
+        env["CELESTIA_BUILD_BRANCH"] = branch
+        env["CELESTIA_BUILD_TIME"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        # `status --porcelain` is empty on a clean tree, which is a valid
+        # answer and not "no git"; only a failed call leaves it unset.
+        status = _git("status", "--porcelain", allow_empty = True)
+        if status is not None:
+            env["CELESTIA_BUILD_DIRTY"] = "1" if status else "0"
+    return env
+
+
 def cmd_build(repos: list[str]) -> int:
     if not repos:
         r = detect_repo()
@@ -79,7 +115,7 @@ def cmd_build(repos: list[str]) -> int:
             continue
 
         print(f"[daemon] building {repo}...")
-        result = subprocess.run(svc["build_cmd"], cwd = work_dir)
+        result = subprocess.run(svc["build_cmd"], cwd = work_dir, env = _provenance_env(work_dir))
 
         if result.returncode != 0:
             print(f"[daemon] {repo} build failed", file = sys.stderr)
