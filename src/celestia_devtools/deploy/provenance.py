@@ -206,12 +206,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     for node in nodes:
         collected.extend((node, s) for s in collect(node))
 
+    # Exit 0 only if something actually answered. A fleet where every unit is
+    # "none" produces rows (silence is reported, not dropped), so counting
+    # rows would call a total outage a success.
+    answered = any(s.kind != "none" for _, s in collected)
+
     if as_json:
         print(json.dumps(_json_rows(collected), indent = 2, ensure_ascii = False))
-        return 0 if collected else 1
+    else:
+        print(_render(collected))
 
-    print(_render(collected))
-    return 0 if collected else 1
+    return 0 if answered else 1
 
 if __name__ == "__main__":
     sys.exit(main())

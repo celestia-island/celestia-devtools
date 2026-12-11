@@ -1,5 +1,6 @@
 """provenance: parsing one node's reply into rows."""
 from __future__ import annotations
+import inspect
 import json
 from celestia_devtools.deploy import provenance as p
 from celestia_devtools.deploy.provenance import _render, parse_node, service_record
@@ -81,6 +82,7 @@ def test_the_columns_line_up_when_a_unit_name_is_long() -> None:
     # 44 characters today. Nothing asserted the layout, so the width could be
     # pinned back to a constant and stay green (review q3-b, mutation 3).
     long_unit = "facility_sim@1509-pem-electrolyzer-c.service"
+    # MUT:ident-width-pinned-27
     # Identities as long as the real ones, measured off the fleet: a file
     # digest arrives as 56 characters (base32 of the SHA-256, `====` padding)
     # and a family line as 14 (`master:` plus seven hex). A width pinned below
@@ -127,8 +129,17 @@ def test_the_exit_code_says_whether_anything_answered(monkeypatch) -> None:
 
     # And the non-empty table mode exits 0: asserting only the empty case let
     # a table branch that always returned 1 stay green (review q6-c).
+    # MUT:table-mode-always-returns-1
     monkeypatch.setattr(p, 'collect', lambda node, timeout = 0: found[:1])
     assert p.main([]) == 0, "a table with rows is a success"
+
+    # MUT:all-silent-exits-zero
+    # Rows alone are not success: a fleet where every unit is silent reports
+    # one "none" row each, and that is an outage, not an answer.
+    silent = [p.service_record("a.service", "", "", "", "none", "")]
+    monkeypatch.setattr(p, 'collect', lambda node, timeout = 0: silent[:1])
+    assert p.main([]) == 1, "all-silent is a failure even though rows exist"
+    assert p.main(["--json"]) == 1
 
 def test_whitespace_around_a_node_address_is_stripped(monkeypatch) -> None:
     # An address pasted out of a dotenv with a trailing newline used to become
@@ -142,6 +153,7 @@ def test_whitespace_around_a_node_address_is_stripped(monkeypatch) -> None:
 def test_main_prints_json_or_a_table_as_asked(monkeypatch, capsys) -> None:
     # Nothing looked at what main() printed, so a main that ignored --json
     # and always printed the table was invisible (review q7-b, mutation 3).
+    # MUT:main-ignores-json
     rows = [("2", service_record("a.service", "40497", "erp", "master:abc1234", "commit", "2026-12-09 15:02:01"))]
     monkeypatch.setattr(p, 'collect', lambda node, timeout = 0: [r[1] for r in rows])
 
@@ -157,7 +169,8 @@ def test_main_prints_json_or_a_table_as_asked(monkeypatch, capsys) -> None:
     assert not table.lstrip().startswith("["), "the table mode must not print JSON"
 
 def test_the_build_time_travels_from_the_endpoint_to_the_table() -> None:
-    # compile_time was read and carried but never asserted, so dropping it
+    # MUT:compile-time-dropped
+    # MUT:compile-time-dropped: compile_time was read and carried but never asserted, so dropping it
     # was invisible (review q7-b, mutation 1).
     stamp = "2026-12-09 15:02:01"
     out = _line("erp-org.service", [{"name": "erp", "hash": "master:abc1234", "compile_time": stamp}])
@@ -171,7 +184,7 @@ def test_a_body_that_is_not_a_list_is_no_answer_not_a_crash() -> None:
     # REMOTE only forwards a body that starts with "[", so this shape cannot
     # arrive from a node today; it is the parser's contract, and a dict body
     # must land on the same "no answer" row as anything else that is not a
-    # list (review q7-b, mutation 6).
+    # list (review q7-b, mutation 6). MUT:entries-dict-skipped
     line = json.dumps({"unit": "odd.service", "port": "1", "body": '{"name": "x"}'})
 
     rows = parse_node(line)
@@ -181,10 +194,31 @@ def test_a_body_that_is_not_a_list_is_no_answer_not_a_crash() -> None:
     assert rows[0].kind == "none"
 
 def test_the_colon_decides_and_padding_does_not_get_a_vote() -> None:
-    # A branch named to end in "=" is still a commit, and a digest is never
+    # MUT:padding-check-misfiles-branch
+    # MUT:padding-check-misfiles-branch
+    # MUT:padding-check-misfiles-branch: a branch named to end in "=" is still a commit, and a digest is never
     # a commit because base32 has no colon. An earlier cut also tested the
     # padding; that half was dead (no digest carries a colon) and would have
     # misfiled such a branch (review q7-c).
     out = _line("a.service", [{"name": "a", "hash": "release/x=:abc1234"}, {"name": "b", "hash": "PB4HQ6DYPB4A===="}])
 
     assert [r.kind for r in parse_node(out)] == ["commit", "file"]
+
+def test_the_node_arguments_are_honoured_and_the_timeout_is_real(monkeypatch) -> None:
+    # MUT:node-args-ignored: a main that threw its arguments away and asked
+    # both nodes regardless was invisible, because every case passed no node
+    # or only looked at the exit code (review q8-b).
+    # Read the real default before the stub replaces the function: the stub
+    # has a default of its own, and reading that back says nothing about
+    # what a real run gets.
+    real_budget = inspect.signature(p.collect).parameters["timeout"].default
+    asked = []
+    monkeypatch.setattr(p, 'collect', lambda node, timeout = 0: asked.append((node, timeout)) or [])
+
+    assert p.main(["3"]) == 1
+    assert [n for n, _ in asked] == ["3"], "the node named on the command line is the node asked"
+
+    # MUT:collect-timeout-one-second: collect hands ssh its own budget, which
+    # is the difference between a slow node and a hung one. main does not pass
+    # one, so the default is what a real run gets; read it off the signature.
+    assert real_budget >= 60

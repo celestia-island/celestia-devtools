@@ -169,7 +169,7 @@ def test_a_non_loopback_listener_is_never_considered(tmp_path):
 
 def test_the_default_proc_root_actually_finds_a_malkuth_process(tmp_path):
     # Every other case injects MALKUTH_PROC, so the production default
-    # (PROC=/proc) was never executed: `PROC=/proc/self` returned nothing and
+    # MUT:proc-root-self: (PROC=/proc) was never executed: `PROC=/proc/self` returned nothing and
     # all fourteen tests stayed green, which would have deleted the fix this
     # PR exists for (review q3-b, mutation 1).
     #
@@ -206,7 +206,7 @@ def test_the_default_proc_root_actually_finds_a_malkuth_process(tmp_path):
 
 def test_a_process_named_like_malkuth_is_not_malkuth(tmp_path):
     # "malkuth-worker" contains "malkuth"; a substring test would supervise it.
-    # The reverse case used to be "evernight", which does not contain the
+    # MUT:comm-substring-match: the reverse case used to be "evernight", which does not contain the
     # target, so a loose match passed it (review q3-a, mutation 1).
     units = {"worker.service": {"exe": MALKUTH_EXE, "pid": 555, "comm": "malkuth-worker"}}
     listeners = ['LISTEN 0 4096 127.0.0.1:42000 0.0.0.0:* users:(("malkuth-worker",pid=555,fd=5))']
