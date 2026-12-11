@@ -2,6 +2,7 @@
 from __future__ import annotations
 import inspect
 import json
+import subprocess
 from celestia_devtools.deploy import provenance as p
 from celestia_devtools.deploy.provenance import _render, parse_node, service_record
 
@@ -169,7 +170,6 @@ def test_main_prints_json_or_a_table_as_asked(monkeypatch, capsys) -> None:
     assert not table.lstrip().startswith("["), "the table mode must not print JSON"
 
 def test_the_build_time_travels_from_the_endpoint_to_the_table() -> None:
-    # MUT:compile-time-dropped
     # MUT:compile-time-dropped: compile_time was read and carried but never asserted, so dropping it
     # was invisible (review q7-b, mutation 1).
     stamp = "2026-12-09 15:02:01"
@@ -193,14 +193,16 @@ def test_a_body_that_is_not_a_list_is_no_answer_not_a_crash() -> None:
     assert rows[0].unit == "odd.service"
     assert rows[0].kind == "none"
 
-def test_the_colon_decides_and_padding_does_not_get_a_vote() -> None:
-    # MUT:padding-check-misfiles-branch
-    # MUT:padding-check-misfiles-branch
-    # MUT:padding-check-misfiles-branch: a branch named to end in "=" is still a commit, and a digest is never
-    # a commit because base32 has no colon. An earlier cut also tested the
-    # padding; that half was dead (no digest carries a colon) and would have
-    # misfiled such a branch (review q7-c).
-    out = _line("a.service", [{"name": "a", "hash": "release/x=:abc1234"}, {"name": "b", "hash": "PB4HQ6DYPB4A===="}])
+def test_a_colon_is_a_commit_and_a_digest_is_not() -> None:
+    # The classification contract, on both sides: a family identity carries a
+    # colon, a base32 digest does not (its alphabet is [A-Z2-7=]).
+    #
+    # A `not identity.endswith("=")` half was removed as dead: the hash after
+    # the colon is hex and never ends in "=", so no real input told the two
+    # forms apart. It was dead, not harmful, and no test can show otherwise;
+    # an earlier comment here claimed it would misfile a branch ending in "=",
+    # which was never true.
+    out = _line("a.service", [{"name": "a", "hash": "master:abc1234"}, {"name": "b", "hash": "PB4HQ6DYPB4A===="}])
 
     assert [r.kind for r in parse_node(out)] == ["commit", "file"]
 
@@ -222,3 +224,31 @@ def test_the_node_arguments_are_honoured_and_the_timeout_is_real(monkeypatch) ->
     # is the difference between a slow node and a hung one. main does not pass
     # one, so the default is what a real run gets; read it off the signature.
     assert real_budget >= 60
+
+def test_collect_dials_the_node_with_a_real_budget_and_reads_its_lines(monkeypatch) -> None:
+    # MUT:collect-returns-early: collect itself had no test; a body that
+    # skipped ssh, or that passed ssh a one-second budget, was invisible
+    # (review q9-c). A stub stands in for subprocess.run and records the call.
+    calls = []
+
+    def fake_run(argv, **kw):
+        calls.append((argv, kw))
+        body = json.dumps([{"name": "a", "hash": "master:abc1234"}])
+        line = json.dumps({"unit": "a.service", "port": "1", "body": body}) + "\n"
+        return subprocess.CompletedProcess(argv, 0, line, "")
+
+    monkeypatch.setattr(p.subprocess, 'run', fake_run)
+    monkeypatch.setenv('NODE_4_HOST', 'h')
+    monkeypatch.setenv('NODE_4_USER', 'u')
+
+    rows = p.collect("4")
+
+    assert [r.identity for r in rows] == ["master:abc1234"]
+    argv, kw = calls[0]
+    assert argv[-2:] == ["u@h", "bash -s"], "dials the node the environment names"
+    assert kw["input"] == p.REMOTE, "the script is fed on stdin, not interpolated"
+    assert kw["timeout"] >= 60, "ssh gets the real budget"
+    # And the connect budget inside the ssh arguments is its own number: a
+    # one-second ConnectTimeout fails on a slow handshake before the real
+    # budget ever applies. MUT:collect-connect-timeout-one-second
+    assert "ConnectTimeout=10" in argv, argv
