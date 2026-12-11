@@ -1,0 +1,187 @@
+"""Query the build provenance each malkuth serves for the program it supervises.
+
+Every malkuth process answers GET /provenance on 127.0.0.1 with the identity
+of the program it supervises: <branch>:<hash7> when that binary carries a
+plana_build_info line, a file SHA-256 when it does not. This command walks a
+node's supervised units and prints what each one is actually running.
+
+The port is not parsed out of the log. tracing colours `addr` and `=`
+separately, so the line reads ESC[3maddr ESC[0m ESC[2m= ESC[0m127.0.0.1:PORT
+and a plain pattern for `addr=` never matches; the log also carries the
+`--serve` backend address, which is a different port again. The listener is
+taken from ss instead: malkuth binds its proxy on 0.0.0.0, its info page on
+`--host`, and provenance on 127.0.0.1, so the loopback listener of the
+malkuth PID is the provenance one.
+
+Node addresses come from the environment (NODE_2_HOST / NODE_2_USER and so
+on), never from this file: they are private addresses and this is a git repo.
+"""
+
+from __future__ import annotations
+import json
+import os
+import subprocess
+import sys
+from dataclasses import dataclass
+from typing import Sequence
+
+REMOTE = r"""
+set -u
+for u in $(systemctl list-units --type=service --state=running --no-legend --plain 2>/dev/null | awk '{print $1}'); do
+  exe=$(systemctl show -p ExecStart --value "$u" 2>/dev/null)
+  # Match the EXECUTABLE, not the whole ExecStart: a unit whose script merely
+  # mentions malkuth is not supervised by it. facility_sim@*.service runs
+  # /bin/sh and was being listed as a supervised service.
+  path=$(printf '%s' "$exe" | sed -n 's/.*path=[ ]*\([^ ;]*\).*/\1/p')
+  case "$(basename "$path")" in malkuth) ;; *) continue ;; esac
+  pid=$(systemctl show -p MainPID --value "$u" 2>/dev/null)
+  [ -z "$pid" ] && continue
+  [ "$pid" = "0" ] && continue
+  # A malkuth bound with --host 127.0.0.1 has TWO loopback listeners: its
+  # info page and provenance. Which one is which depends on --host, so the
+  # port cannot be picked by order; the one that answers /provenance with a
+  # JSON array is the one. Anything else (the info page returns HTML) is
+  # skipped.
+  ports=$(sudo -n ss -ltnp 2>/dev/null | grep "pid=$pid," | awk '{print $4}' | grep -E '^127[.]0[.]0[.]1:' | sed 's/.*://')
+  port=""
+  body=""
+  for p in $ports; do
+    probe=$(curl -s --max-time 4 "http://127.0.0.1:$p/provenance" 2>/dev/null)
+    if [ "${probe:0:1}" = "[" ]; then
+      port="$p"
+      body="$probe"
+      break
+    fi
+  done
+  # Report the first loopback port even when none answered, so the row says
+  # which port was tried rather than looking like no listener at all.
+  [ -z "$port" ] && port=$(echo "$ports" | head -1)
+  esc=$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$body" 2>/dev/null) || esc='""'
+  printf '{"unit":"%s","port":"%s","body":%s}\n' "$u" "$port" "$esc"
+done
+"""
+
+@dataclass(frozen = True)
+class service_record:
+    """One supervised unit and what it is running."""
+
+    unit: str
+    port: str
+    name: str
+    identity: str
+    kind: str          # "commit" for <branch>:<hash>, "file" for a content hash
+    compile_time: str
+
+def parse_node(output: str) -> list[service_record]:
+    """Turn one node's remote output into service_record rows.
+
+    A unit whose endpoint answered nothing is reported with an empty identity
+    rather than dropped: "this unit did not answer" is the fact worth knowing,
+    and silently omitting it would make a broken deploy look complete.
+    """
+    rows: list[service_record] = []
+
+    for line in output.splitlines():
+        line = line.strip()
+
+        if not line.startswith("{"):
+            continue
+
+        try:
+            raw = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+
+        unit = str(raw.get("unit", ""))
+
+        if not unit:
+            continue
+
+        body = raw.get("body") or ""
+
+        try:
+            entries = json.loads(body) if body else []
+        except json.JSONDecodeError:
+            entries = []
+
+        if not isinstance(entries, list) or not entries:
+            rows.append(service_record(unit, str(raw.get("port", "")), "", "", "none", ""))
+            continue
+
+        for entry in entries:
+            identity = str(entry.get("hash", ""))
+            # plana_build_info writes `<x.y.z> <branch>:<hash>`; collect_binaries
+            # reports the `<branch>:<hash>` half. A file digest is base64 and
+            # carries padding, which is what tells the two apart.
+            kind = "commit" if (":" in identity) and not identity.endswith("=") else "file"
+            rows.append(service_record(unit = unit, port = str(raw.get("port", "")), name = str(entry.get("name", "")), identity = identity, kind = kind, compile_time = str(entry.get("compile_time", ""))))
+
+    return rows
+
+def _ssh(node: str) -> tuple[str, str] | None:
+    host = os.environ.get(f"NODE_{node}_HOST", "")
+    user = os.environ.get(f"NODE_{node}_USER", "")
+
+    if host and user:
+        return host, user
+
+    print(f"error: NODE_{node}_HOST / NODE_{node}_USER are not set " f"(they live in _secure/nodes.env; never in this repo)", file = sys.stderr)
+    return None
+
+def collect(node: str, timeout: int = 180) -> list[service_record]:
+    """Ask one node what every malkuth it runs is supervising."""
+    target = _ssh(node)
+
+    if target is None:
+        return []
+
+    host, user = target
+    result = subprocess.run(["ssh", "-o", "ConnectTimeout=10", "-o", "BatchMode=yes", f"{user}@{host}", "bash -s"], input = REMOTE, capture_output = True, text = True, timeout = timeout)
+
+    if result.returncode != 0:
+        print(f"error: node-{node}: {result.stderr.strip()[:200]}", file = sys.stderr)
+        return []
+
+    return parse_node(result.stdout)
+
+def _render(rows: Sequence[tuple[str, service_record]]) -> str:
+    if not rows:
+        return "no supervised units answered"
+
+    lines = ["node   unit                              program             identity                    built", "-" * 108]
+
+    for node, s in rows:
+        identity = s.identity if s.identity else "(no answer)"
+        lines.append(f"node-{node} {s.unit:<33} {s.name:<19} {identity:<27} {s.compile_time}")
+
+    commits = sum(1 for _, s in rows if s.kind == "commit")
+    files = sum(1 for _, s in rows if s.kind == "file")
+    silent = sum(1 for _, s in rows if s.kind == "none")
+    lines.append("")
+    lines.append(f"{len(rows)} program(s): {commits} report a commit, " f"{files} a file hash, {silent} did not answer")
+
+    if files:
+        lines.append("a file hash identifies the binary but not the branch: " "that service does not embed plana_build_info yet")
+
+    return "\n".join(lines)
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = list(argv if argv is not None else sys.argv[1:])
+    as_json = "--json" in args
+    args = [a for a in args if a != "--json"]
+    nodes = [a for a in args if a in ("1", "2", "3")] or ["2", "3"]
+
+    collected: list[tuple[str, service_record]] = []
+
+    for node in nodes:
+        collected.extend((node, s) for s in collect(node))
+
+    if as_json:
+        print(json.dumps([{"node": f"node-{n}", **s.__dict__}for n, s in collected], indent = 2, ensure_ascii = False))
+        return 0 if collected else 1
+
+    print(_render(collected))
+    return 0 if collected else 1
+
+if __name__ == "__main__":
+    sys.exit(main())
