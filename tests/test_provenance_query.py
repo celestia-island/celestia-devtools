@@ -312,3 +312,17 @@ def test_a_node_with_no_address_never_reaches_subprocess(monkeypatch) -> None:
 
     assert p.collect("9") == []
     assert called == [], "no address means no dial"
+
+def test_a_line_that_is_json_but_not_an_object_is_ignored() -> None:
+    # MUT:non-object-line-parses: `[1]` and `"x"` decode fine and then die on
+    # .get; the brace guard is what keeps them out. MUT:non-dict-entry-crashes:
+    # an entry that is not an object is skipped, and its siblings still report.
+    assert parse_node('[1]') == []
+    assert parse_node('"x"') == []
+    assert parse_node('null') == []
+
+    inner = json.dumps([None, 1, {"name": "b", "hash": "master:abc1234"}])
+    line = json.dumps({"unit": "a.service", "port": "1", "body": inner})
+    rows = parse_node(line)
+
+    assert [(r.name, r.identity) for r in rows] == [("b", "master:abc1234")], rows

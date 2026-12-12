@@ -115,7 +115,13 @@ def parse_node(output: str) -> list[service_record]:
             rows.append(service_record(unit, str(raw.get("port", "")), "", "", "none", ""))
             continue
 
+        # An entry that is not an object (a bare null, a number, a string)
+        # would raise on .get and take the whole node's output with it. It is
+        # skipped; the unit's other entries still report.
         for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+
             identity = str(entry.get("hash", ""))
             # plana_build_info writes `<x.y.z> <branch>:<hash>`; collect_binaries
             # reports the `<branch>:<hash>` half. A file digest arrives as

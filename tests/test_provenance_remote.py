@@ -49,10 +49,12 @@ cat "$STUB_DIR/listeners"
 # reason (review q10-a).
 CURL = """#!/bin/bash
 for a; do url="$a"; done
-port=$(printf "%s" "$url" | sed "s#.*:##; s#/.*##")
+hostport=$(printf "%s" "$url" | sed "s#^[a-z]*://##; s#/.*##")
+host=${hostport%%:*}
+port=${hostport##*:}
 path=$(printf "%s" "$url" | sed "s#^[a-z]*://[^/]*##; s#?.*##")
 f="$STUB_DIR/port_$port"
-if [ "$path" = "/provenance" ] && [ -f "$f" ]; then cat "$f"; else printf "<html>info page</html>"; fi
+if [ "$host" = "127.0.0.1" ] && [ "$path" = "/provenance" ] && [ -f "$f" ]; then cat "$f"; else printf "<html>info page</html>"; fi
 """
 
 def _env(tmp_path: Path, units: dict[str, dict], listeners: list[str], bodies: dict[str, str]) -> dict[str, str]:
