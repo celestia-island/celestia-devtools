@@ -32,7 +32,7 @@ from celestia_devtools.repo.init import (OPT_IN_GATES, PINNED_DEVTOOLS_REF, TEMP
 #: check never reports, and a protected repository cannot be merged. Thirty
 #: repositories were missed when the org default token permissions were
 #: tightened on 2026-10-02.
-CANONICAL_SHA256 = "c96101ee99ed43e0c60a3c5b241d2c63bd72586eb491f30c18e498b006fe0d6d"
+CANONICAL_SHA256 = "1127544cca60a0cd993fd0144056042cfd975e2ce10c8d16501627d6986c8c9e"
 CANONICAL_BYTES = 1830
 
 #: sha256 of the **master render** — the floating escape-hatch form. Since the
@@ -44,10 +44,19 @@ CANONICAL_BYTES = 1830
 MASTER_SHA256 = "1c657e6aa0e3476d842d3af15dba7f385c562e661df219732982f56704dac18e"
 MASTER_BYTES = 1735
 
+#: The anchor the un-regenerated fleet actually sits on. This is a HISTORICAL
+#: FACT about the fleet, not the current :data:`PINNED_DEVTOOLS_REF`: advancing
+#: the anchor (2026-12-12, to carry the npm-lock track) never moves it, or the
+#: comparator stops describing any bytes a repository carries. It names the
+#: largest pre-L183 group (8 of 24 files); the rest sit on three older anchors.
+#: MUT: fleet-anchor-moved -- rendering the fleet bytes at the current pin
+#: reds test_pre_l183_at_pin_hashes_to_the_fleet_canonical.
+FLEET_PRE_L183_REF = "c45f1881e00cb55d0a2a1fcf57b28734ece119bb"
+
 #: The bytes the un-regenerated fleet carries today: the PRE-L183 template
-#: (dead PR halves intact), whether rendered at the pin or at ``master``.
-#: While any repository still shows these hashes, the legacy variant table is
-#: load-bearing — removing it would flip the whole fleet to "drifted" errors.
+#: (dead PR halves intact), whether rendered at the fleet's anchor or at
+#: ``master``. While any repository still shows these hashes, the legacy variant
+#: table is load-bearing — removing it would flip the whole fleet to "drifted".
 FLEET_PRE_L183_SHA256 = "45199f88332f4ddcf382293e981760585cdc881f4b3dd6211cf2ca3b6e5ced29"
 FLEET_PRE_L183_BYTES = 1865
 FLEET_PRE_L183_MASTER_SHA256 = "727a3e9c17f29c436bdc1dc11653dd0b50f8dc3c12646f98fb7bc1e3e2de442e"
@@ -103,17 +112,27 @@ class test_pre_l183_render_matches_the_fleet:
     """
 
     def test_pre_l183_at_pin_hashes_to_the_fleet_canonical(self):
-        assert hashlib.sha256(render_caller(_T_COMMIT_LINT_PRE_L183, PINNED_DEVTOOLS_REF).encode()).hexdigest() == FLEET_PRE_L183_SHA256
+        assert hashlib.sha256(render_caller(_T_COMMIT_LINT_PRE_L183, FLEET_PRE_L183_REF).encode()).hexdigest() == FLEET_PRE_L183_SHA256
 
     def test_pre_l183_at_pin_keeps_the_fleet_length(self):
-        assert len(render_caller(_T_COMMIT_LINT_PRE_L183, PINNED_DEVTOOLS_REF).encode()) == FLEET_PRE_L183_BYTES
+        assert len(render_caller(_T_COMMIT_LINT_PRE_L183, FLEET_PRE_L183_REF).encode()) == FLEET_PRE_L183_BYTES
 
     def test_pre_l183_master_render_hashes_to_the_fleet_master(self):
         assert hashlib.sha256(render_caller(_T_COMMIT_LINT_PRE_L183, "master").encode()).hexdigest() == FLEET_PRE_L183_MASTER_SHA256
 
     def test_pre_l183_bytes_classify_as_stale_not_drifted(self):
-        """The load-bearing property: fleet bytes ⇒ 'stale' (warn), never 'drifted' (error)."""
-        for ref in (PINNED_DEVTOOLS_REF, "master"):
+        """The load-bearing property: fleet bytes never classify as 'drifted'.
+
+        Rendered at the anchors the fleet REALLY carries -- FLEET_PRE_L183_REF
+        and the three older ones beside it -- plus ``master``. Rendering at
+        PINNED_DEVTOOLS_REF instead would test bytes no repository has (that
+        was the 2026-12-12 regression: advancing the anchor silently emptied
+        this guard while the suite stayed green).
+        """
+        # MUT: legacy-variant-narrowed -- matching the legacy table only at the
+        # current pin and master reds this, and turns 24 real fleet files
+        # from a warning into a hard error.
+        for ref in (FLEET_PRE_L183_REF, "bcf5ed8f3caebe8dbf0a528ab9deecb6d42cf211", "49134463680b4b8ae22b11de0b498c460652d3a9", "a3c8930472eb96fa93f533e06d96bd224ccb75c4", "master"):
             fleet_text = render_caller(_T_COMMIT_LINT_PRE_L183, ref)
             state, found = caller_render_state(fleet_text, _T_COMMIT_LINT)
             assert (state, found) == ("stale", ref)
