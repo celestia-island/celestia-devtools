@@ -259,8 +259,14 @@ def test_collect_dials_the_node_with_a_real_budget_and_reads_its_lines(monkeypat
 def test_a_failed_ssh_call_is_reported_not_swallowed(monkeypatch, capsys) -> None:
     # MUT:collect-ignores-ssh-exit: a non-zero ssh exit means the node did not
     # answer; the error goes to stderr and the row is absent, not invented.
+    # The stdout carries a well-formed line on purpose: a connection that died
+    # halfway has already printed some, and parsing them anyway would turn a
+    # failed node into a success. An earlier cut returned "" here, and dropping
+    # the early return was invisible because parse_node("") is [] as well.
+    half = json.dumps({"unit": "a.service", "port": "1", "body": json.dumps([{"name": "a", "hash": "master:abc1234"}])}) + "\n"
+
     def failed(argv, **kw):
-        return subprocess.CompletedProcess(argv, 255, "", "ssh: connect to host x: Connection refused")
+        return subprocess.CompletedProcess(argv, 255, half, "ssh: connect to host x: Connection refused")
 
     monkeypatch.setattr(p.subprocess, 'run', failed)
     monkeypatch.setenv('NODE_5_HOST', 'h')
