@@ -50,7 +50,18 @@ Modes
                       to run their gates on a version the shared farm lacked),
                       a warning that never changes the exit code, not even
                       under --strict. Its .pnpm is deliberately not inspected.
-  selftest            offline assertions on a throwaway fixture (43; the
+                      (d) the MAIN checkout's own dependency links
+                      (2026-12-12): verify used to stop at the hop it owns and
+                      print OK while every link inside the main checkout's
+                      node_modules resolved nowhere (an install inside a
+                      symlinked worktree had rewritten the shared farm, and
+                      the worktree's removal left it dangling: easy-hydro-erp
+                      2026-12-04, shittim-chest 2026-12-12). A link whose
+                      target does not exist is DANGLING-DEP-LINK and always a
+                      refusal; a link that still resolves but sits under a
+                      worktree root is WRITTEN-THROUGH-LINK (the accident in
+                      progress), a warning that `--strict` upgrades.
+  selftest            offline assertions on a throwaway fixture (50; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
@@ -213,6 +224,78 @@ def main_pathologies(main: str) -> list[str]:
         if depth > 3:
             dirs[:] = []
     return problems
+
+
+def _dep_link_entries(source: str) -> list[str]:
+    """Dependency symlinks one or two levels inside a node_modules source:
+    the top level, ``@scope/*`` and ``.bin/*``. Only links are returned; the
+    ``.pnpm`` virtual store itself is never descended (it is the farm)."""
+    entries: list[str] = []
+
+    def _links_in(directory: str) -> None:
+        try:
+            names = sorted(os.listdir(directory))
+        except OSError:
+            return
+        for name in names:
+            full = os.path.join(directory, name)
+            if os.path.islink(full):
+                entries.append(full)
+
+    _links_in(source)
+    try:
+        top = sorted(os.listdir(source))
+    except OSError:
+        top = []
+    for name in top:
+        if not name.startswith("@"):
+            continue
+        scoped = os.path.join(source, name)
+        if os.path.isdir(scoped) and not os.path.islink(scoped):
+            _links_in(scoped)
+    _links_in(os.path.join(source, ".bin"))
+    return entries
+
+
+def check_main_dep_links(main: str) -> tuple[list[str], list[str]]:
+    """The MAIN checkout's own dependency links (2026-12-12).
+
+    ``verify`` used to stop at the hop it owns — the worktree's node_modules
+    symlink to the main checkout — and printed OK while every link INSIDE
+    that main directory resolved nowhere. Two incidents, one cause
+    (easy-hydro-erp 2026-12-04, shittim-chest 2026-12-12): an install run
+    inside a worktree whose node_modules are these very symlinks wrote
+    THROUGH them into the main checkout, re-pointed its farm at that
+    worktree, and the worktree's removal left the whole tree dangling —
+    every gate of every session in that repo went red at once.
+
+    Returns ``(dangling, written_through)``:
+
+    - DANGLING-DEP-LINK: a link whose target does not exist (a loop counts:
+      ``exists`` is False for ELOOP too). Always a refusal: no legitimate
+      state has one, and nothing linked to it can work.
+    - WRITTEN-THROUGH-LINK: a link whose target still exists but sits under
+      a worktree root, i.e. the accident in progress, with the culprit's
+      path in the link. A warning by default and a refusal under
+      ``--strict``, like CROSS-TREE-LINK, because a registered sibling-link
+      session may point the farm at a worktree on purpose.
+    """
+    dangling: list[str] = []
+    written: list[str] = []
+    for source in scan_sources(main):
+        if os.path.basename(source) != "node_modules":
+            continue
+        for link in _dep_link_entries(source):
+            target = os.readlink(link)
+            rel = os.path.relpath(link, main)
+            if not os.path.exists(link):
+                dangling.append(f"{rel} -> {target}")
+                continue
+            real = os.path.realpath(link)
+            if any(real == p.rstrip(os.sep) or real.startswith(p.rstrip(os.sep) + os.sep)
+                   for p in WORKTREE_PREFIXES):
+                written.append(f"{rel} -> {target}")
+    return dangling, written
 
 
 def apply_links(
@@ -835,6 +918,23 @@ def cmd_verify(path: str, strict: bool = False) -> int:
         print(f"[wt-link] FINGERPRINT-DRIFT {path}: {d} — the shared cache "
               f"farm was re-installed since this worktree was linked; "
               f"node_modules may not match the recorded lockfiles", file=sys.stderr)
+    dangling, written_through = check_main_dep_links(main)
+    for d in dangling:
+        # always a refusal: every worktree of this repo runs on this farm
+        print(f"[wt-link] DANGLING-DEP-LINK {main}: {d} — a dependency link in "
+              f"the MAIN checkout resolves nowhere, so every worktree linked to "
+              f"it is broken; an install inside a symlinked worktree rewrote the "
+              f"shared surface. Repair in the main checkout: "
+              f"CI=true pnpm install --frozen-lockfile "
+              f"(_ledger/known-env-issues.md)", file=sys.stderr)
+    for w in written_through:
+        # warning by default; `--strict` upgrades it to a refusal
+        print(f"[wt-link] WRITTEN-THROUGH-LINK {main}: {w} — the main "
+              f"checkout's farm points into a worktree: an install ran inside a "
+              f"worktree whose node_modules are links to the main checkout; "
+              f"removing that worktree leaves this link dangling",
+              file=sys.stderr)
+    problems.extend(dangling)
     if in_place_install(path):
         # Legitimate forensic state (a real install inside the worktree), so it
         # never changes the exit code — not even under --strict. The real store
@@ -856,7 +956,7 @@ def cmd_verify(path: str, strict: bool = False) -> int:
         print(f"[wt-link] CROSS-TREE-LINK {path}: {c} — pnpm "
               f"verify-deps-before-run rewrote it; the worktree's gates run on "
               f"the main checkout's farm", file=sys.stderr)
-    if problems or (strict and (drifts or crosses)):
+    if problems or (strict and (drifts or crosses or written_through)):
         for p in problems:
             print(f"[wt-link] VERIFY-FAIL {path}: {p}", file=sys.stderr)
         if strict and drifts:
@@ -865,6 +965,9 @@ def cmd_verify(path: str, strict: bool = False) -> int:
         if strict and crosses:
             print(f"[wt-link] VERIFY-FAIL {path}: {len(crosses)} CROSS-TREE-LINK "
                   f"line(s) under --strict", file=sys.stderr)
+        if strict and written_through:
+            print(f"[wt-link] VERIFY-FAIL {path}: {len(written_through)} "
+                  f"WRITTEN-THROUGH-LINK line(s) under --strict", file=sys.stderr)
         return 1
     print(f"[wt-link] OK {path}: {total} cache link(s) verified against {main}")
     return 0
@@ -1415,6 +1518,74 @@ def cmd_selftest() -> int:
         check(rc == 0 and "FINGERPRINT-DRIFT" in se.getvalue()
               and "Cargo.lock" in se.getvalue(),
               f"drift verify rc={rc} err={se.getvalue()!r}")
+
+        # 15: the MAIN checkout's own dependency links (2026-12-12). verify
+        # stops at the hop it owns, so a farm that an install inside a
+        # symlinked worktree rewrote used to verify OK with every link
+        # inside it dangling (easy-hydro-erp 2026-12-04, shittim-chest
+        # 2026-12-12).
+        scope = os.path.join(main, "packages", "webui", "node_modules",
+                              "@celestia-island")
+        os.makedirs(scope, exist_ok=True)
+        os.symlink(os.path.join(main, "node_modules", ".pnpm", "x.tgz"),
+                   os.path.join(scope, "ok"))
+        with redirect_stdout(io.StringIO()) as so, redirect_stderr(io.StringIO()) as se:
+            rc = cmd_verify(wt)
+        check(rc == 0 and "DEP-LINK" not in se.getvalue()
+              and "cache link(s) verified" in so.getvalue(),
+              f"a healthy farm must verify clean: rc={rc} err={se.getvalue()!r}")
+
+        # MUT:dangling-refusal — dropping the `problems.extend(dangling)` in
+        # cmd_verify reds the next check (rc stays 0 with a dangling link).
+        gone = os.path.join(scope, "gone")
+        os.symlink(os.path.join(run, "removed-worktree", "node_modules", ".pnpm", "x"),
+                   gone)
+        with redirect_stdout(io.StringIO()) as _so, redirect_stderr(io.StringIO()) as se:
+            rc = cmd_verify(wt)
+        err = se.getvalue()
+        check(rc == 1 and "DANGLING-DEP-LINK" in err and "VERIFY-FAIL" in err
+              and os.path.join("packages", "webui", "node_modules",
+                               "@celestia-island", "gone") in err,
+              f"a dangling farm link must refuse: rc={rc} err={err!r}")
+
+        # a dangling shim link under .bin is the same disease
+        bin_dir = os.path.join(main, "node_modules", ".bin")
+        os.makedirs(bin_dir, exist_ok=True)
+        dead_shim = os.path.join(bin_dir, "dead-shim")
+        os.symlink(os.path.join(run, "nowhere", "shim"), dead_shim)
+        with redirect_stdout(io.StringIO()) as _so, redirect_stderr(io.StringIO()) as se:
+            rc = cmd_verify(wt)
+        check(rc == 1 and os.path.join(".bin", "dead-shim") in se.getvalue(),
+              f"a dangling .bin link must refuse: rc={rc} err={se.getvalue()!r}")
+        os.remove(dead_shim)
+        os.remove(gone)
+        with redirect_stdout(io.StringIO()) as _so, redirect_stderr(io.StringIO()) as se:
+            rc = cmd_verify(wt)
+        check(rc == 0 and "DANGLING-DEP-LINK" not in se.getvalue(),
+              f"repairing the links must restore rc 0: rc={rc} err={se.getvalue()!r}")
+
+        # written-through: the target still exists but sits under a worktree
+        # root (the fixture's patched PREFIX) — warn by default, refuse strict
+        other = os.path.join(run, "base", "mainrepo", "slug-other",
+                             "node_modules", ".pnpm", "y")
+        os.makedirs(other, exist_ok=True)
+        through = os.path.join(scope, "through")
+        os.symlink(other, through)
+        with redirect_stdout(io.StringIO()) as _so, redirect_stderr(io.StringIO()) as se:
+            rc = cmd_verify(wt)
+        check(rc == 0 and "WRITTEN-THROUGH-LINK" in se.getvalue()
+              and "cache link(s) verified" in _so.getvalue(),
+              f"a worktree-pointing link warns and keeps rc 0: rc={rc} err={se.getvalue()!r}")
+        with redirect_stdout(io.StringIO()) as _so, redirect_stderr(io.StringIO()) as se:
+            rc = cmd_verify(wt, strict=True)
+        check(rc == 1 and "WRITTEN-THROUGH-LINK" in se.getvalue()
+              and "VERIFY-FAIL" in se.getvalue(),
+              f"--strict must refuse a worktree-pointing link: rc={rc} err={se.getvalue()!r}")
+        os.remove(through)
+        with redirect_stdout(io.StringIO()) as _so, redirect_stderr(io.StringIO()) as se:
+            rc = cmd_verify(wt, strict=True)
+        check(rc == 0 and "DEP-LINK" not in se.getvalue(),
+              f"a clean farm verifies under --strict: rc={rc} err={se.getvalue()!r}")
     finally:
         PREFIX, MAIN_ROOT, WORKTREE_SEPS, LOCK_DIR, WORKTREE_PREFIXES = saved
         assert run.startswith(os.path.join(saved[0], "zz-selftest-wtlink")), run
