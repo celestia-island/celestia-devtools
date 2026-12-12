@@ -30,7 +30,9 @@ Rules
     is the baseline, otherwise the majority version among non-``private``
     (publishable) packages wins.  Any ``package.json`` whose ``version`` differs
     is DRIFT — ``private: true`` packages are included in the comparison (their
-    versions must still agree).
+    versions must still agree).  The root package-lock.json's workspace
+    entries are compared against their own manifests too (2026-12-12): a lock
+    entry is the fifth copy of the version and no release step rewrites it.
 3.  **python track (2026-10-25, structural audit SR-21)** — Python
     distributions had no gate at all: ``verify-versions`` reported ``ok: true``
     with ``cargo_base=null`` / ``npm_base=null`` for the whole Python half of
@@ -98,7 +100,7 @@ Rules
     suggestion) plus baseline errors; exit 1 when drift is present **or** a
     baseline cannot be resolved, exit 0 otherwise.  ``--json`` emits the same
     report as machine-readable JSON (one block per track: ``cargo``, ``npm``,
-    ``python``).
+    ``npm-lock``, ``python``, ``cross``).
 
 Usage::
 
@@ -176,7 +178,7 @@ class verify_result:
         def _drift_dict(track: str) -> List[dict]:
             return [{"package": d.package, "actual": d.actual, "expected": d.expected, "suggestion": d.suggestion}for d in self.drifts if d.track == track]
 
-        return {"repo": self.repo, "cargo": {"base": self.cargo_base, "drifts": _drift_dict("cargo")}, "npm": {"base": self.npm_base, "drifts": _drift_dict("npm")}, "python": {"base": self.python_base, "drifts": _drift_dict("python")}, "cross": {"declared": self.cross_declared, "drifts": _drift_dict("cross")}, "errors": list(self.errors)}
+        return {"repo": self.repo, "cargo": {"base": self.cargo_base, "drifts": _drift_dict("cargo")}, "npm": {"base": self.npm_base, "drifts": _drift_dict("npm")}, "python": {"base": self.python_base, "drifts": _drift_dict("python")}, "cross": {"declared": self.cross_declared, "drifts": _drift_dict("cross")}, "npm-lock": {"drifts": _drift_dict("npm-lock")}, "errors": list(self.errors)}
 
 # ── Manifest helpers ─────────────────────────────────────────────────────────
 
@@ -841,6 +843,92 @@ def _cargo_root_drifts(repo: Path, base: str, errors: List[str] | None = None) -
 
     return [drift(track = "cargo", package = ".", actual = declared, expected = base, suggestion = "root manifest version diverged from the [track] cargo pin — " "bump the pin in .versions.toml in the same release commit")]
 
+def collect_npm_lock_drifts(repo: Path, exempt: set[str], errors: List[str] | None = None) -> List[drift]:
+    """Workspace entries of the root package-lock.json vs their manifests.
+
+    A workspace member's package.json version is copied into the lock's
+    packages/<path> table when npm writes it, and nothing rewrites it when the
+    manifest is bumped by hand. npm install --package-lock-only silently
+    REWRITES a stale entry instead of failing, and no lane runs npm ci, so a
+    release that bumps the manifest without the lock leaves the tracked lock
+    misdocumenting the shipped version for as long as nobody looks (tairitsu:
+    four releases, then two more after the one-line refresh in #208). This
+    compares each workspace entry that has a manifest on disk against that
+    manifest.
+
+    Skipped when there is no root lock, or when it has no packages table
+    (lockfileVersion 1 keeps its versions under dependencies, which this
+    track does not read yet): a missing file is not a pass, and neither is
+    a file we cannot interpret. An unparseable, non-object or
+    duplicate-key lock is recorded in errors (fail-closed). Entries under
+    any node_modules/ directory -- at the root or nested under a workspace
+    -- are skipped: they carry registry versions, not the workspace
+    version."""
+    # Through _load_json, not a raw json.loads: it fails closed on a
+    # non-object top level AND detects duplicate keys -- a lock listing
+    # packages/<x> twice is exactly the shape this module exists to catch.
+    lock, reason = _load_json(repo / "package-lock.json")
+
+    if lock is None:
+        if (reason is not None) and (errors is not None):
+            errors.append(f"package-lock.json is {reason}")
+
+        return []
+
+    packages = lock.get("packages")
+
+    if not isinstance(packages, dict):
+        return []
+
+    out: List[drift] = []
+
+    for path, entry in packages.items():
+        if not path or not isinstance(entry, dict):
+            continue
+
+        # Any skipped directory ANYWHERE in the path: a lock lists nested
+        # node_modules under packages/<x>/ too, and those carry registry
+        # versions that have nothing to do with the workspace version.
+        if _SKIP_DIRS.intersection(path.split("/")):
+            continue
+
+        if _is_exempt(path, exempt):
+            continue
+
+        manifest_path = repo / path / "package.json"
+
+        # npm never writes a key that escapes the repo; refuse to compare a
+        # manifest it did not name even if a hand-edited lock has `../out`.
+        if not manifest_path.resolve().is_relative_to(repo.resolve()):
+            continue
+
+        if not manifest_path.is_file():
+            continue
+
+        # Through _load_json like the lock above, so the SAME file gets the
+        # SAME diagnosis on this track as on the npm track (rvdtlc: a raw
+        # json.loads raised out of verify() on a non-object manifest while
+        # the npm track reported it, and --json produced nothing at all).
+        manifest, reason = _load_json(manifest_path)
+
+        if manifest is None:
+            if (reason is not None) and (errors is not None):
+                # names the lock entry so the npm track's own line for the
+                # same broken file is not a verbatim duplicate
+                errors.append(f"{path}/package.json unparseable, its lock entry unchecked: {reason}")
+
+            continue
+
+        locked = entry.get("version")
+        declared = manifest.get("version")
+
+        if (locked is None) or (declared is None) or (locked == declared):
+            continue
+
+        out.append(drift(track = "npm-lock", package = path, actual = str(locked), expected = str(declared), suggestion = "run npm install --package-lock-only --ignore-scripts and commit the lock"))
+
+    return out
+
 def verify(repo: Path) -> verify_result:
     """Run the whole detection and return a :class:`VerifyResult`."""
     repo = repo.resolve()
@@ -883,6 +971,7 @@ def verify(repo: Path) -> verify_result:
         drifts.extend(_cargo_root_drifts(repo, cargo_base, errors))
 
     drifts.extend(collect_npm_drifts(repo, npm_base, exempt.get("npm", set()), errors, publishable_only = npm_baseline_source(repo, npm_override) == "majority"))
+    drifts.extend(collect_npm_lock_drifts(repo, exempt.get("npm", set()), errors))
     drifts.extend(collect_python_drifts(repo, python_base, exempt.get("python", set()), errors))
 
     if (python_override is not None) and (python_base is not None):

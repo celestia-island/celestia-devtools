@@ -707,3 +707,151 @@ def test_drifting_key_no_longer_swallows_later_key_diagnostics(tmp_path, capsys)
     assert rc == 1
     assert payload["cross"]["drifts"], "the lockstep drift must still fire"
     assert any("cargo_mpm" in err for err in payload["errors"]), "the unknown-key diagnostic must survive the drift"
+
+# --- npm-lock track (2026-12-12): the fifth copy of the workspace version ---
+def _write_lock_repo(tmp_path, lock_entry_version, manifest_version):
+    (tmp_path / "package.json").write_text('{"name": "root", "private": true, "workspaces": ["packages/glue"]}', encoding = "utf-8")
+    (tmp_path / ".versions.toml").write_text('[track]\ncargo = "0.6.7"\nnpm = "0.6.7"\n', encoding = "utf-8")
+    glue = tmp_path / "packages" / "glue"
+    glue.mkdir(parents = True)
+    (glue / "package.json").write_text('{"name": "@x/glue", "version": "%s", "devDependencies": {"esbuild": "^0.28"}}' % manifest_version, encoding = "utf-8")
+    lock = {"name": "root", "lockfileVersion": 3, "packages": {"": {"name": "root"}, "packages/glue": {"name": "@x/glue", "version": lock_entry_version, "devDependencies": {"esbuild": "^0.28"}}, "node_modules/@x/glue": {"resolved": "packages/glue", "link": True}}}
+    (tmp_path / "package-lock.json").write_text(json.dumps(lock), encoding = "utf-8")
+    # a sibling manifest at the track baseline so the npm track itself is clean
+    (tmp_path / "packages" / "web").mkdir()
+    (tmp_path / "packages" / "web" / "package.json").write_text('{"name": "@x/web", "version": "0.6.7"}', encoding = "utf-8")
+
+def test_npm_lock_stale_workspace_entry_is_drift(tmp_path):
+    # MUT: npm-lock-stale -- a lock entry left behind by a hand bump reds here.
+    _write_lock_repo(tmp_path, lock_entry_version = "0.6.5", manifest_version = "0.6.7")
+    result = verify(tmp_path)
+    hits = [d for d in result.drifts if d.track == "npm-lock"]
+    assert len(hits) == 1, result
+    assert hits[0].package == "packages/glue"
+    assert (hits[0].actual == "0.6.5") and (hits[0].expected == "0.6.7")
+
+def test_npm_lock_in_sync_is_clean(tmp_path):
+    _write_lock_repo(tmp_path, lock_entry_version = "0.6.7", manifest_version = "0.6.7")
+    # A versionless lock entry (npm writes none for some link/alias shapes)
+    # against a versioned manifest is not a drift: there is nothing to
+    # compare. (rvdtla P5: the `is None` half of the guard was unpinned --
+    # two rounds in a row because a scripted replace missed py-style's
+    # `=` spacing.)
+    # MUT: npm-lock-versionless -- comparing a missing version as a string
+    # reds this.
+    lock = json.loads((tmp_path / "package-lock.json").read_text(encoding = "utf-8"))
+    lock["packages"]["packages/alias"] = {"name": "@x/alias"}
+    (tmp_path / "packages" / "alias").mkdir()
+    (tmp_path / "packages" / "alias" / "package.json").write_text('{"name": "@x/alias", "version": "1.0.0"}', encoding = "utf-8")
+    # ...and the mirror case: a VERSIONED lock entry against a manifest with
+    # no version. npm writes no version for some link/alias members, so this
+    # is reachable; without the `declared is None` half of the guard the gate
+    # reports `actual=0.6.7 expected=None` (rvdtlc R2, verified on the CLI).
+    lock["packages"]["packages/link"] = {"version": "2.0.0"}
+    (tmp_path / "packages" / "link").mkdir()
+    (tmp_path / "packages" / "link" / "package.json").write_text('{"name": "@x/link"}', encoding = "utf-8")
+    (tmp_path / "package-lock.json").write_text(json.dumps(lock), encoding = "utf-8")
+    result = verify(tmp_path)
+    assert not [d for d in result.drifts if d.track == "npm-lock"], result
+
+def test_npm_lock_absent_is_skipped_not_green(tmp_path):
+    # No root lock: the evidence does not exist. The track adds nothing and
+    # records no error -- a missing file is neither a drift nor a pass.
+    _write_lock_repo(tmp_path, lock_entry_version = "0.6.5", manifest_version = "0.6.7")
+    (tmp_path / "package-lock.json").unlink()
+    result = verify(tmp_path)
+    assert not [d for d in result.drifts if d.track == "npm-lock"], result
+
+def test_npm_lock_unparseable_is_fail_closed(tmp_path):
+    # MUT: npm-lock-fail-closed -- swallowing the parse error reds this.
+    _write_lock_repo(tmp_path, lock_entry_version = "0.6.5", manifest_version = "0.6.7")
+    (tmp_path / "package-lock.json").write_text("{not json", encoding = "utf-8")
+    result = verify(tmp_path)
+    # _load_json's wording (type + message), the same as every other track.
+    assert any("package-lock.json is JSONDecodeError" in e for e in result.errors), result
+
+def test_npm_lock_exempt_path_is_honoured(tmp_path):
+    _write_lock_repo(tmp_path, lock_entry_version = "0.6.5", manifest_version = "0.6.7")
+    (tmp_path / ".versions.toml").write_text('[track]\ncargo = "0.6.7"\nnpm = "0.6.7"\n\n[exempt.npm]\n"packages/glue" = "independent line"\n', encoding = "utf-8")
+    result = verify(tmp_path)
+    assert not [d for d in result.drifts if d.track == "npm-lock"], result
+
+def test_npm_lock_nested_node_modules_entries_are_skipped(tmp_path):
+    # A lock lists packages/<x>/node_modules/<dep> too (tairitsu's has 13);
+    # those carry registry versions unrelated to the workspace version. An
+    # "installed" fixture puts a manifest under one so the skip is observable.
+    _write_lock_repo(tmp_path, lock_entry_version = "0.6.7", manifest_version = "0.6.7")
+    dep = tmp_path / "packages" / "glue" / "node_modules" / "minimatch"
+    dep.mkdir(parents = True)
+    (dep / "package.json").write_text('{"name": "minimatch", "version": "9.0.0"}', encoding = "utf-8")
+    lock = json.loads((tmp_path / "package-lock.json").read_text(encoding = "utf-8"))
+    lock["packages"]["packages/glue/node_modules/minimatch"] = {"version": "11.0.9"}
+    (tmp_path / "package-lock.json").write_text(json.dumps(lock), encoding = "utf-8")
+    result = verify(tmp_path)
+    # MUT: npm-lock-skip-dirs -- a bare startswith("node_modules/") reds this.
+    assert not [d for d in result.drifts if d.track == "npm-lock"], result
+
+def test_npm_lock_honours_glob_exemptions_like_every_other_track(tmp_path):
+    # Rules: every exemption key may be a shell glob. The npm track accepts
+    # packages/vendor/*; so must this one.
+    _write_lock_repo(tmp_path, lock_entry_version = "0.6.5", manifest_version = "0.6.7")
+    (tmp_path / ".versions.toml").write_text('[track]\ncargo = "0.6.7"\nnpm = "0.6.7"\n\n[exempt.npm]\n"packages/gl*" = "vendored line"\n', encoding = "utf-8")
+    result = verify(tmp_path)
+    # MUT: npm-lock-exempt-glob -- an exact-set lookup reds this.
+    assert not [d for d in result.drifts if d.track == "npm-lock"], result
+
+def test_npm_lock_drifts_reach_the_json_contract(tmp_path):
+    # --json promises one block per track; a consumer must be able to see WHY
+    # ok is false (rvdtlc: the block was missing entirely).
+    _write_lock_repo(tmp_path, lock_entry_version = "0.6.5", manifest_version = "0.6.7")
+    result = verify(tmp_path)
+    # MUT: npm-lock-json -- dropping the "npm-lock" key from to_dict reds this.
+    assert result.to_dict()["npm-lock"]["drifts"][0]["package"] == "packages/glue"
+
+def test_npm_lock_non_object_lock_is_fail_closed(tmp_path):
+    # npm writes lockfileVersion last; a torn file can be valid JSON that is
+    # not an object. Every other stage is hardened against that; so is this.
+    _write_lock_repo(tmp_path, lock_entry_version = "0.6.7", manifest_version = "0.6.7")
+    (tmp_path / "package-lock.json").write_text("null", encoding = "utf-8")
+    result = verify(tmp_path)
+    # MUT: npm-lock-non-object -- a raw json.loads + .get raises out of
+    # verify() here instead of recording the reason.
+    assert any("package-lock.json is" in e for e in result.errors), result
+
+def test_npm_lock_duplicate_keys_are_fail_closed(tmp_path):
+    # A lock that lists packages/<x> twice is the shape this module was built
+    # after (the 2026-10-03 duplicate-version-key incident); a plain
+    # json.loads silently keeps the last one.
+    _write_lock_repo(tmp_path, lock_entry_version = "0.6.7", manifest_version = "0.6.7")
+    (tmp_path / "package-lock.json").write_text('{"lockfileVersion": 3, "packages": {"packages/glue": {"version": "0.6.7"}, "packages/glue": {"version": "0.6.5"}}}', encoding = "utf-8")
+    result = verify(tmp_path)
+    # MUT: npm-lock-duplicate-keys -- replacing _load_json with json.loads
+    # leaves errors empty and the gate green.
+    assert any("duplicate" in e.lower() for e in result.errors), result
+
+def test_npm_lock_key_escaping_the_repo_is_not_compared(tmp_path):
+    # npm never writes such a key; a hand-edited one must not make the gate
+    # read a manifest the lock did not name.
+    _write_lock_repo(tmp_path, lock_entry_version = "0.6.7", manifest_version = "0.6.7")
+    lock = json.loads((tmp_path / "package-lock.json").read_text(encoding = "utf-8"))
+    lock["packages"]["../outside"] = {"version": "0.0.1"}
+    (tmp_path / "package-lock.json").write_text(json.dumps(lock), encoding = "utf-8")
+    outside = tmp_path.parent / "outside"
+    outside.mkdir(exist_ok = True)
+    (outside / "package.json").write_text('{"name": "outside", "version": "9.9.9"}', encoding = "utf-8")
+    result = verify(tmp_path)
+    assert not [d for d in result.drifts if d.package == "../outside"], result
+
+def test_npm_lock_non_object_member_manifest_fails_closed(tmp_path):
+    # The same file must get the same diagnosis on both tracks: the npm
+    # track reported a non-object package.json, this one raised out of
+    # verify() and --json emitted nothing (rvdtlc S1).
+    _write_lock_repo(tmp_path, lock_entry_version = "0.6.7", manifest_version = "0.6.7")
+    (tmp_path / "packages" / "glue" / "package.json").write_text("null", encoding = "utf-8")
+    result = verify(tmp_path)
+    # MUT: npm-lock-manifest-load -- a raw json.loads on the manifest raises
+    # AttributeError here instead of recording the reason.
+    # ...and says which track it came from, so the npm track's own line for
+    # the same broken file is not a verbatim duplicate.
+    assert any("packages/glue/package.json unparseable, its lock entry unchecked" in e for e in result.errors), result
+    assert result.to_dict()["npm-lock"]["drifts"] == []
