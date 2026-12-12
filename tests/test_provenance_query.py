@@ -2,6 +2,7 @@
 from __future__ import annotations
 import inspect
 import json
+import re
 import subprocess
 from celestia_devtools.deploy import provenance as p
 from celestia_devtools.deploy.provenance import _render, parse_node, service_record
@@ -249,3 +250,24 @@ def test_collect_dials_the_node_with_a_real_budget_and_reads_its_lines(monkeypat
     # Without captured output the result's stdout is None and parsing dies on
     # the first node. MUT:collect-uncaptured-output
     assert kw["capture_output"] is True
+
+def test_a_failed_ssh_call_is_reported_not_swallowed(monkeypatch, capsys) -> None:
+    # MUT:collect-ignores-ssh-exit: a non-zero ssh exit means the node did not
+    # answer; the error goes to stderr and the row is absent, not invented.
+    def failed(argv, **kw):
+        return subprocess.CompletedProcess(argv, 255, "", "ssh: connect to host x: Connection refused")
+
+    monkeypatch.setattr(p.subprocess, 'run', failed)
+    monkeypatch.setenv('NODE_5_HOST', 'h')
+    monkeypatch.setenv('NODE_5_USER', 'u')
+
+    assert p.collect("5") == []
+    assert "Connection refused" in capsys.readouterr().err
+
+def test_the_pid_match_is_exact_and_a_broken_inner_body_is_no_answer() -> None:
+    # MUT:remote-pid-prefix-match: `pid=12,` must not also match pid=123. The
+    # comma is what makes it exact; the stub feeds two listeners to catch it.
+    # MUT:inner-body-broken-json: a body that is not JSON is no answer, not a crash.
+    assert re.search(r"pid=\$pid,", p.REMOTE), "the pid match must end at the comma"
+    line = json.dumps({"unit": "x.service", "port": "1", "body": "[not json"})
+    assert [r.kind for r in parse_node(line)] == ["none"]
