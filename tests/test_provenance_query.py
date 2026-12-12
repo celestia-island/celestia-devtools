@@ -353,4 +353,5 @@ def test_a_silent_fleet_still_lays_out_as_a_table() -> None:
     assert all(line.index('(no answer)') == col for line in rows), text
     # And the next column does not slide under it: the width is sized from
     # the label, so the heading's 'built' sits past every row's label.
+    # MUT:no-answer-label-dropped
     assert all((line.index('(no answer)') + len('(no answer)')) <= built_col for line in rows), text
