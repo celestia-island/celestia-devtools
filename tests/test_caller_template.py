@@ -130,6 +130,7 @@ class test_pre_l183_render_matches_the_fleet:
         2026-12-12 regression: advancing the anchor silently emptied this
         guard while the suite stayed green).
         """
+
         # MUT: legacy-variant-narrowed -- matching the legacy table only at the
         # current pin and master reds this; on the real fleet it turns 20
         # files from a warning into a hard error and 4 more into drifted.
@@ -678,3 +679,57 @@ def test_short_hex_ref_is_rejected_with_the_fix_in_the_message(monkeypatch, tmp_
     monkeypatch.setattr("sys.argv", ["init", "--with-workflows", "--ref", "0123456"])
     assert init.main() == 2
     assert not (tmp_path / ".github" / "workflows").exists()
+
+class test_carry_over_inputs:
+    """`--force` keeps the `with:` inputs a repository added beyond the template's.
+
+    The 2026-12-12 anchor wave regenerated 42 repositories; 0721's
+    `runner: '[\"ubuntu-latest\"]'` on verify-versions (#20: the hosted lane,
+    so the trunk check cannot sit unseen on a busy farm) lived only in the
+    file and was erased -- restored by hand afterwards. A survey after the
+    wave found those two keys are the ONLY repo-specific inputs in the fleet,
+    so this is the whole shape.
+    """
+
+    def _regen(self, tmp_path, existing_extra, filename = "verify-versions.yml"):
+        wf = tmp_path / ".github" / "workflows"
+        wf.mkdir(parents = True)
+        target = wf / filename
+        target.write_text(existing_extra, encoding = "utf-8")
+        _ensure_workflows(tmp_path, force = True, gates = ("verify",), ref = PINNED_DEVTOOLS_REF)
+        return target.read_text(encoding = "utf-8")
+
+    def test_a_repo_specific_input_survives_regeneration(self, tmp_path):
+        canonical = render_caller(TEMPLATE_SOURCES["verify-versions.yml"], PINNED_DEVTOOLS_REF)
+        existing = canonical + "      runner: '[\"ubuntu-latest\"]'\n"
+        out = self._regen(tmp_path, existing)
+        assert "      runner: '[\"ubuntu-latest\"]'\n" in out, out
+        # ...and nothing else about the caller moved: strip the carried line
+        # and the bytes are the template's.
+        # MUT: carry-over-dropped -- writing the template unconditionally reds this.
+        assert out.replace("      runner: '[\"ubuntu-latest\"]'\n", "") == canonical
+
+    def test_a_templated_key_is_never_carried(self, tmp_path):
+        # A stale value for a key the template renders would silently undo the
+        # regeneration (an old devtools-ref is exactly the bug the pin exists
+        # to prevent). The template wins.
+        canonical = render_caller(TEMPLATE_SOURCES["verify-versions.yml"], "v2099.1")
+        out = self._regen(tmp_path, canonical)
+        # MUT: carry-over-overreaches -- carrying templated keys too reds this.
+        assert ("v2099.1" not in out) and (PINNED_DEVTOOLS_REF in out)
+
+    def test_a_fresh_caller_is_untouched(self, tmp_path):
+        # Nothing on disk means nothing to carry: byte-identical to the template.
+        wf = tmp_path / ".github" / "workflows"
+        wf.mkdir(parents = True)
+        _ensure_workflows(tmp_path, force = True, gates = ("verify",), ref = PINNED_DEVTOOLS_REF)
+        # MUT: carry-on-fresh -- splicing anything into a fresh caller reds this.
+        assert (wf / "verify-versions.yml").read_text(encoding = "utf-8") == render_caller(TEMPLATE_SOURCES["verify-versions.yml"], PINNED_DEVTOOLS_REF)
+
+    def test_comment_on_the_carried_line_is_kept(self, tmp_path):
+        # The comment is the reason the input exists; a YAML round-trip would
+        # drop it, which is why this is line-based.
+        canonical = render_caller(TEMPLATE_SOURCES["verify-versions.yml"], PINNED_DEVTOOLS_REF)
+        existing = canonical + "      runner: '[\"ubuntu-latest\"]' # hosted lane (#20)\n"
+        out = self._regen(tmp_path, existing)
+        assert "# hosted lane (#20)" in out, out

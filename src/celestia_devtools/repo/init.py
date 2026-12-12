@@ -759,7 +759,7 @@ LEGACY_TEMPLATE_VARIANTS: dict[str, tuple[str, ...]] = {
     _T_COMMIT_LINT: (_T_COMMIT_LINT_PRE_L183,),
     _T_PR_TITLE_CHECK: (_T_PR_TITLE_CHECK_PRE_L183,),
     _T_P0_GATE: (_T_P0_GATE_PRE_L183,),
-    _T_CNB_OVERFLOW: (_T_CNB_OVERFLOW_PRE_L183,),
+    _T_CNB_OVERFLOW: (_T_CNB_OVERFLOW_PRE_L183,)
 }
 
 #: The three callers every repository needs, in generation order. Both the
@@ -1147,6 +1147,65 @@ def _justfile_shadow_problems(repo_root: Path) -> list[str]:
 
     return problems
 
+#: A key under a caller's top-level job `with:` block (6-space indent).
+#: A key under a caller's top-level job `with:` block (6-space indent). MULTILINE:
+#: the block is located line by line over the whole file, so `^` must anchor
+#: at every line, not only the first (without it findall saw nothing and every
+#: key read as repo-specific, duplicating the template's).
+_WITH_KEY_RE = re.compile(r"^      ([A-Za-z_][A-Za-z0-9_-]*):", re.MULTILINE)
+
+def _carry_over_inputs(existing: str, rendered: str) -> str:
+    """Re-append the `with:` inputs an existing caller carries beyond the template's.
+
+    A caller's `with:` block mixes two kinds of keys. The template's own
+    (`devtools-ref`, and for the lint callers `runner` / `lane` / `pr`) are
+    rendered from :data:`TEMPLATE_SOURCES` and follow the template. The rest
+    are THIS repository's opt-in choices: `verify-versions`' `runner:` on
+    0721 (#20: the hosted lane, so the trunk check cannot sit unseen on a
+    busy farm), `cnb-overflow-lane`'s `task` / `queue_threshold` /
+    `poll_minutes`, which differ per repo. Those lived only in the file, so
+    `--force` erased them on every regeneration (the 2026-12-12 anchor wave
+    did exactly that; 0721 was restored by hand).
+
+    Line-based, not YAML: a parse-and-dump would drop the comments that
+    explain each choice and reorder the keys. A key the template renders is
+    NEVER carried over (the template wins). A carried line keeps its text,
+    comment included, and goes after the last templated key. Nothing is
+    carried from a block that continues with a non-key line (a multi-line
+    value) -- that is not a shape the callers use, and guessing at it could
+    splice half an expression.
+    """
+    rendered_keys = set(_WITH_KEY_RE.findall(rendered))
+    carried = []
+    in_with = False
+
+    for line in existing.splitlines():
+        if line == "    with:":
+            in_with = True
+            continue
+
+        if not in_with:
+            continue
+
+        if line.startswith("      ") and not line.startswith("        "):
+            m = _WITH_KEY_RE.match(line)
+
+            if m and (m.group(1) not in rendered_keys):
+                carried.append(line)
+
+            continue
+
+        if line.strip() and not line.lstrip().startswith("#"):
+            in_with = False
+
+    if not carried:
+        return rendered
+
+    out = rendered.rstrip("\n").splitlines()
+    last = max(i for i, l in enumerate(out) if _WITH_KEY_RE.match(l))
+    out[last + 1 : last + 1] = carried
+    return "\n".join(out) + "\n"
+
 def _ensure_workflows(repo_root: Path, *, force: bool = False, gates: tuple[str, ...] = (), ref: str = PINNED_DEVTOOLS_REF) -> None:
     workflows_dir = repo_root / ".github" / "workflows"
     workflows_dir.mkdir(parents = True, exist_ok = True)
@@ -1170,6 +1229,12 @@ def _ensure_workflows(repo_root: Path, *, force: bool = False, gates: tuple[str,
             if alias is not None:
                 logger.warn(f"{filename} not generated: {alias.name} already carries the " f"canonical caller — rename it to {filename} instead " "(generating would install a second caller for the same check)")
                 continue
+
+        # A regenerated caller keeps the `with:` inputs this repository
+        # added beyond the template's (see _carry_over_inputs); a fresh one
+        # has nothing to carry.
+        if target.exists():
+            template = _carry_over_inputs(target.read_text(encoding = "utf-8"), template)
 
         # write_bytes, not write_text: the generated callers are pinned
         # byte-for-byte across the fleet, and write_text's default
