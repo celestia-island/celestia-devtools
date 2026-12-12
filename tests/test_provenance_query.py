@@ -246,3 +246,6 @@ def test_collect_dials_the_node_with_a_real_budget_and_reads_its_lines(monkeypat
     # one-second ConnectTimeout fails on a slow handshake before the real
     # budget ever applies. MUT:collect-connect-timeout-one-second
     assert "ConnectTimeout=10" in argv, argv
+    # Without captured output the result's stdout is None and parsing dies on
+    # the first node. MUT:collect-uncaptured-output
+    assert kw["capture_output"] is True
