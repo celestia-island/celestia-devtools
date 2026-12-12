@@ -74,8 +74,9 @@ Checks (any failure → rc 1, merge refused):
     prose), and the artifact gate (WIT vs bindings).
 
 Merge (``merge`` subcommand): checks run and, only if they pass, the squash is
-issued **without an explicit subject** so the server derives ``<title> (#N)``
-from the validated title.  The merge commit's subject is then read back:
+issued with ``commit_title`` **pinned** to the validated title (normalised, plus
+`` (#N)``) so the server cannot derive a different subject from the PR's
+commits.  The merge commit's subject is then read back:
 
 *  subject matches → rc 0;
 *  mismatch → rc 2 (the caller owns the sticky pollution alert);
@@ -346,21 +347,41 @@ def _zwj_splitter() -> "re.Pattern[str] | None":
 
     return _ZWJ_SPLIT_RE
 
-def _normalise_title(title: str) -> str:
-    """Strip zero-width noise, keeping whitelist ZWJ sequences intact.
+def _strip_invisible(title: str) -> str:
+    """Strip zero-width noise and edge whitespace, keeping whitelist ZWJ
+    sequences intact.
 
     Splitting on the whitelist sequences means the function needs no
     placeholder character, so it cannot be talked into fabricating an emoji
-    from something already in the title — the preconditions that bit the
+    from something already in the title -- the preconditions that bit the
     earlier sentinel design are gone rather than merely documented.
     """
     splitter = _zwj_splitter()
 
     if splitter is None:
-        return title.translate(_ZERO_WIDTH).translate(_ARABIC_INDIC).strip()
+        return title.translate(_ZERO_WIDTH).strip()
 
     pieces = splitter.split(title)
-    return "".join(piece if index % 2 else piece.translate(_ZERO_WIDTH).translate(_ARABIC_INDIC)for index, piece in enumerate(pieces)).strip()
+    return "".join(piece if index % 2 else piece.translate(_ZERO_WIDTH)for index, piece in enumerate(pieces)).strip()
+
+def _normalise_title(title: str) -> str:
+    """The form the title CHECKS run against: invisible noise stripped AND
+    eastern-arabic digits transliterated, so a numeral written in another
+    script is validated as the digits a reader sees."""
+    return _strip_invisible(title).translate(_ARABIC_INDIC)
+
+def _pin_title(title: str) -> str:
+    """The form the squash subject is PINNED to: invisible noise stripped,
+    content otherwise preserved.
+
+    Deliberately NOT _normalise_title. The digit transliteration there is a
+    CHECK convenience (a numeral cannot dodge a rule by being written in
+    another script), not an edit the gate may perform on the author's title:
+    pinning the transliterated form would ship a subject whose numerals
+    differ from the PR title the reviewer approved -- a silent rewrite, the
+    exact class this gate exists to prevent.
+    """
+    return _strip_invisible(title)
 
 def title_problems(title: str, *, allow_cjk: bool = False) -> list[str]:
     """PR-title problems beyond :func:`commit_msg.lint` (empty = compliant)."""
@@ -2264,15 +2285,40 @@ def _gate(repo: str, pr: int, expect_head: str | None, *, allow_cjk: bool, do_me
     # on the floor.  Thirty kotama merges lost their attribution that way
     # (#161..#191) before anyone read the resulting commit.  So the trailers
     # are read off the PR's commits and passed explicitly as the squash body.
-    # The subject is never set here: GitHub makes it "<title> (#N)" and the
-    # readback below asserts exactly that, so the title gate stays the only
-    # authority on what the squash is called.
     trailers = _pull_trailers(repo, pr, runner)
-    payload = {"merge_method": "squash", "sha": head}
+
+    # Pin the squash subject to the title the gate ACTUALLY VALIDATED. Without
+    # commit_title GitHub DERIVES the subject; under this organisation's
+    # squash_merge_commit_title=COMMIT_OR_PR_TITLE setting a single-commit PR
+    # (the normal shape after review amends) then lands its head commit's own
+    # subject, so a commit message that diverged from the PR title shipped
+    # verbatim. That is the pr-title-pollution family: ten markers in
+    # _alerts/log between probe-x (2026-11-20) and hikari #1900 (2026-12-12),
+    # across every observed cause — post-amend divergence (plana #634, hikari
+    # #1875/#1900), title-edit propagation races (ayane #36, kirino #228/#232,
+    # hikari #1654), and divergence at PR creation (hikari #1852: the lane
+    # committed one wording and titled the PR another). Pinning the validated
+    # title covers all three, including causes nobody diagnosed.
+    #
+    # The pinned string is _pin_title(title), NOT the raw title and NOT the
+    # check form: the checks lint the normalised form (zero-width stripped AND
+    # digits transliterated), but the pin must only strip what can never land
+    # in a subject (zero-width, edge whitespace) — it keeps the author's
+    # content otherwise, numerals included. The readback below compares
+    # against the SAME string, so a raw title that slipped through cannot
+    # self-certify.
+    #
+    # measured: dropping commit_title reds six payload assertions, pinning
+    # the raw title reds the zero-width test, and dropping the pin only on
+    # the trailer branch reds the trailer-path test.
+    pinned_title = f"{_pin_title(title)} (#{pr})"
+    payload = {"merge_method": "squash", "sha": head, "commit_title": pinned_title}
 
     if trailers:
-        # Body only: GitHub always prefixes the title ("<title> (#N)") itself,
-        # and a title inside commit_message came out twice on #332.
+        # Body only: the title travels in commit_title above. A title inside
+        # commit_message came out twice on #332, and with an explicit
+        # commit_title the server no longer supplies one — so the body must
+        # keep carrying trailers ONLY.
         payload["commit_message"] = "\n".join(trailers)
 
     status, merged, stderr = gh_api(
@@ -2305,7 +2351,7 @@ def _gate(repo: str, pr: int, expect_head: str | None, *, allow_cjk: bool, do_me
 
     print(f"✅ squash merged → {merged_sha[:12]}")
 
-    expected_subject = f"{title} (#{pr})"
+    expected_subject = pinned_title
     subject: str | None = None
     attempts = 0
 

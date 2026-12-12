@@ -568,7 +568,109 @@ class test_merge_write_shape:
         payload = json.loads(runner.inputs[0] or "{}")
         # `sha` pins the validated head server-side: a push between the GET and
         # the PUT must answer 409 instead of merging an unreviewed commit.
-        assert payload == {"merge_method": "squash", "sha": "a" * 40}, payload
+        # `commit_title` pins the landed subject to the gate-validated PR
+        # title server-side: a single-commit PR would otherwise land its head
+        # commit's own subject, and GitHub cannot be asked afterwards.
+        assert payload == {"merge_method": "squash", "sha": "a" * 40, "commit_title": f"{GOOD_TITLE} (#7)"}, payload
+
+    def test_a_zero_width_title_cannot_land_verbatim(self):
+        """The gate admits a title whose only defect is a leading ZWSP
+        (title_problems normalises before linting — see
+        test_leading_zwsp_is_stripped_not_fatal). Pinning the RAW title
+        would put that invisible character into master's subject and the
+        readback — comparing the same raw string — would certify it. The
+        pin must carry the NORMALISED title, i.e. what was validated.
+
+        measured: pinning the raw title instead of the normalised one reds
+        this test — the U+200B lands in the subject.
+        mutate: title-raw-strip
+        """
+        zwsp_title = "\u200b" + GOOD_TITLE
+        pr = dict(self._pr(), title = zwsp_title)
+        runner = _RecordingRunner([(200, pr), (200, {"merged": True, "sha": "c" * 40}), (200, {"commit": {"message": f"{GOOD_TITLE} (#7)"}})])
+        assert _gate("o/r", 7, "a" * 40, allow_cjk = False, do_merge = True, runner = runner) == 0
+        payload = json.loads(runner.inputs[0] or "{}")
+        assert "\u200b" not in payload["commit_title"], payload
+        assert payload["commit_title"] == f"{GOOD_TITLE} (#7)", payload
+
+    def test_the_pin_does_not_rewrite_the_authors_numerals(self):
+        """_normalise_title transliterates eastern-arabic digits so the CHECKS
+        can see the numeral a reader sees. Pinning that form would ship a
+        subject whose digits differ from the approved PR title -- a silent
+        rewrite. The pin strips invisible noise only.
+
+        measured: pinning the normalised (transliterated) form reds this
+        test -- the landed subject carries ASCII digits.
+        mutate: title-transliterate-on-pin
+        """
+        arabic = "✨ Ship the ٢٠٢٦ roadmap to the fleet."
+        pr = dict(self._pr(), title = arabic)
+        runner = _RecordingRunner([(200, pr), (200, {"merged": True, "sha": "c" * 40}), (200, {"commit": {"message": f"{arabic} (#7)"}})])
+        assert _gate("o/r", 7, "a" * 40, allow_cjk = False, do_merge = True, runner = runner) == 0
+        payload = json.loads(runner.inputs[0] or "{}")
+        assert "٢٠٢٦" in payload["commit_title"], payload
+        assert "2026" not in payload["commit_title"], payload
+
+    def test_the_pin_survives_the_trailer_path(self):
+        """The trailer branch is a SEPARATE payload build — the one the
+        family's incident shape actually takes (single commit + review
+        amend + Co-authored-by). A pin that only lands on the no-trailer
+        branch would leave every attributed merge deriving its subject
+        again.
+
+        measured: dropping commit_title from the trailer branch reds this
+        test on the missing key while the rest of the suite stays green.
+        mutate: title-unpinned-on-trailers
+        """
+        commits = [{"commit": {"message": "🛡️ An amended head subject.\n\nCo-authored-by: demiurge <d@x>"}}]
+        runner = _RecordingRunner(
+            [(200, self._pr()), (200, {"merged": True, "sha": "c" * 40}), (200, {"commit": {"message": f"{GOOD_TITLE} (#7)"}})],
+            commits = commits,
+        )
+        assert _gate("o/r", 7, "a" * 40, allow_cjk = False, do_merge = True, runner = runner) == 0
+        payload = json.loads(runner.inputs[0] or "{}")
+        assert payload["commit_title"] == f"{GOOD_TITLE} (#7)", payload
+        assert payload["commit_message"] == "Co-authored-by: demiurge <d@x>", payload
+        # The head commit's wording appears nowhere in the squash inputs.
+        assert "amended head" not in json.dumps(payload), payload
+
+    def test_an_amended_head_cannot_rename_the_squash(self):
+        """The pr-title-pollution family: the PR title is ✨-one-thing, the
+        head commit's own subject says something else (post-creation
+        review amends), GitHub derives the squash subject from the single
+        head commit, and master lands the unsynced wording. Ten markers
+        sit in _alerts/log between probe-x (2026-11-20) and hikari #1900
+        (2026-12-12), across three observed causes — post-amend divergence,
+        title-edit propagation races, and divergence at PR creation; the
+        pinned commit_title covers all of them.
+
+        mutate: title-unpinned (the payload loses commit_title and this
+        test fails on the commit_title key — GitHub would derive the
+        amended subject again).
+        """
+        amended_subject = "🛡️ Harden the guard to the round-2 mutation review's own escapes."
+        commits = [{"commit": {"message": f"{amended_subject}\n\nBody of the amended head."}}]
+        runner = _RecordingRunner(
+            [(200, self._pr()), (200, {"merged": True, "sha": "c" * 40}), (200, {"commit": {"message": f"{GOOD_TITLE} (#7)"}})],
+            commits = commits,
+        )
+        assert _gate("o/r", 7, "a" * 40, allow_cjk = False, do_merge = True, runner = runner) == 0
+        payload = json.loads(runner.inputs[0] or "{}")
+        # The landed title is the gate-validated PR title — NOT the head
+        # commit's divergent subject, whatever the review rounds did to it.
+        assert payload["commit_title"] == f"{GOOD_TITLE} (#7)", payload
+        # The head commit's own wording must not ride along anywhere in the
+        # squash inputs (a commit_message assembled from the head subject
+        # would smuggle it back into the landed message).
+        # Decoded comparison: json.dumps(ensure_ascii=True) escapes the
+        # leading emoji, so a membership test on the dumped string can never
+        # fail. The landed message is what the server decodes, so compare that.
+        # mutate: title-decoded-assert
+        # measured: smuggling the head subject into commit_message reds this
+        # assertion; the serialised form let it pass.
+        # mutate: amended-subject-into-body
+        landed = (payload.get("commit_title") or "") + "\n" + (payload.get("commit_message") or "")
+        assert amended_subject not in landed, payload
 
     def test_trailers_reach_the_squash_body(self):
         """GitHub's default squash body is a list of commit titles and drops every
@@ -616,7 +718,7 @@ class test_merge_write_shape:
         runner = _RecordingRunner([(200, self._pr()), (200, {"merged": True, "sha": "c" * 40}), (200, {"commit": {"message": f"{GOOD_TITLE} (#7)"}})])
         assert _gate("o/r", 7, "a" * 40, allow_cjk = False, do_merge = True, runner = runner) == 0
         payload = json.loads(runner.inputs[0] or "{}")
-        assert payload == {"merge_method": "squash", "sha": "a" * 40}, payload
+        assert payload == {"merge_method": "squash", "sha": "a" * 40, "commit_title": f"{GOOD_TITLE} (#7)"}, payload
 
     def test_an_unreadable_commit_list_does_not_block_the_merge(self):
         """The trailer read is best-effort: a transport failure on the commits
