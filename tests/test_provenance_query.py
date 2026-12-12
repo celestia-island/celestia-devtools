@@ -271,3 +271,29 @@ def test_the_pid_match_is_exact_and_a_broken_inner_body_is_no_answer() -> None:
     assert re.search(r"pid=\$pid,", p.REMOTE), "the pid match must end at the comma"
     line = json.dumps({"unit": "x.service", "port": "1", "body": "[not json"})
     assert [r.kind for r in parse_node(line)] == ["none"]
+
+def test_one_answering_program_is_enough_and_silence_does_not_veto(monkeypatch) -> None:
+    # MUT:answered-needs-all: with `all`, one silent unit among thirty makes
+    # the whole run a failure; the contract is "something answered".
+    mixed = [p.service_record("a.service", "1", "a", "master:abc1234", "commit", "t"), p.service_record("b.service", "", "", "", "none", "")]
+    monkeypatch.setattr(p, 'collect', lambda node, timeout = 0: mixed)
+
+    assert p.main(["2"]) == 0, "one real answer among silence is still an answer"
+
+def test_a_nameless_unit_is_dropped_and_the_ssh_call_cannot_prompt(monkeypatch) -> None:
+    # MUT:nameless-unit-kept: a row with no unit name is dropped, not reported
+    # under "". MUT:ssh-batchmode-dropped: without BatchMode=yes a dead key
+    # makes ssh prompt for a password, and a tracker hangs on the prompt.
+    assert parse_node(json.dumps({"unit": "", "port": "1", "body": "[]"})) == []
+
+    seen = []
+
+    def fake_run(argv, **kw):
+        seen.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(p.subprocess, 'run', fake_run)
+    monkeypatch.setenv('NODE_6_HOST', 'h')
+    monkeypatch.setenv('NODE_6_USER', 'u')
+    p.collect("6")
+    assert "BatchMode=yes" in seen[0], seen[0]

@@ -43,11 +43,16 @@ cat "$STUB_DIR/listeners"
 # No ${...} anywhere: the stub takes the last argument by looping, and cuts
 # the port out of the URL with sed, so this file stays readable next to the
 # shell it imitates.
+# Path matters as much as port: the real info page answers /provenance with
+# HTML, and the remote script tells the two apart by that. A stub that served
+# data off any path let the "wrong port gives HTML" cases pass for the wrong
+# reason (review q10-a).
 CURL = """#!/bin/bash
 for a; do url="$a"; done
 port=$(printf "%s" "$url" | sed "s#.*:##; s#/.*##")
+path=$(printf "%s" "$url" | sed "s#^[a-z]*://[^/]*##; s#?.*##")
 f="$STUB_DIR/port_$port"
-if [ -f "$f" ]; then cat "$f"; else printf "<html>nope</html>"; fi
+if [ "$path" = "/provenance" ] && [ -f "$f" ]; then cat "$f"; else printf "<html>info page</html>"; fi
 """
 
 def _env(tmp_path: Path, units: dict[str, dict], listeners: list[str], bodies: dict[str, str]) -> dict[str, str]:
@@ -222,3 +227,16 @@ def test_a_unit_with_no_main_pid_is_skipped(tmp_path):
     bodies: dict[str, str] = {}
 
     assert parse_node(_run(_env(tmp_path, units, listeners, bodies))) == []
+
+def test_the_curl_stub_only_answers_the_provenance_path(tmp_path):
+    # MUT:curl-stub-ignores-path: a stub that answered any path would let the
+    # remote script read an info page and call it provenance. The stub serves
+    # the port file for /provenance and HTML for anything else.
+    (tmp_path / "port_4000").write_text(JSON_OK)
+    env = dict(os.environ, STUB_DIR = str(tmp_path))
+
+    ok = subprocess.run(['bash', '-c', CURL, 'x', 'http://127.0.0.1:4000/provenance'], capture_output = True, text = True, env = env, timeout = 30)
+    other = subprocess.run(['bash', '-c', CURL, 'x', 'http://127.0.0.1:4000/'], capture_output = True, text = True, env = env, timeout = 30)
+
+    assert ok.stdout.strip() == JSON_OK
+    assert '<html>' in other.stdout, 'the stub must not serve data off another path'
