@@ -759,7 +759,7 @@ LEGACY_TEMPLATE_VARIANTS: dict[str, tuple[str, ...]] = {
     _T_COMMIT_LINT: (_T_COMMIT_LINT_PRE_L183,),
     _T_PR_TITLE_CHECK: (_T_PR_TITLE_CHECK_PRE_L183,),
     _T_P0_GATE: (_T_P0_GATE_PRE_L183,),
-    _T_CNB_OVERFLOW: (_T_CNB_OVERFLOW_PRE_L183,),
+    _T_CNB_OVERFLOW: (_T_CNB_OVERFLOW_PRE_L183,)
 }
 
 #: The three callers every repository needs, in generation order. Both the
@@ -1147,6 +1147,117 @@ def _justfile_shadow_problems(repo_root: Path) -> list[str]:
 
     return problems
 
+#: A key under a caller's top-level job `with:` block (6-space indent). MULTILINE:
+#: the block is located line by line over the whole file, so `^` must anchor
+#: at every line, not only the first (without it findall saw nothing and every
+#: key read as repo-specific, duplicating the template's).
+_WITH_KEY_RE = re.compile(r"^      ([A-Za-z_][A-Za-z0-9_-]*):(.*)$", re.MULTILINE)
+
+def _carry_over_inputs(existing: str, rendered: str) -> str:
+    """Re-append the `with:` inputs an existing caller carries beyond the template's.
+
+    A caller's `with:` block mixes two kinds of keys. The template's own are
+    rendered from :data:`TEMPLATE_SOURCES` and follow the template. The rest
+    are THIS repository's opt-in choices -- 0721's `runner:` on verify-versions
+    and family-versions (#20: the hosted lane, so the trunk check cannot sit
+    unseen on a busy farm), the only repo-specific inputs in the fleet. Those
+    lived only in the file, so `--force` erased them on every regeneration (the
+    2026-12-12 anchor wave did exactly that; 0721 was restored by hand).
+
+    Carries only what it can prove safe; every other shape returns *rendered*
+    untouched rather than guess:
+
+    - exactly one `with:` block in the existing caller, at the job's top level
+      (4-space `with:`, 6-space keys). Two jobs each with a block would have
+      nowhere correct to land in a one-job template;
+    - the rendered side has a `with:` block too. The ``master`` render has
+      none: carrying into it would raise mid-loop and leave later callers
+      unregenerated;
+    - every entry in the block is single-line `key: value`. A folded scalar
+      (`>-`), a nested map or any continuation line means the WHOLE block is
+      left alone -- a key head carried without its value parses as an empty
+      string, silently;
+    - a comment line directly above a carried key travels with it. The comment
+      is usually the reason the input exists, which is why this is a line walk
+      and not a YAML round-trip.
+
+    A key the template renders is never carried: the template wins, or an old
+    `devtools-ref` would ride along -- the exact bug the pin exists to prevent.
+    """
+
+    if (existing.count("    with:") != 1) or ("    with:" not in rendered):
+        return rendered
+
+    # U+FFFD means the caller was not valid UTF-8 and bytes were replaced on
+    # read. Writing a replaced byte back into a value would corrupt it; the
+    # parent simply overwrote such a file, so leave it to the template.
+    if "\ufffd" in existing:
+        return rendered
+
+    # `devtools-ref` belongs to the template under every ref. The ``master``
+    # render omits it (the floating form), so it is not in `rendered_keys` --
+    # without this an existing pinned caller's stale ref would ride along into
+    # the escape-hatch render and read as `drifted`.
+    rendered_keys = {m.group(1) for m in _WITH_KEY_RE.finditer(rendered)} | {"devtools-ref"}
+    block = []
+    in_with = False
+
+    for line in existing.splitlines():
+        if line == "    with:":
+            in_with = True
+            continue
+
+        if not in_with:
+            continue
+
+        if line.startswith("        "):
+            # a continuation of the previous entry's value: that entry is not
+            # single-line, and a key head carried without its value would parse
+            # as an empty string. Leave the whole block alone.
+            return rendered
+
+        if line.startswith("      "):
+            block.append(line)
+            continue
+
+        if not line.strip():
+            continue
+
+        break
+
+    carried = []
+    queued = []
+
+    for line in block:
+        # comment lines (any form) queue up and travel with the next key
+        if line.lstrip().startswith("#"):
+            queued.append(line)
+            continue
+
+        m = _WITH_KEY_RE.match(line)
+
+        if not m:
+            return rendered
+
+        if m.group(1) in rendered_keys:
+            queued = []
+            continue
+
+        if m.group(2).strip() in ("", "|", "|-", ">", ">-"):
+            return rendered
+
+        carried.extend(queued)
+        queued = []
+        carried.append(line)
+
+    if not carried:
+        return rendered
+
+    out = rendered.rstrip("\n").splitlines()
+    last = max(i for i, ln in enumerate(out) if _WITH_KEY_RE.match(ln))
+    out[last + 1 : last + 1] = carried
+    return "\n".join(out) + "\n"
+
 def _ensure_workflows(repo_root: Path, *, force: bool = False, gates: tuple[str, ...] = (), ref: str = PINNED_DEVTOOLS_REF) -> None:
     workflows_dir = repo_root / ".github" / "workflows"
     workflows_dir.mkdir(parents = True, exist_ok = True)
@@ -1170,6 +1281,15 @@ def _ensure_workflows(repo_root: Path, *, force: bool = False, gates: tuple[str,
             if alias is not None:
                 logger.warn(f"{filename} not generated: {alias.name} already carries the " f"canonical caller — rename it to {filename} instead " "(generating would install a second caller for the same check)")
                 continue
+
+        # A regenerated caller keeps the `with:` inputs this repository
+        # added beyond the template's (see _carry_over_inputs); a fresh one
+        # has nothing to carry.
+        if target.exists():
+            # errors="replace": a caller that is not valid UTF-8 must not abort
+            # the regeneration (the parent simply overwrote it). _carry_over_inputs
+            # sees the U+FFFD and leaves the file to the template.
+            template = _carry_over_inputs(target.read_text(encoding = "utf-8", errors = "replace"), template)
 
         # write_bytes, not write_text: the generated callers are pinned
         # byte-for-byte across the fleet, and write_text's default

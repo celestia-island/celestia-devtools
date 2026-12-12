@@ -130,6 +130,7 @@ class test_pre_l183_render_matches_the_fleet:
         2026-12-12 regression: advancing the anchor silently emptied this
         guard while the suite stayed green).
         """
+
         # MUT: legacy-variant-narrowed -- matching the legacy table only at the
         # current pin and master reds this; on the real fleet it turns 20
         # files from a warning into a hard error and 4 more into drifted.
@@ -678,3 +679,193 @@ def test_short_hex_ref_is_rejected_with_the_fix_in_the_message(monkeypatch, tmp_
     monkeypatch.setattr("sys.argv", ["init", "--with-workflows", "--ref", "0123456"])
     assert init.main() == 2
     assert not (tmp_path / ".github" / "workflows").exists()
+
+class test_carry_over_inputs:
+    """`--force` keeps the `with:` inputs a repository added beyond the template's.
+
+    The 2026-12-12 anchor wave regenerated 42 repositories; 0721's
+    `runner: '[\"ubuntu-latest\"]'` on verify-versions (#20: the hosted lane,
+    so the trunk check cannot sit unseen on a busy farm) lived only in the
+    file and was erased -- restored by hand afterwards. A survey after the
+    wave found those two keys are the ONLY repo-specific inputs in the fleet,
+    so this is the whole shape.
+    """
+
+    @staticmethod
+    def _gate_for(filename):
+        return next(g for g, v in OPT_IN_GATES.items() if v[0] == filename)
+
+    def _regen(self, tmp_path, existing_extra, filename = "verify-versions.yml", ref = PINNED_DEVTOOLS_REF):
+        # The gate follows the file: a helper hardcoded to one gate made the
+        # cnb insertion-point test pass without ever regenerating cnb.
+        wf = tmp_path / ".github" / "workflows"
+        wf.mkdir(parents = True, exist_ok = True)
+        target = wf / filename
+        target.write_text(existing_extra, encoding = "utf-8")
+        _ensure_workflows(tmp_path, force = True, gates = (self._gate_for(filename),), ref = ref)
+        return target.read_text(encoding = "utf-8")
+
+    def test_a_repo_specific_input_survives_regeneration(self, tmp_path):
+        canonical = render_caller(TEMPLATE_SOURCES["verify-versions.yml"], PINNED_DEVTOOLS_REF)
+        existing = canonical + "      runner: '[\"ubuntu-latest\"]'\n"
+        out = self._regen(tmp_path, existing)
+        assert "      runner: '[\"ubuntu-latest\"]'\n" in out, out
+        # ...and nothing else about the caller moved: strip the carried line
+        # and the bytes are the template's.
+        # MUT: carry-over-dropped -- writing the template unconditionally reds this.
+        assert out.replace("      runner: '[\"ubuntu-latest\"]'\n", "") == canonical
+
+    def test_a_templated_key_is_never_carried(self, tmp_path):
+        # A stale value for a key the template renders would silently undo the
+        # regeneration (an old devtools-ref is exactly the bug the pin exists
+        # to prevent). The template wins.
+        canonical = render_caller(TEMPLATE_SOURCES["verify-versions.yml"], "v2099.1")
+        out = self._regen(tmp_path, canonical)
+        # MUT: carry-over-overreaches -- carrying templated keys too reds this.
+        assert ("v2099.1" not in out) and (PINNED_DEVTOOLS_REF in out)
+
+    def test_a_fresh_caller_is_untouched(self, tmp_path):
+        # Nothing on disk means nothing to carry: byte-identical to the template.
+        wf = tmp_path / ".github" / "workflows"
+        wf.mkdir(parents = True)
+        _ensure_workflows(tmp_path, force = True, gates = ("verify",), ref = PINNED_DEVTOOLS_REF)
+        # MUT: carry-on-fresh -- splicing anything into a fresh caller reds this.
+        assert (wf / "verify-versions.yml").read_text(encoding = "utf-8") == render_caller(TEMPLATE_SOURCES["verify-versions.yml"], PINNED_DEVTOOLS_REF)
+
+    def test_comment_on_the_carried_line_is_kept(self, tmp_path):
+        # The comment is the reason the input exists; a YAML round-trip would
+        # drop it, which is why this is line-based.
+        canonical = render_caller(TEMPLATE_SOURCES["verify-versions.yml"], PINNED_DEVTOOLS_REF)
+        existing = canonical + "      runner: '[\"ubuntu-latest\"]' # hosted lane (#20)\n"
+        out = self._regen(tmp_path, existing)
+        assert "# hosted lane (#20)" in out, out
+
+    # ── shapes the first cut got wrong (rvcara, round 1) ──────────────────
+    def test_the_master_escape_hatch_is_not_broken(self, tmp_path):
+        # Two shapes, because the first cut broke only one of them. The lint
+        # callers' master render KEEPS a with: block (runner / lane / pr): there
+        # a genuine repo input still rides along, but the pinned `devtools-ref`
+        # (which the floating form omits) must not -- carried, it read as
+        # `drifted`. The other callers' master render has NO with: block at
+        # all: there the first cut raised `max() arg is an empty sequence`
+        # mid-loop and left the rest unregenerated.
+        # MUT: carry-devtools-ref-into-master -- not forcing devtools-ref into
+        # rendered_keys reds the lint half. MUT: carry-into-no-with-render --
+        # dropping the `"    with:" not in rendered` guard reds the verify half
+        # with that ValueError.
+        wf = tmp_path / ".github" / "workflows"
+        wf.mkdir(parents = True)
+        pinned_lint = render_caller(TEMPLATE_SOURCES["commit-msg-lint.yml"], PINNED_DEVTOOLS_REF)
+        (wf / "commit-msg-lint.yml").write_text(pinned_lint + "      extra: 1\n", encoding = "utf-8")
+        pinned_verify = render_caller(TEMPLATE_SOURCES["verify-versions.yml"], PINNED_DEVTOOLS_REF)
+        (wf / "verify-versions.yml").write_text(pinned_verify + "      runner: x\n", encoding = "utf-8")
+        _ensure_workflows(tmp_path, force = True, gates = ("verify",), ref = "master")
+        lint_out = (wf / "commit-msg-lint.yml").read_text(encoding = "utf-8")
+        assert lint_out == (render_caller(TEMPLATE_SOURCES["commit-msg-lint.yml"], "master") + "      extra: 1\n")
+        assert "devtools-ref" not in lint_out
+        verify_out = (wf / "verify-versions.yml").read_text(encoding = "utf-8")
+        # the master render of verify-versions has no with: block, so nothing
+        # can be carried and the caller is the bare template
+        assert verify_out == render_caller(TEMPLATE_SOURCES["verify-versions.yml"], "master")
+
+    def test_a_multi_line_value_leaves_the_whole_block_alone(self, tmp_path):
+        # A key head carried without its value parses as '' -- silent damage.
+        # Anything not single-line means the block is not touched at all.
+        canonical = render_caller(TEMPLATE_SOURCES["verify-versions.yml"], PINNED_DEVTOOLS_REF)
+        folded = canonical + "      cargo_args: >-\n        --features\n          a b\n      runner: x\n"
+        out = self._regen(tmp_path, folded)
+        # MUT: carry-key-head-only -- carrying `cargo_args: >-` (and not
+        # bailing on the continuation line) reds this.
+        assert out == canonical
+        # a continuation whose first line is an ordinary `key: value` (the
+        # empty-value guard does not apply: the value on the key line is not a
+        # fold marker). Caught by the continuation guard, or -- if that one is
+        # dropped -- by the non-key-line bail below; see the note after it.
+        flow = canonical + "      targets: [a,\n        b]\n      runner: x\n"
+        # (For an 8-space continuation the guard above and the `if not m` bail
+        # below mask each other -- dropping either alone leaves this green.)
+        assert self._regen(tmp_path, flow) == canonical
+        # A 6-space continuation is valid YAML too and is NOT caught by the
+        # 8-space guard: only `if not m` stands between it and
+        # `m.group(1)` raising AttributeError mid-loop.
+        # MUT: drop-non-key-bail -- removing the `if not m: return rendered`
+        # reds this (with that AttributeError).
+        tight = canonical + "      targets: [a,\n      b]\n      runner: x\n"
+        assert self._regen(tmp_path, tight) == canonical
+        nested = canonical + "      opts:\n        a: 1\n      runner: x\n"
+        assert self._regen(tmp_path, nested) == canonical
+        empty = canonical + "      opts:\n      runner: x\n"
+        # MUT: carry-empty-value -- dropping the `"", "|", ">-"` bail reds this.
+        assert self._regen(tmp_path, empty) == canonical
+
+    def test_two_jobs_each_with_a_block_are_left_alone(self, tmp_path):
+        # Two jobs' extras would both land in the one-job template's single
+        # block -- cross-job contamination. BOTH jobs carry an extra here, so
+        # a missing `exactly one with:` guard shows up as the first job's key
+        # appearing in the output.
+        canonical = render_caller(TEMPLATE_SOURCES["verify-versions.yml"], PINNED_DEVTOOLS_REF)
+        with_first_extra = canonical.replace("      devtools-ref: " + PINNED_DEVTOOLS_REF + "\n", "      devtools-ref: " + PINNED_DEVTOOLS_REF + "\n      runner: nightly\n")
+        two = with_first_extra + "  other:\n    uses: x/y/z@v1\n    with:\n      other_flag: 1\n"
+        out = self._regen(tmp_path, two)
+        # MUT: carry-across-jobs -- dropping the `count != 1` guard reds this
+        # (runner: nightly lands in the template's job).
+        assert out == canonical
+        assert ("other_flag" not in out) and ("nightly" not in out)
+
+    def test_a_comment_line_above_a_carried_key_travels_with_it(self, tmp_path):
+        # The comment is the reason the input exists; the first cut kept only
+        # trailing comments and dropped a standalone one.
+        canonical = render_caller(TEMPLATE_SOURCES["verify-versions.yml"], PINNED_DEVTOOLS_REF)
+        existing = canonical + "      # hosted lane (#20)\n      runner: x\n"
+        out = self._regen(tmp_path, existing)
+        # MUT: drop-standalone-comment -- keeping the key but not the line
+        # above it reds this.
+        assert ("      # hosted lane (#20)\n      runner: x\n") in out, out
+        assert out.replace("      # hosted lane (#20)\n      runner: x\n", "") == canonical
+
+    def test_carry_lands_before_secrets_inherit(self, tmp_path):
+        # cnb-overflow-lane's block is followed by `secrets: inherit`. A
+        # carried key appended after it (or at EOF) yields invalid YAML.
+        canonical = render_caller(TEMPLATE_SOURCES["cnb-overflow-lane.yml"], PINNED_DEVTOOLS_REF)
+        assert canonical.count("    secrets: inherit") == 1
+        existing = canonical.replace("      poll_minutes: 10\n", "      poll_minutes: 10\n      extra_flag: 1\n")
+        out = self._regen(tmp_path, existing, "cnb-overflow-lane.yml")
+        # MUT: append-at-eof -- inserting after the last line reds this.
+        # MUT: append-at-eof -- inserting the carried line after the last
+        # line reds this (and yaml.safe_load raises).
+        assert ("      poll_minutes: 10\n      extra_flag: 1\n    secrets: inherit\n") in out, out
+        yaml.safe_load(out)
+
+    def test_the_cnb_test_really_regenerates_cnb(self, tmp_path):
+        # The first cut's helper hardcoded gates=("verify",), so the test
+        # above never rewrote cnb and its assertion held on its own input.
+        # This proves the rewrite: a templated key is hand-edited in the
+        # existing file, and the output must carry the TEMPLATE's value.
+        canonical = render_caller(TEMPLATE_SOURCES["cnb-overflow-lane.yml"], PINNED_DEVTOOLS_REF)
+        tampered = canonical.replace("      task: cargo-check\n", "      task: hand-edited\n")
+        assert tampered != canonical
+        out = self._regen(tmp_path, tampered, "cnb-overflow-lane.yml")
+        # MUT: wrong-gate-in-helper -- a helper that regenerates some other
+        # gate leaves `task: hand-edited` in place and reds this.
+        assert (("      task: cargo-check\n") in out) and ("hand-edited" not in out), out
+
+    def test_a_non_utf8_caller_is_left_to_the_template(self, tmp_path):
+        # The parent overwrote it without reading. Reading it must not abort
+        # the regeneration, and no replaced byte may be written back.
+        canonical = render_caller(TEMPLATE_SOURCES["verify-versions.yml"], PINNED_DEVTOOLS_REF)
+        wf = tmp_path / ".github" / "workflows"
+        wf.mkdir(parents = True)
+        (wf / "verify-versions.yml").write_bytes((canonical + "      runner: \xff\xfe\n").encode("latin-1"))
+        _ensure_workflows(tmp_path, force = True, gates = ("verify",), ref = PINNED_DEVTOOLS_REF)
+        out = (wf / "verify-versions.yml").read_text(encoding = "utf-8")
+        # MUT: write-replaced-bytes -- dropping the U+FFFD bail reds this.
+        assert out == canonical
+
+    def test_a_rustdoc_style_comment_in_the_block_does_not_abort_the_carry(self, tmp_path):
+        # A `#:` line is just a comment. The first cut let it fall through to
+        # the key matcher and bail on the whole block.
+        canonical = render_caller(TEMPLATE_SOURCES["verify-versions.yml"], PINNED_DEVTOOLS_REF)
+        existing = canonical + "      #: why this input exists\n      runner: x\n"
+        out = self._regen(tmp_path, existing)
+        # MUT: bail-on-doc-comment -- treating `#:` as a non-key line reds this.
+        assert ("      runner: x\n") in out, out
