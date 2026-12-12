@@ -65,7 +65,7 @@ Modes
                       ``--strict`` upgrades. Only ``verify`` reports these:
                       wt_new's creation step and a manual call; ``sweep`` and
                       the post-checkout hook link caches and never verify.
-  selftest            offline assertions on a throwaway fixture (53; the
+  selftest            offline assertions on a throwaway fixture (55; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
@@ -237,6 +237,9 @@ def _dep_link_entries(source: str) -> list[str]:
     entries: list[str] = []
 
     def _links_in(directory: str) -> None:
+        if not os.path.isdir(directory):
+            # absent is not a fault: a farm without shims has no .bin
+            return
         try:
             names = sorted(os.listdir(directory))
         except OSError as exc:
@@ -318,6 +321,9 @@ def check_main_dep_links(main: str) -> tuple[list[str], list[str], list[str]]:
         if not links:
             continue
         dangling_in_source: list[str] = []
+        # A link that vanished between the listing and the read is not
+        # judged; it must not dilute the verdict on the links that were.
+        judged = 0
         for link in links:
             try:
                 target = os.readlink(link)
@@ -325,6 +331,7 @@ def check_main_dep_links(main: str) -> tuple[list[str], list[str], list[str]]:
                 # gone between the listing and now (a concurrent install):
                 # not a farm fault, and the next verify will judge the rest
                 continue
+            judged += 1
             rel = os.path.relpath(link, main)
             if not os.path.exists(link):
                 dangling_in_source.append(f"{rel} -> {target}")
@@ -333,9 +340,13 @@ def check_main_dep_links(main: str) -> tuple[list[str], list[str], list[str]]:
             if any(real == p.rstrip(os.sep) or real.startswith(p.rstrip(os.sep) + os.sep)
                    for p in WORKTREE_PREFIXES):
                 written.append(f"{rel} -> {target}")
-        if len(dangling_in_source) == len(links):
-            dead.extend(f"{line} (dead farm: {len(links)} of {len(links)} links)"
-                        for line in dangling_in_source)
+        if judged and len(dangling_in_source) == judged:
+            vanished = len(links) - judged
+            dead.extend(
+                f"{line} (dead farm: {judged} of {judged} links"
+                + (f"; {vanished} vanished mid-scan" if vanished else "") + ")"
+                for line in dangling_in_source
+            )
         else:
             partial.extend(dangling_in_source)
     return dead, partial, written
@@ -1601,6 +1612,11 @@ def cmd_selftest() -> int:
         check(rc == 0 and "DEP-LINK" not in se.getvalue()
               and "cache link(s) verified" in so.getvalue(),
               f"a healthy farm must verify clean: rc={rc} err={se.getvalue()!r}")
+        # no .bin anywhere in the fixture yet: an absent directory is not a
+        # fault and must not be reported as unreadable
+        # MUT:absent-is-quiet — dropping the isdir guard reds this check.
+        check("WARN cannot list" not in se.getvalue(),
+              f"an absent .bin must not warn: err={se.getvalue()!r}")
 
         # A DEAD farm: every link in one node_modules resolves nowhere. This
         # is the shape of both incidents (easy-hydro-erp 2026-12-04,
@@ -1619,6 +1635,28 @@ def cmd_selftest() -> int:
         # the culprit's path travels with the line
         check("removed-worktree" in err,
               f"the dangling line names its target: {err!r}")
+
+        # A link that vanishes between the listing and the read is not
+        # judged, and must not turn this dead farm into a partial one.
+        # MUT:judged-denominator — counting the vanished link in the
+        # denominator reds this check (rc drops to 0).
+        skipme = os.path.join(root_nm, "top-skipme")
+        os.symlink(farm, skipme)
+        real_readlink = os.readlink
+        def _readlink(path: str, _orig = real_readlink):
+            if path.endswith("top-skipme"):
+                raise OSError("vanished mid-scan")
+            return _orig(path)
+        os.readlink = _readlink
+        try:
+            with redirect_stdout(io.StringIO()) as _so, redirect_stderr(io.StringIO()) as se:
+                rc = cmd_verify(wt)
+            err = se.getvalue()
+        finally:
+            os.readlink = real_readlink
+        os.remove(skipme)
+        check(rc == 1 and "dead farm: 1 of 1 links; 1 vanished mid-scan" in err,
+              f"an unjudged link must not dilute a dead farm: rc={rc} err={err!r}")
 
         # A PARTIAL farm: some links dangle while the rest of that
         # node_modules is alive — a warning by default, a refusal strict.
