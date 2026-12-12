@@ -241,18 +241,17 @@ def test_collect_dials_the_node_with_a_real_budget_and_reads_its_lines(monkeypat
     assert [r.identity for r in rows] == ["master:abc1234"]
     argv, kw = calls[0]
     assert argv[-2:] == ["u@h", "bash -s"], "dials the node the environment names"
+    # The whole call, as one picture. Review rounds 10 and 11 each found
+    # another argument the stub had been silently ignoring (capture_output,
+    # text, ConnectTimeout), and there is always one more; so the keyword
+    # arguments are compared whole rather than one at a time.
+    # MUT:collect-connect-timeout-one-second MUT:collect-uncaptured-output
+    # MUT:collect-text-mode-off MUT:collect-extra-or-missing-kwarg
+    assert argv == ["ssh", "-o", "ConnectTimeout=10", "-o", "BatchMode=yes", "u@h", "bash -s"]
+    assert set(kw) == {"input", "capture_output", "text", "timeout"}, kw
     assert kw["input"] == p.REMOTE, "the script is fed on stdin, not interpolated"
+    assert (kw["capture_output"] is True) and (kw["text"] is True)
     assert kw["timeout"] >= 60, "ssh gets the real budget"
-    # And the connect budget inside the ssh arguments is its own number: a
-    # one-second ConnectTimeout fails on a slow handshake before the real
-    # budget ever applies. MUT:collect-connect-timeout-one-second
-    assert "ConnectTimeout=10" in argv, argv
-    # Without captured output the result's stdout is None and parsing dies on
-    # the first node. MUT:collect-uncaptured-output
-    assert kw["capture_output"] is True
-    # And text mode: REMOTE is a str, so text=False dies on the first node with
-    # a TypeError from memoryview. MUT:collect-text-mode-off
-    assert kw["text"] is True
 
 def test_a_failed_ssh_call_is_reported_not_swallowed(monkeypatch, capsys) -> None:
     # MUT:collect-ignores-ssh-exit: a non-zero ssh exit means the node did not
