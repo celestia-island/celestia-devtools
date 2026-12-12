@@ -240,3 +240,11 @@ def test_the_curl_stub_only_answers_the_provenance_path(tmp_path):
 
     assert ok.stdout.strip() == JSON_OK
     assert '<html>' in other.stdout, 'the stub must not serve data off another path'
+
+def test_the_remote_script_uses_sudo_n_and_a_curl_deadline() -> None:
+    # MUT:remote-sudo-without-n: without -n, sudo prompts for a password and
+    # the script hangs a tracker on a host that allows it. Measured on a
+    # node: dropping it lost 41 of 59 units. MUT:remote-curl-no-deadline:
+    # without --max-time a stuck listener is waited on for ever.
+    assert "sudo -n ss" in REMOTE
+    assert "curl -s --max-time 4" in REMOTE

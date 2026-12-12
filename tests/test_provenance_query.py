@@ -302,3 +302,14 @@ def test_a_nameless_unit_is_dropped_and_the_ssh_call_cannot_prompt(monkeypatch) 
     monkeypatch.setenv('NODE_6_USER', 'u')
     p.collect("6")
     assert "BatchMode=yes" in seen[0], seen[0]
+
+def test_a_node_with_no_address_never_reaches_subprocess(monkeypatch) -> None:
+    # MUT:collect-dials-without-target: dropping the guard made collect call
+    # subprocess with a bare "@" and hang on a name that cannot resolve.
+    called = []
+    monkeypatch.setattr(p.subprocess, 'run', lambda *a, **k: called.append(a))
+    monkeypatch.delenv('NODE_9_HOST', raising = False)
+    monkeypatch.delenv('NODE_9_USER', raising = False)
+
+    assert p.collect("9") == []
+    assert called == [], "no address means no dial"
