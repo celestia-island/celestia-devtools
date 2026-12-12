@@ -242,6 +242,10 @@ def test_the_curl_stub_only_answers_the_provenance_path(tmp_path):
 
     assert ok.stdout.strip() == JSON_OK
     assert '<html>' in other.stdout, 'the stub must not serve data off another path'
+    # MUT:remote-curl-wrong-host: the remote script dials loopback; a stub that
+    # answered for any host would let it dial elsewhere and call it provenance.
+    away = subprocess.run(['bash', '-c', CURL, 'x', 'http://198.51.100.1:4000/provenance'], capture_output = True, text = True, env = env, timeout = 30)
+    assert '<html>' in away.stdout, 'the stub must not answer for a host that is not loopback'
 
 def test_the_remote_script_uses_sudo_n_and_a_curl_deadline() -> None:
     # MUT:remote-sudo-without-n: without -n, sudo prompts for a password and

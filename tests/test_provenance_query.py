@@ -251,7 +251,10 @@ def test_collect_dials_the_node_with_a_real_budget_and_reads_its_lines(monkeypat
     assert set(kw) == {"input", "capture_output", "text", "timeout"}, kw
     assert kw["input"] == p.REMOTE, "the script is fed on stdin, not interpolated"
     assert (kw["capture_output"] is True) and (kw["text"] is True)
-    assert kw["timeout"] >= 60, "ssh gets the real budget"
+    # Exactly 180: a slow node takes a while, and the whole point of the
+    # budget is that it is not trimmed to something a tracker would rather
+    # wait. MUT:collect-timeout-trimmed
+    assert kw["timeout"] == 180, "ssh gets the full budget, not a trimmed one"
 
 def test_a_failed_ssh_call_is_reported_not_swallowed(monkeypatch, capsys) -> None:
     # MUT:collect-ignores-ssh-exit: a non-zero ssh exit means the node did not
@@ -326,3 +329,28 @@ def test_a_line_that_is_json_but_not_an_object_is_ignored() -> None:
     rows = parse_node(line)
 
     assert [(r.name, r.identity) for r in rows] == [("b", "master:abc1234")], rows
+
+def test_a_node_with_a_user_but_no_host_is_refused(monkeypatch) -> None:
+    # MUT:ssh-host-not-required: checking only the user made the guard dial
+    # "user@" for a node with no address (review q12-a).
+    monkeypatch.setenv('NODE_7_USER', 'lab')
+    monkeypatch.delenv('NODE_7_HOST', raising = False)
+
+    assert p._ssh("7") is None
+
+def test_a_silent_fleet_still_lays_out_as_a_table() -> None:
+    # MUT:no-answer-label-dropped: with every row silent the identity column
+    # is sized from "(no answer)"; without the label it is sized from "" and
+    # the heading runs into the next column.
+    rows = [("3", service_record("a.service", "", "", "", "none", "")), ("3", service_record("b.service", "", "", "", "none", ""))]
+    text = _render(rows)
+
+    head, *body = text.splitlines()
+    col = head.index('identity')
+    built_col = head.index('built')
+
+    rows = [ln for ln in body if ln.startswith('node-')]
+    assert all(line.index('(no answer)') == col for line in rows), text
+    # And the next column does not slide under it: the width is sized from
+    # the label, so the heading's 'built' sits past every row's label.
+    assert all((line.index('(no answer)') + len('(no answer)')) <= built_col for line in rows), text
