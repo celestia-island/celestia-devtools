@@ -23,14 +23,24 @@ problem, so a body both refuse for different legs agrees by design (the
 ``clean > rounds alone`` family below is where that shows).
 
 The claim is scoped to the corpus on purpose. The two parsers DO disagree by
-design on one class of body — a real prose record with a fenced ``verify:``
-sample beside it (MUT:mirror-loosened-fenced — deleting the mirror's fenced
-branch reds exactly the two closed-fence bodies of that assertion; run as a
-real-file mutation, PR body M10): the authority ignores the fence, the merge chain refuses the
-body ("a verify record hides inside a fenced block"; pinned on the mirror's own
-side in test_pr_gate.py). The mirror may be stricter, never looser, so that
-asymmetry is declared below (``STRICTER_ON_MIRROR``) and asserted in its one
-allowed direction rather than papered over by a corpus that never meets it.
+design on a small, ENUMERATED set of bodies, and every member is declared below
+and asserted in its one allowed direction (the mirror may be stricter, never
+looser) rather than papered over by a corpus that never meets it. There are two
+members today:
+
+* ``STRICTER_ON_MIRROR`` — a real prose record with a fenced ``verify:`` sample
+  beside it (MUT:mirror-loosened-fenced — deleting the mirror's fenced branch
+  reds exactly the two closed-fence bodies of that assertion; run as a real-file
+  mutation, PR body M10): the authority ignores the fence, the merge chain
+  refuses the body ("a verify record hides inside a fenced block"; pinned on the
+  mirror's own side in test_pr_gate.py).
+* ``HEAD_LESS_C3`` — a c3 record with no ``head=`` join key (#372): the merge chain
+  refuses it, the authority accepts it, because the authority scans bodies and
+  never sees a PR head, so presence is all it could check.
+
+A third divergence is added the same way: one more entry in the list it belongs
+to, one more parametrized case, and a line in this docstring — NOT a new
+bespoke singleton.
 
 Scope. Waiver tokens (``comment-gate-waiver:`` and friends) are validated by the
 mirror only — the comment / artifact / body gates have no workspace counterpart —
@@ -229,7 +239,7 @@ STRICTER_ON_MIRROR = [("prose record + fenced sample after it", BASE + rec(c3 = 
 #: asymmetry has closed and these two assertions say so instead of letting the
 #: corpus quietly absorb the change: at that point the body belongs in CORPUS
 #: with expected=False and this block is deleted.
-HEAD_LESS_C3 = ("c3 lane without the head= join key", BASE + rec(c3 = 3, head = None))
+HEAD_LESS_C3 = [("c3 lane without the head= join key", BASE + rec(c3 = 3, head = None))]
 
 class test_vocabulary:
     # The three field tables and the shared constants must be the same objects.
@@ -319,12 +329,16 @@ class test_the_head_join_key_is_a_declared_asymmetry:
     # authority accepts it. Pinned in both halves of the claim so neither side
     # can move silently: the looseness is not on the mirror (it refuses), and
     # the acceptance is not read as parity (it is declared out of the corpus).
-    def test_the_authority_accepts_a_head_less_c3_record(self):
-        assert authority_verdict(HEAD_LESS_C3[1]) is True, HEAD_LESS_C3[0]
+    # Parametrized from the list above, so a further declared divergence is one
+    # more tuple rather than a third bespoke class.
+    @pytest.mark.parametrize("name,body", HEAD_LESS_C3, ids = [c[0] for c in HEAD_LESS_C3])
+    def test_the_authority_accepts_a_head_less_c3_record(self, name, body):
+        assert authority_verdict(body) is True, name
 
-    def test_the_mirror_refuses_it_and_names_the_join_key(self):
-        problems = pr_gate_module.body_problems(HEAD_LESS_C3[1])
-        assert problems and any("head" in p for p in problems), (HEAD_LESS_C3[0], problems)
+    @pytest.mark.parametrize("name,body", HEAD_LESS_C3, ids = [c[0] for c in HEAD_LESS_C3])
+    def test_the_mirror_refuses_it_and_names_the_join_key(self, name, body):
+        problems = pr_gate_module.body_problems(body)
+        assert problems and any("head" in p for p in problems), (name, problems)
 
 class test_mirror_is_never_looser:
     # The declared asymmetry, pinned in its allowed direction: authority accepts,
