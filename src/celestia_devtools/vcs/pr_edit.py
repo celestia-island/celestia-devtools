@@ -131,7 +131,7 @@ def _flatten(path: str) -> str:
 
 def _body_path_refusal(resolved: str, name: str, pr: int) -> str:
     """The one refusal-2 wording (both acceptance rules below share it)."""
-    return (f"--body-file basename {Path(resolved).name!r} does not name the repo {name!r} — " f"the file must identify its target: <repo>-<pr>-pr-body.md (e.g. {name}-{pr}-pr-body.md). " "A generic scratch name is how hikari#1586 was overwritten by chest#2866's " "body on 2026-11-27")
+    return f"--body-file basename {Path(resolved).name!r} does not name the repo {name!r} — " f"the file must identify its target: <repo>-<pr>-pr-body.md (e.g. {name}-{pr}-pr-body.md). " "A generic scratch name is how hikari#1586 was overwritten by chest#2866's " "body on 2026-11-27"
 
 def body_path_problems(path: str, repo: str, pr: int) -> list[str]:
     """Why *path* does not name this ``<repo>-<pr>`` target (empty = it does).
@@ -571,27 +571,15 @@ def selftest() -> int:
         # that can PREFIX another repo's flattened name, so the documented
         # ``<repo>-<pr>-pr-body.md`` shape is required with the NUMBER inside the
         # match: one repo's body file cannot satisfy another repo's check.
-        for dotted_repo, dotted_pr, dotted_name in (
-            ("celestia-island/celestia.ac.cn", 37, "celestia-ac-cn-37-pr-body.md"),
-            ("celestia-island/e.celestia.world", 37, "e-celestia-world-37-pr-body.md"),
-            ("celestia-island/celestia-island.github.io", 37, "celestia-island-github-io-37-pr-body.md"),
-            ("celestia-island/.github", 12, "celestia-island-github-12-pr-body.md"),
-            # the other ordering the module docstring promises, for the same class
-            ("celestia-island/celestia.ac.cn", 37, "pr-37-celestia-ac-cn-pr-body.md"),
-            ("celestia-island/e.celestia.world", 37, "37-e-celestia-world-pr-body.md"),
-        ):
+        # the other ordering the module docstring promises, for the same class
+        for dotted_repo, dotted_pr, dotted_name in (("celestia-island/celestia.ac.cn", 37, "celestia-ac-cn-37-pr-body.md"), ("celestia-island/e.celestia.world", 37, "e-celestia-world-37-pr-body.md"), ("celestia-island/celestia-island.github.io", 37, "celestia-island-github-io-37-pr-body.md"), ("celestia-island/.github", 12, "celestia-island-github-12-pr-body.md"), ("celestia-island/celestia.ac.cn", 37, "pr-37-celestia-ac-cn-pr-body.md"), ("celestia-island/e.celestia.world", 37, "37-e-celestia-world-pr-body.md")):
             runner = _fake_gh(_BASE_STATE)
             rc = run(dotted_repo, dotted_pr, body_file(root, dotted_name), runner = runner, capture = capture)
             check(f"positive: dotted repo {dotted_repo!r} accepts {dotted_name!r}", rc == 0, f"rc={rc} stderr={capture.text()[:160]}")
 
-        for dotted_repo, dotted_pr, dotted_name in (
-            # both flatten through `github`; the number-in-the-match rule is
-            # what separates the pages repo's file from `.github`'s check
-            ("celestia-island/.github", 12, "celestia-island-github-io-12-pr-body.md"),
-            ("celestia-island/.github", 12, "my-github-notes-12.md"),
-            ("celestia-island/celestia.ac.cn", 37, "celestia-ac-cn-38-pr-body.md"),
-            ("celestia-island/celestia.ac.cn", 37, "ac-cn-37-pr-body.md"),
-        ):
+        # both flatten through `github`; the number-in-the-match rule is
+        # what separates the pages repo's file from `.github`'s check
+        for dotted_repo, dotted_pr, dotted_name in (("celestia-island/.github", 12, "celestia-island-github-io-12-pr-body.md"), ("celestia-island/.github", 12, "my-github-notes-12.md"), ("celestia-island/celestia.ac.cn", 37, "celestia-ac-cn-38-pr-body.md"), ("celestia-island/celestia.ac.cn", 37, "ac-cn-37-pr-body.md")):
             runner = _fake_gh(_BASE_STATE)
             rc = run(dotted_repo, dotted_pr, body_file(root, dotted_name), runner = runner, capture = capture)
             check(f"negative: {dotted_repo!r} refuses {dotted_name!r}", (rc == EXIT_REFUSED) and (REFUSAL_BODY_PATH in capture.stderr), f"rc={rc} stderr={capture.text()[:160]}")
