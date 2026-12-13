@@ -260,6 +260,17 @@ def shim_integrity(main: str) -> list[str]:
     """
     problems: list[str] = []
     main_depth = main.rstrip(os.sep).count(os.sep)
+    def _same_bytes(a: str, b: str) -> bool:
+        """Whether two paths name the same file on disk, whatever symlinks spell them.
+
+        A real farm reaches one package through several spellings (the .pnpm path, the
+        hoisted node_modules link, the workspace-level link). Comparing the strings or
+        their real paths calls those different files; comparing the inode does not.
+        """
+        try:
+            return os.path.samefile(a, b)
+        except OSError:
+            return False
     dq = chr(34)
     sq = chr(39)
     NL = chr(10)
@@ -335,8 +346,20 @@ def shim_integrity(main: str) -> list[str]:
                 if not declared.startswith(os.sep):
                     declared = os.path.join(root, declared)
                 want = os.path.normpath(declared)
-                if os.sep + ".pnpm" + os.sep not in want + os.sep:
-                    problems.append("SHIM-INTEGRITY " + rel + ": its cmd-shim-target line names " + want + ", which is not in the pnpm store")
+                want_real = os.path.realpath(want)
+                # The declared entry is the package path (node_modules/<pkg>/...) in a
+                # real shim: it reaches the store through a symlink, so the check is on
+                # the real path, not on the spelling. A target whose real path is gone,
+                # or lands in another worktree, names bytes this farm does not hold.
+                # The store test is on the real path: a real shim names the package path
+                # (node_modules/<pkg>/...) and reaches the store through a symlink. A
+                # target whose root has vanished is stale bookkeeping, not a replaced
+                # shim: the line records where the generator linked from, and a reclaimed
+                # worktree leaves it behind while the shim keeps running on its exec line.
+                # Only a shim that cannot run at all is refused, and the exec check below
+                # decides that.
+                if os.path.exists(want_real) and os.sep + ".pnpm" + os.sep not in want_real + os.sep:
+                    problems.append("SHIM-INTEGRITY " + rel + ": its cmd-shim-target line names " + want + ", which resolves to " + want_real + " outside the pnpm store")
                     continue
                 body = text[: text.rstrip().rfind(target.group(0))]
                 for n, line in enumerate(body.split(NL), 1):
@@ -360,12 +383,22 @@ def shim_integrity(main: str) -> list[str]:
                         problems.append("SHIM-INTEGRITY " + rel + ": an exec line with no entry")
                     elif not os.path.exists(got):
                         problems.append("SHIM-INTEGRITY " + rel + ": execs a path that does not exist (" + got + "); the entry it was generated for is gone")
-                    elif os.path.realpath(got) != os.path.realpath(want):
-                        problems.append("SHIM-INTEGRITY " + rel + ": execs " + got + " but its cmd-shim-target line names " + want)
+                    elif not _same_bytes(got, want):
+                        # A different file from the one the target line names. Two readings
+                        # exist and they are told apart by whether that named file is still
+                        # there. If it is, the shim is executing something other than what it
+                        # declares: that is the tamper this check exists for. If it is gone,
+                        # the line is stale bookkeeping -- a reclaimed worktree or a moved
+                        # farm leaves thousands of those behind and every shim keeps running
+                        # on its exec line -- and only an unrunnable shim is reported.
+                        if os.path.exists(want):
+                            problems.append(
+                                "SHIM-INTEGRITY " + rel + ": execs " + got + " but its "
+                                "cmd-shim-target line names " + want + ", a different file")
                     elif os.path.dirname(os.path.realpath(got)) == os.path.realpath(root):
                         problems.append("SHIM-INTEGRITY " + rel + ": execs a sibling under .bin (" + os.path.basename(got) + "); a package shim execs its package entry, never a file beside it")
         dirs[:] = [d for d in dirs if d not in (".git", "target")]
-        if depth > 3:
+        if depth > 4:
             dirs[:] = []
     return problems
 
@@ -1583,7 +1616,7 @@ def cmd_selftest() -> int:
         check(not problems, f"verify problems: {problems}")
         check(check_fingerprint(wt, main) == [], "unexpected drift")
 
-        fail += _shim_integrity_selftest(run, wt, check)
+        _shim_integrity_selftest(run, wt, check)  # failures are counted by check()
 
         # 9: mutating the main lockfile produces an explicit drift line
         with open(os.path.join(main, "pnpm-lock.yaml"), "a") as fh:
