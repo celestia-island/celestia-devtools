@@ -318,6 +318,29 @@ class test_relocated_prose_and_the_skip_lane:
         out = capsys.readouterr().out
         assert ("⏭️" in out) and ("nothing to judge" in out)
 
+    def test_a_quoted_header_path_is_still_a_test_file(self):
+        """#398 round 1 S2: git quotes a header word for any non-ASCII path, and the parser must still see the file.
+
+        With the bare-spelling pattern the path came back empty, the diff looked
+        like "no test file here", and the gate skipped a diff whose claim master
+        refused. The escape is ordinary (``core.quotePath`` defaults to true), so
+        an unquoted-only parser is a fail-open on any repository with a
+        non-ASCII filename.
+        MUT:371-quoted-path -- reverting the header pattern to the bare form makes this a skip and reds the test.
+        """
+        diff = 'diff --git "a/tests/\346\265\213\350\257\225_clamp_test.py" "b/tests/\346\265\213\350\257\225_clamp_test.py"\n' '--- "a/tests/\346\265\213\350\257\225_clamp_test.py"\n' '+++ "b/tests/\346\265\213\350\257\225_clamp_test.py"\n' "@@ -1,0 +1,1 @@\n" "+# measured: this catches the clamp\n"
+        header = [line for line in diff.splitlines() if line.startswith("diff --git")][0]
+        assert comment_gate._header_paths(header) == ("tests/测试_clamp_test.py", "tests/测试_clamp_test.py")
+        report = comment_gate.check_diff(diff)
+        assert report.scanned_lines == 1
+        assert [claim.line for claim in report.claims] == [1]
+        assert report.skipped is None
+
+    def test_a_bare_header_path_still_parses(self):
+        # The spelling every repository uses for an ASCII path, unchanged.
+        assert comment_gate._header_paths("diff --git a/tests/x.test.ts b/tests/x.test.ts") == ("tests/x.test.ts", "tests/x.test.ts")
+        assert comment_gate._header_paths("diff --git a/x b/y") == ("x", "y")
+
 class test_window:
     """The anchor window is ±10 lines, measured in file lines."""
 

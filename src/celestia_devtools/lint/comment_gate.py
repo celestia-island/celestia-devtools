@@ -161,8 +161,69 @@ _HTML_COMMENT = re.compile(r"^\s*<!--")
 _TEST_NAME = re.compile(r"(?:\.(?:test|spec)\.[^/]+$)|(?:_test\.[^/]+$)|(?:(?:^|/)test_[^/]+$)", re.IGNORECASE)
 _TEST_SEGMENTS = frozenset({"test", "tests", "__tests__", "spec", "specs"})
 _HUNK_HEADER = re.compile(r"^@@ -\d+(?:,\d+)? \+(?P<start>\d+)(?:,\d+)? @@")
-_FILE_HEADER = re.compile(r"^diff --git a/(?P<old>.+?) b/(?P<new>.+)$")
-_NEW_FILE = re.compile(r"^\+\+\+ b/(?P<path>.+)$")
+#: ``diff --git a/<old> b/<new>``, in BOTH spellings git emits. For a path with
+#: any non-ASCII byte, or a quote, backslash or control character, git quotes
+#: the header word and escapes the bytes (``core.quotePath`` defaults to true), so
+#: ``diff --git "a/\346\265\213\350\257\225_x.py" "b/..."`` is an ordinary output of an
+#: ordinary repository. A pattern that only knows the bare form silently finds
+#: no path, which the scanner then reads as "no test file in this diff" — a
+#: fail-open (measured in #398 round 1: a quoted test file's claim passed as a
+#: skip while master refused it).
+_FILE_HEADER = re.compile(r'^diff --git (?P<old>"(?:[^"\\]|\\.)*"|\S+) (?P<new>"(?:[^"\\]|\\.)*"|\S+)$')
+_NEW_FILE = re.compile(r'^\+\+\+ (?P<path>"(?:[^"\\]|\\.)*"|\S+)')
+
+def _decode_git_quoted(word: str) -> str:
+    """The bytes inside a git-quoted header word, decoded as the UTF-8 they are.
+
+    git quotes a path by escaping its non-ASCII and special BYTES (octal
+    backslash escapes) inside double quotes. The escapes name bytes, not
+    characters, so the string is unescaped to a byte string first and decoded
+    as UTF-8 after — decoding first turns every multibyte character into
+    mojibake (measured: the octal for a CJK name read back as latin-1). An
+    undecodable result is returned as written: the caller decides whether the
+    path is a test file, and inventing a path from a malformed header is the
+    fail-open this parser exists to close.
+    """
+
+    try:
+        return word[1:-1].encode("latin-1", "backslashreplace").decode("unicode_escape").encode("latin-1").decode("utf-8")
+    except (UnicodeDecodeError, UnicodeEncodeError):
+        return word
+
+def _unquote_path(word: str) -> str:
+    """The filesystem path a diff header word names, in either git spelling.
+
+    The bare form is taken as written (minus its ``a/`` or ``b/`` prefix); the
+    quoted form is a C-style string, so the escapes are decoded and the prefix
+    dropped after decoding — a path whose first byte git happened to escape is
+    then still recognised as the same path. An undecodable word is returned as
+    written rather than raised: the caller's own "is this a test path" test is
+    what decides, and guessing a path out of a malformed header would be the
+    same fail-open in a new place.
+    """
+
+    if word.startswith('"') and word.endswith('"') and (len(word) > 1):
+        try:
+            word = _decode_git_quoted(word)
+        except (UnicodeDecodeError, UnicodeEncodeError):
+            return word
+
+    # The prefix goes after decoding: in the bare spelling it is the first two
+    # characters, and in the quoted one those two bytes were escaped with the
+    # rest of the path.
+    if (len(word) > 2) and (word[1] == "/"):
+        return word[2:]
+
+    return word
+
+def _header_paths(raw: str) -> tuple[str, str] | None:
+    """``(old, new)`` for a ``diff --git`` line, in either git spelling."""
+    header = _FILE_HEADER.match(raw)
+
+    if header is None:
+        return None
+
+    return _unquote_path(header.group("old")), _unquote_path(header.group("new"))
 
 @dataclass(frozen = True)
 class claim:
@@ -635,11 +696,11 @@ def scan_diff(diff: str, contents: Mapping[str, Sequence[str]] | None = None) ->
         return inside, problems
 
     for raw in diff.splitlines():
-        header = _FILE_HEADER.match(raw)
+        paths = _header_paths(raw)
 
-        if header:
+        if paths is not None:
             close_file()
-            current_path = header.group("new")
+            current_path = paths[1]
             continue
 
         hunk = _HUNK_HEADER.match(raw)
@@ -665,7 +726,7 @@ def scan_diff(diff: str, contents: Mapping[str, Sequence[str]] | None = None) ->
             label = _NEW_FILE.match(raw)
 
             if label and (current_path is not None):
-                current_path = label.group("path")
+                current_path = _unquote_path(label.group("path"))
 
             continue
 
@@ -1026,7 +1087,7 @@ def _diff_new_paths(diff: str) -> list[str]:
 
         if label and (current is not None):
             # A new file spells its path only here (`a/` is ``/dev/null``).
-            current = label.group("path")
+            current = _unquote_path(label.group("path"))
 
             if current not in paths:
                 paths.append(current)
@@ -1181,7 +1242,7 @@ def _recount_added_comment_lines(diff: str) -> int:
             label = _NEW_FILE.match(raw)
 
             if label:
-                path = label.group("path")
+                path = _unquote_path(label.group("path"))
 
             continue
 
