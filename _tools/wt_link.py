@@ -282,6 +282,24 @@ def shim_integrity(main: str) -> list[str]:
                     return True
             i += 1
         return False
+    def _package_name(path: str) -> str | None:
+        """The package a path places under a node_modules directory, scope included.
+
+        Used to compare two spellings when they disagree: the same package
+        reached through another tree is stale bookkeeping, a different package
+        is a shim pointed at bytes it does not belong to.
+        """
+        parts = os.path.normpath(path).replace(os.sep, "/").split("/")
+        marks = [i for i, part in enumerate(parts) if part == "node_modules"]
+        if not marks:
+            return None
+        i = marks[-1]
+        if i + 1 >= len(parts):
+            return None
+        if parts[i + 1].startswith("@") and i + 2 < len(parts):
+            return parts[i + 1] + "/" + parts[i + 2]
+        return parts[i + 1]
+
     def _same_bytes(a: str, b: str) -> bool:
         """Whether two paths name the same file on disk, whatever symlinks spell them.
 
@@ -429,6 +447,14 @@ def shim_integrity(main: str) -> list[str]:
                         # farm leaves thousands of those behind and every shim keeps running
                         # on its exec line -- and only an unrunnable shim is reported.
                         if os.path.exists(want):
+                            # The named file is still there and the shim runs something
+                            # else. That is a finding unless both are the same package:
+                            # an install run inside another tree leaves the target line
+                            # naming that tree's copy, and the shim runs this farm's
+                            # copy of the very same package. Same package, other tree,
+                            # is stale bookkeeping; another package is the tamper.
+                            if _package_name(got) == _package_name(want):
+                                continue
                             problems.append(
                                 "SHIM-INTEGRITY " + rel + ": execs " + got + " but its "
                                 "cmd-shim-target line names " + want + ", a different file")
