@@ -24,8 +24,8 @@ problem, so a body both refuse for different legs agrees by design (the
 
 The claim is scoped to the corpus on purpose. The two parsers DO disagree by
 design on a small, ENUMERATED set of bodies, and every member is declared below
-and asserted in its one allowed direction (the mirror may be stricter, never  # comment-gate-ok: definitional — the corpus compares verdicts, never reasons
-looser) rather than papered over by a corpus that never meets it. There are two  # comment-gate-ok: continuation of the definitional sentence above
+and asserted in its one allowed direction (the mirror may be stricter, never  # comment-gate-ok: definitional — held by test_no_disagreements_on_the_corpus
+looser) rather than papered over by a corpus that never meets it. There are two  # comment-gate-ok: held by the same test
 members today:
 
 * ``STRICTER_ON_MIRROR`` — a real prose record with a fenced ``verify:`` sample
@@ -328,7 +328,7 @@ class test_planted_drift_is_caught:
         assert disagreements() == ["c3=2"]
 
 class test_the_head_join_key_is_a_declared_asymmetry:
-    # (#372) The mirror refuses a c3 record that does not name its head; the  # comment-gate-ok: the refusal message is asserted two lines below
+    # (#372) The mirror refuses a c3 record that does not name its head; the  # comment-gate-ok: held by test_the_mirror_refuses_it_and_names_the_join_key below
     # authority accepts it. Pinned in both halves of the claim so neither side
     # can move silently: the looseness is not on the mirror (it refuses), and
     # the acceptance is not read as parity (it is declared out of the corpus).
