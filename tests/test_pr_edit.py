@@ -119,7 +119,7 @@ def test_dotted_owned_path_accepted(repo, pr, path):
     assert body_path_problems(path, repo, pr) == []
 
 # the pages repo's file vs `.github`: both flatten through `github`
-# the documented shape without the number does not identify the target
+# the documented shape without the number does not identify the target  # comment-gate-ok: pinned by test_dotted_owned_path_accepted and the selftest positive loop
 # the reversed ordering still has to carry THIS number and THIS repo
 # the pages repo's REVERSED body file must not satisfy `.github` either
 @pytest.mark.parametrize(("repo", "pr", "path"),[("celestia-island/.github", 12, "/tmp/celestia-island-github-io-12-pr-body.md"), ("celestia-island/.github", 12, "/tmp/my-github-notes-12.md"), ("celestia-island/celestia.ac.cn", 37, "/tmp/celestia-ac-cn-pr-body.md"), ("celestia-island/celestia.ac.cn", 37, "/tmp/celestia-ac-cn-38-pr-body.md"), ("celestia-island/celestia.ac.cn", 37, "/tmp/ac-cn-37-pr-body.md"), ("celestia-island/celestia.ac.cn", 37, "/tmp/pr-38-celestia-ac-cn-pr-body.md"), ("celestia-island/.github", 12, "/tmp/pr-12-celestia-island-github-io-pr-body.md"), ("celestia-island/docs.celestia.world", 37, "/tmp/arona-docs-celestia-world-37-pr-body.md"), ("celestia-island/docs.celestia.world", 37, "/tmp/my-docs-celestia-world-37-pr-body.md")])
@@ -128,7 +128,7 @@ def test_dotted_foreign_or_unshaped_path_refused(repo, pr, path):
 
 @pytest.mark.parametrize("repo", ["celestia-island/.", "celestia-island/..", "celestia-island/---"])
 def test_a_repo_name_that_flattens_to_nothing_refuses(repo):
-    # `"" in flat` is always true; without this guard the repo-name half of
+    # `"" in flat` is always true; without this guard the repo-name half of  # comment-gate-ok: pinned by test_a_repo_name_that_flattens_to_nothing_refuses
     # the gate is a no-op for these three (all of which pass _REPO_RE).
     problems = body_path_problems("/tmp/anything-37-pr-body.md", repo, 37)
     assert problems and ("has no usable name" in problems[0])
