@@ -1668,47 +1668,37 @@ def _fetch_command(head: str, branch: str) -> str:
 
     return f"git fetch origin refs/heads/{shlex.quote(branch)}" if branch else f"git fetch origin {shlex.quote(head)}"
 
-def _decode_git_quoted(word: str) -> str:
-    """A git-quoted header word, decoded; the scanner owns the implementation.
-
-    Deliberately a thin forwarder: the comment gate's parser and this one must
-    agree byte for byte on what a quoted path names, and two copies of a
-    decoder is how they drift apart (the first copy of this fix did).
-    """
-    # py-style-ok: no-block-imports: forwarded lazily, same contract as the other gates.
-    from celestia_devtools.lint.comment_gate import _decode_git_quoted as decode
-
-    return decode(word)
-
 def _diff_paths(diff_text: str) -> list[str]:
     """The new-side paths a unified diff touches, in either git spelling.
 
-    A path with any non-ASCII byte (or a quote, backslash or control
-    character) is emitted by git as a QUOTED header word with the bytes
-    escaped — an ordinary output of an ordinary repository, not an edge case.
-    A parser that only knows the bare spelling finds no path at all, and this
-    function's answer is what decides whether the comment gate runs: the
-    caller reads an empty list as "this PR touches no test file" and skips
-    the whole gate (#398 round 1 measured that fail-open end to end).
+    A path with a non-ASCII byte (or a quote, backslash or control character)
+    is emitted by git as a QUOTED header word with the bytes escaped, and a
+    path with a space is emitted bare — both are ordinary output of an
+    ordinary repository. A parser that knows only one spelling finds no path
+    or the wrong one, and this function's answer is what decides whether the
+    comment gate runs: the caller reads an empty list as "this PR touches no
+    test file" and skips the whole gate (#398 measured that fail-open end to
+    end, twice: once per spelling).
+
+    The parser is the scanner's, not a copy. Round 2 found the header pattern
+    duplicated here three lines below a docstring saying two copies is how
+    they drift — and the space bug lived in both copies at once.
     """
-    pattern = re.compile(r'^diff --git (?P<old>"(?:[^"\\]|\\.)*"|\S+) (?P<new>"(?:[^"\\]|\\.)*"|\S+)$')
+    # py-style-ok: no-block-imports: forwarded lazily, same contract as the other gates.
+    from celestia_devtools.lint.comment_gate import _header_paths
+
     paths: list[str] = []
 
     for line in diff_text.splitlines():
-        match = pattern.match(line)
+        header = _header_paths(line)
 
-        if match is None:
+        if header is None:
             continue
 
-        word = match.group("new")
+        current = header[1]
 
-        if word.startswith('"') and word.endswith('"') and (len(word) > 1):
-            word = _decode_git_quoted(word)
-
-        if (len(word) > 2) and (word[1] == "/"):
-            word = word[2:]
-
-        paths.append(word)
+        if (current not in paths) and (current != "/dev/null"):
+            paths.append(current)
 
     return paths
 

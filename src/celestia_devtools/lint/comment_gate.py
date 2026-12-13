@@ -161,16 +161,6 @@ _HTML_COMMENT = re.compile(r"^\s*<!--")
 _TEST_NAME = re.compile(r"(?:\.(?:test|spec)\.[^/]+$)|(?:_test\.[^/]+$)|(?:(?:^|/)test_[^/]+$)", re.IGNORECASE)
 _TEST_SEGMENTS = frozenset({"test", "tests", "__tests__", "spec", "specs"})
 _HUNK_HEADER = re.compile(r"^@@ -\d+(?:,\d+)? \+(?P<start>\d+)(?:,\d+)? @@")
-#: ``diff --git a/<old> b/<new>``, in BOTH spellings git emits. For a path with
-#: any non-ASCII byte, or a quote, backslash or control character, git quotes
-#: the header word and escapes the bytes (``core.quotePath`` defaults to true), so
-#: ``diff --git "a/\346\265\213\350\257\225_x.py" "b/..."`` is an ordinary output of an
-#: ordinary repository. A pattern that only knows the bare form silently finds
-#: no path, which the scanner then reads as "no test file in this diff" — a
-#: fail-open (measured in #398 round 1: a quoted test file's claim passed as a
-#: skip while master refused it).
-_FILE_HEADER = re.compile(r'^diff --git (?P<old>"(?:[^"\\]|\\.)*"|\S+) (?P<new>"(?:[^"\\]|\\.)*"|\S+)$')
-_NEW_FILE = re.compile(r'^\+\+\+ (?P<path>"(?:[^"\\]|\\.)*"|\S+)')
 
 def _decode_git_quoted(word: str) -> str:
     """The bytes inside a git-quoted header word, decoded as the UTF-8 they are.
@@ -216,14 +206,84 @@ def _unquote_path(word: str) -> str:
 
     return word
 
-def _header_paths(raw: str) -> tuple[str, str] | None:
-    """``(old, new)`` for a ``diff --git`` line, in either git spelling."""
-    header = _FILE_HEADER.match(raw)
+#: git quotes a header word for any path with a non-ASCII byte, a quote, a
+#: backslash or a control character (core.quotePath defaults to true) and
+#: never for a space. A diff --git header is two words around one separating
+#: space, and either word may be a quoted string that itself contains spaces,
+#: so no pattern can split it from the left: _header_paths anchors the NEW word
+#: from the right and takes the old side as what precedes it. Two earlier cuts
+#: were wrong in opposite directions -- a bare-only pattern dropped every quoted
+#: path (round 1 S2), a non-space-run pattern dropped every spaced path (round
+#: 2 S0) -- each time turning a master refusal into a skip.
+_NEW_FILE = re.compile(r'^\+\+\+ (?P<path>.+)$')
 
-    if header is None:
+def _header_paths(raw: str) -> tuple[str, str] | None:
+    """Split a `diff --git` line into ``(old, new)``, in either git spelling.
+
+    The new-side word is read from the RIGHT: a quoted word ends at the last
+    quote and opens at the first unescaped quote before it; a bare word runs to
+    the end of the line and may contain spaces, so it starts after the last
+    ` b/` separator. Everything before that is the old-side word, quoted or bare.
+    Returns `None` for anything that is not a `diff --git` line.
+    """
+    prefix = "diff --git "
+
+    if not raw.startswith(prefix):
         return None
 
-    return _unquote_path(header.group("old")), _unquote_path(header.group("new"))
+    rest = raw[len(prefix):]
+    quote = '"'
+    backslash = chr(92)
+
+    if rest.endswith(quote) and (len(rest) > 1):
+        close = len(rest) - 1
+        i = close - 1
+
+        while (i > 0) and not ((rest[i] == quote) and (rest[i - 1] != backslash)):
+            i -= 1
+
+        if i <= 0:
+            return None
+
+        return _unquote_path(rest[: i - 1].rstrip()), _unquote_path(rest[i:])
+
+    # A quoted OLD word followed by a bare NEW one: the separator is the first
+    # space after the old word's closing quote.
+    if rest.startswith(quote):
+        close = _closing_quote(rest)
+
+        if close < 0:
+            return None
+
+        return _unquote_path(rest[: close + 1]), _unquote_path(rest[close + 1:].lstrip())
+
+    sep = rest.rfind(" b/")
+
+    if sep < 0:
+        return None
+
+    return _unquote_path(rest[:sep]), _unquote_path(rest[sep + 1:])
+
+def _closing_quote(rest: str) -> int:
+    """Index of the quote that CLOSES the word opening at `rest[0]`, or -1."""
+    backslash = chr(92)
+    i = 1
+
+    while i < len(rest):
+        if (rest[i] == '"') and (rest[i - 1] != backslash):
+            return i
+
+        i += 1
+
+    return -1
+
+def _new_file_path(raw: str) -> str | None:
+    """The path a ``+++ <word>`` line names, in either git spelling."""
+
+    if not raw.startswith("+++ "):
+        return None
+
+    return _unquote_path(raw[4:])
 
 @dataclass(frozen = True)
 class claim:
@@ -250,10 +310,6 @@ class report:
     hits: int
     claims: tuple[claim, ...]
     problems: tuple[str, ...]
-    #: Added comment lines the diff merely moved (byte-identical, whitespace
-    #: aside, to a line the same file lost). Not judged, but counted so the
-    #: skip line can say what it skipped.
-    relocated_lines: int = 0
     #: The loud skip, when the gate had nothing to judge and an independent
     #: re-count agreed. `None` whenever the gate judged anything or refused.
     skipped: str | None = None
@@ -492,20 +548,12 @@ def scan_file(path: str, text: str) -> tuple[list[claim], int]:
 
     return claims, hits
 
-def scan_diff(diff: str, contents: Mapping[str, Sequence[str]] | None = None) -> tuple[list[claim], int, int, list[str], int]:
-    """Scan a unified diff; return ``(claims, hits, scanned_comment_lines, notes, relocated_lines)``.
+def scan_diff(diff: str, contents: Mapping[str, Sequence[str]] | None = None) -> tuple[list[claim], int, int, list[str]]:
+    """Scan a unified diff; return ``(claims, hits, scanned_comment_lines, notes)``.
 
     Only ``+`` lines of test files are candidates — the gate judges what *this
     change adds*, and complaining about a file a PR merely touches would block
     work on evidence the author did not write.
-
-    ``relocated_lines`` counts the added lines whose text (whitespace aside) is
-    byte-identical to a line the same file LOST. It is reported and not acted
-    on: a formatter's re-indent and a claim moved away from its anchor look the
-    same in a diff, and judging which is which needs the anchor's own travel —
-    its own change (#371 shape A, deferred after #398 review round 1). The
-    count exists so the skip line below can say what was in the diff without
-    guessing.
 
     The unit of scanning is **one section of one file**, and a section is a run
     of lines the patch actually shows, laid out by **file line number**. The
@@ -562,10 +610,6 @@ def scan_diff(diff: str, contents: Mapping[str, Sequence[str]] | None = None) ->
     hits = 0
     scanned = 0
     notes: list[str] = []
-    #: Per test file, the text of every line this diff REMOVES (whitespace
-    #: aside). Kept for the skip line's own arithmetic: it is how the gate can
-    #: say what it did NOT judge without guessing (#371, shape B).
-    removed: dict[str, set[str]] = {}
     #: ``(path, line, text)`` of every added test line, classified after the walk.
     shown_after_walk: list[tuple[str, int, str]] = []
     scanned_numbers: dict[str, set[int]] = {}
@@ -723,10 +767,10 @@ def scan_diff(diff: str, contents: Mapping[str, Sequence[str]] | None = None) ->
         if not in_hunk:
             # Header block only: the per-file label, which for a new file is
             # the only place the real path appears (`a/` is ``/dev/null``).
-            label = _NEW_FILE.match(raw)
+            label = _new_file_path(raw)
 
             if label and (current_path is not None):
-                current_path = _unquote_path(label.group("path"))
+                current_path = label
 
             continue
 
@@ -773,15 +817,7 @@ def scan_diff(diff: str, contents: Mapping[str, Sequence[str]] | None = None) ->
 
         if prefix in ("-", "\\"):
             # A removal shifts nothing in the NEW file: `-` lines do not advance
-            # its line numbers, and `\\ No newline` is not a line at all. A
-            # removed TEST-FILE line is still remembered, whitespace aside: an
-            # added line with the same text in this file is a relocation.
-            if (prefix == "-") and (current_path is not None) and is_test_path(current_path):
-                lost = _content(body).strip()
-
-                if lost:
-                    removed.setdefault(current_path, set()).add(lost)
-
+            # its line numbers, and `\ No newline` is not a line at all.
             continue
 
         if raw == "":
@@ -809,29 +845,6 @@ def scan_diff(diff: str, contents: Mapping[str, Sequence[str]] | None = None) ->
                     # out of the window's code lines).
                     section_lines[index] = (number, DOC_CONTINUATION + content)
 
-    #: How many added comment lines are byte-identical (whitespace aside) to a
-    #: line the same file lost. Reported so the skip line can be specific, and
-    #: NOT acted on: whether such a line is a formatter's re-indent or a claim
-    #: moved away from its proof cannot be told from the diff alone, and two
-    #: review rounds measured both directions of that mistake (#398 round 1).
-    #: Judging it correctly needs a rule about the ANCHOR's travel, which is
-    #: its own change; until then the gate judges every added line as before.
-    relocated = 0
-
-    for path, file_sections in per_file:
-        lost = removed.get(path)
-
-        if not lost:
-            continue
-
-        for section_lines in file_sections:
-            for _, content in section_lines:
-                if content.startswith(CONTEXT_MARK) or (comment_body(content) is None):
-                    continue
-
-                if _claim_text(content) in lost:
-                    relocated += 1
-
     for path, number, content in shown_after_walk:
         marked = number in inside_docstrings.get(path, set())
 
@@ -857,7 +870,7 @@ def scan_diff(diff: str, contents: Mapping[str, Sequence[str]] | None = None) ->
     # A zero count is NOT a note here: whether "nothing scanned" is a clean
     # skip or a broken extractor is check_diff's call, and it needs the recount
     # to make it.
-    return claims, hits, scanned, notes, relocated
+    return claims, hits, scanned, notes
 
 #: A context line's marker. NUL cannot appear in a source line, so a context
 #: line can never accidentally look like a comment — the previous "prepend a
@@ -1073,21 +1086,21 @@ def _diff_new_paths(diff: str) -> list[str]:
     current: str | None = None
 
     for raw in diff.splitlines():
-        header = _FILE_HEADER.match(raw)
+        header = _header_paths(raw)
 
-        if header:
-            current = header.group("new")
+        if header is not None:
+            current = header[1]
 
             if (current not in paths) and (current != "/dev/null"):
                 paths.append(current)
 
             continue
 
-        label = _NEW_FILE.match(raw)
+        label = _new_file_path(raw)
 
         if label and (current is not None):
             # A new file spells its path only here (`a/` is ``/dev/null``).
-            current = _unquote_path(label.group("path"))
+            current = label
 
             if current not in paths:
                 paths.append(current)
@@ -1223,14 +1236,16 @@ def _recount_added_comment_lines(diff: str) -> int:
     """
     path: str | None = None
     in_hunk = False
+    #: Per test file, every added ``+`` line in patch order, kept with the file
+    #: it belongs to so the count can be settled AFTER the walk.
+    added: list[tuple[str, str]] = []
     lost: dict[str, set[str]] = {}
-    total = 0
 
     for raw in diff.splitlines():
-        header = _FILE_HEADER.match(raw)
+        header = _header_paths(raw)
 
-        if header:
-            path = header.group("new")
+        if header is not None:
+            path = header[1]
             in_hunk = False
             continue
 
@@ -1239,10 +1254,10 @@ def _recount_added_comment_lines(diff: str) -> int:
             continue
 
         if not in_hunk:
-            label = _NEW_FILE.match(raw)
+            label = _new_file_path(raw)
 
             if label:
-                path = _unquote_path(label.group("path"))
+                path = label
 
             continue
 
@@ -1259,7 +1274,18 @@ def _recount_added_comment_lines(diff: str) -> int:
 
             continue
 
-        if (comment_body(content) is not None) and (content.strip() not in lost.get(path, set())):
+        added.append((path, content))
+
+    # Settled AFTER the walk, and this is the whole point of the second road:
+    # git lists the additions of a block moved up a file BEFORE its removals, so
+    # a count that decides while walking calls those lines new prose and
+    # disagrees with the walker, which has the whole diff — the disagreement then
+    # refuses the very formatting change this gate exists to allow (#398 round 1
+    # S1, measured on a real `git diff`).
+    total = 0
+
+    for file, content in added:
+        if (comment_body(content) is not None) and (content.strip() not in lost.get(file, set())):
             total += 1
 
     return total
@@ -1278,7 +1304,7 @@ def check_diff(diff: str, *, root: str | Path | None = None, rev: str | None = N
     hunk leaves a block open rather than guessing. A file git cannot produce
     is NOT silently degraded to that walk: it refuses and names the line.
     """
-    claims, hits, scanned, notes, relocated = scan_diff(diff, contents = _new_side_contents(diff, root = root, rev = rev))
+    claims, hits, scanned, notes = scan_diff(diff, contents = _new_side_contents(diff, root = root, rev = rev))
     problems = list(notes)
     skipped: str | None = None
 
@@ -1294,8 +1320,7 @@ def check_diff(diff: str, *, root: str | Path | None = None, rev: str | None = N
         if recount:
             problems.append(f"zero comment lines scanned, but an independent re-count of the same diff finds {recount} added test-file comment line(s) — " "the scanner saw none of them, which is the shape of a broken extractor, not of a clean change; refusing")
         else:
-            moved = f"; {relocated} relocated line(s) byte-identical to a line the same file lost" if relocated else ""
-            skipped = f"nothing to judge: the diff adds no comment line of its own to a test file (0 scanned, 0 by an independent re-count of the diff{moved})"
+            skipped = "nothing to judge: the diff adds no comment line of its own to a test file (0 scanned, 0 by an independent re-count of the diff)"
 
     if (hits == 0) and (scanned > 0):
         problems.append(f"zero behaviour-claim hits across {scanned} comment line(s) — the " "vocabulary (BEHAVIOUR_TERMS) matched nothing, which is the shape of " "a mis-typed pattern, not of a clean change; refusing")
@@ -1306,7 +1331,7 @@ def check_diff(diff: str, *, root: str | Path | None = None, rev: str | None = N
 
     # A skip is the WHOLE verdict: beside any other refusal the gate is
     # refusing, and a line that says "nothing to judge" would misstate it.
-    return report(scanned_lines = scanned, hits = hits, claims = tuple(claims), problems = tuple(problems), relocated_lines = relocated, skipped = skipped if not problems else None)
+    return report(scanned_lines = scanned, hits = hits, claims = tuple(claims), problems = tuple(problems), skipped = skipped if not problems else None)
 
 def check_files(paths: Sequence[str]) -> report:
     """The gate's verdict over whole files (corpus probes / a single-file lint)."""

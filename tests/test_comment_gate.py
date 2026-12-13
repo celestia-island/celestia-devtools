@@ -263,7 +263,8 @@ class test_relocated_prose_and_the_skip_lane:
         #398 measured both mistakes in the two directions — exempting by text let
         a moved claim through, keying on the line number exempted nothing on the
         real rustfmt PRs (their offsets run to 67 lines). So the line is judged,
-        and the skip line NAMES how many such lines the diff had.
+        and no count of such lines is kept: a relocated line is also a scanned
+        line, so the branch that would have printed it never ran (round 2).
         MUT:371-shape-a -- implementing the text-only exemption makes this a
         skip and reds the test.
 
@@ -274,7 +275,6 @@ class test_relocated_prose_and_the_skip_lane:
         diff = _single_hunk("-// measured on the 0.55 line: the clamp does not run for the first sample\n+    // measured on the 0.55 line: the clamp does not run for the first sample\n", start = 1, count = 1, old_count = 1)
         report = comment_gate.check_diff(diff)
         assert [claim.line for claim in report.claims] == [1]
-        assert report.relocated_lines == 1
         assert report.skipped is None
 
     def test_a_moved_anchor_still_anchors_a_neighbour(self):
@@ -283,7 +283,6 @@ class test_relocated_prose_and_the_skip_lane:
         diff = _single_hunk("-// MUT: clamp-guard\n+    // MUT: clamp-guard\n+// measured: this catches the clamp\n", start = 1, count = 2, old_count = 1)
         report = comment_gate.check_diff(diff)
         assert report.claims == ()
-        assert report.relocated_lines == 1
 
     def test_a_test_change_with_no_comment_skips_loudly(self):
         # The other #371 shape (hikari #1873's stock_snapshot.rs hunks, had
@@ -291,7 +290,7 @@ class test_relocated_prose_and_the_skip_lane:
         # the additions.
         diff = _single_hunk("+expect(1).toBe(1);\n", count = 1)
         report = comment_gate.check_diff(diff)
-        assert (report.scanned_lines, report.relocated_lines) == (0, 0)
+        assert report.scanned_lines == 0
         assert report.problems == ()
         assert report.ok
         assert report.skipped and ("independent re-count" in report.skipped), report.skipped
@@ -335,6 +334,40 @@ class test_relocated_prose_and_the_skip_lane:
         assert report.scanned_lines == 1
         assert [claim.line for claim in report.claims] == [1]
         assert report.skipped is None
+
+    def test_a_spaced_header_path_is_still_a_test_file(self):
+        """#398 round 2 S0: git does not quote a space, so a path with one is a BARE word that the first cut's non-space-run pattern dropped. MUT:398-spaced-path
+
+        The whole file fell out of the walker's view and a master refusal became
+        a skip. The new-side word is now read from the right, spaces included;
+        MUT:398-spaced-path-reds -- spelling it as a non-space run again makes this a skip again.
+        """
+        diff = "diff --git a/tests/my component.test.ts b/tests/my component.test.ts\n" "--- a/tests/my component.test.ts\n" "+++ b/tests/my component.test.ts\n" "@@ -1,0 +1,1 @@\n" "+// measured: this catches the clamp\n"
+        report = comment_gate.check_diff(diff)
+        assert report.scanned_lines == 1
+        assert [claim.path for claim in report.claims] == ["tests/my component.test.ts"]
+        assert report.skipped is None
+
+    def test_a_mixed_quoting_header_splits_both_words(self):
+        # A quoted old word with a bare new one, and the reverse: the separator
+        # is one space and either word may hold spaces of its own.
+        assert comment_gate._header_paths('diff --git "a/old name.py" b/new name.py') == ("old name.py", "new name.py")
+        assert comment_gate._header_paths('diff --git a/bare name.py "b/quoted name.py"') == ("bare name.py", "quoted name.py")
+
+    def test_the_recount_is_order_free(self):
+        """#398 round 1 S1 / round 2 S1: git lists a moved block's additions before its removals, so a count that decides while walking disagrees with the walker.
+
+        Both orders must give the re-count the same answer; the verdict on a
+        moved claim is the walker's (judged), and the witness must not flip it.
+        MUT:398-recount-order -- deciding the count inside the walk makes the addition-first order recount 1 and reds this test.
+        """
+        down = _diff(_hunk("-// measured: the clamp does not run\n", start = 1, count = 0, old_count = 1), _hunk("+// measured: the clamp does not run\n", start = 60, count = 1))
+        up = _diff(_hunk("+// measured: the clamp does not run\n", start = 3, count = 1), _hunk("-// measured: the clamp does not run\n", start = 60, count = 0, old_count = 1))
+        assert comment_gate._recount_added_comment_lines(down) == comment_gate._recount_added_comment_lines(up) == 0
+
+        for diff in (down, up):
+            report = comment_gate.check_diff(diff)
+            assert (report.scanned_lines, len(report.claims)) == (1, 1), (report.scanned_lines, [c.line for c in report.claims])
 
     def test_a_bare_header_path_still_parses(self):
         # The spelling every repository uses for an ASCII path, unchanged.
@@ -476,7 +509,7 @@ class test_negative_controls:
         from outside.
         MUT:371-recount -- deleting the re-count from check_diff turns this into a skip and reds the test.
         """
-        monkeypatch.setattr(comment_gate, "scan_diff", lambda diff, contents = None: ([], 0, 0, [], 0))
+        monkeypatch.setattr(comment_gate, "scan_diff", lambda diff, contents = None: ([], 0, 0, []))
         report = comment_gate.check_diff(_add_claim_diff("// measured: this catches it"))
         assert report.scanned_lines == 0
         assert report.skipped is None
@@ -759,7 +792,7 @@ class test_docstrings:
         """
         quote = '"' * 3
         diff = _py_diff("+" + quote + "Header.\n+    prose\n+def f():\n+    x = \"never\"\n", count = 4)
-        claims, hits, scanned, notes, _relocated = comment_gate.scan_diff(diff)
+        claims, hits, scanned, notes = comment_gate.scan_diff(diff)
         assert (scanned, hits) == (4, 1), (scanned, hits, claims)
         assert [claim.render() for claim in claims] == ['tests/test_x.py:4: x = "never"'], claims
         assert any("never closed" in note for note in notes), notes
@@ -899,7 +932,7 @@ def test_a_claim_never_carries_the_walkers_own_markers():
     """
     marked = comment_gate.CONTEXT_MARK + comment_gate.DOC_CONTINUATION + "Reverting the filter reds this test."
     diff = "diff --git a/tests/test_x.py b/tests/test_x.py\n--- a/tests/test_x.py\n+++ b/tests/test_x.py\n" "@@ -1,4 +1,4 @@\n" ' """Header.\n' " Reverting the filter reds this test.\n" ' """\n' " x = 1\n"
-    claims, _hits, _scanned, _notes, _relocated = comment_gate.scan_diff(diff)
+    claims, _hits, _scanned, _notes = comment_gate.scan_diff(diff)
     assert [entry.line for entry in claims] == [2], claims
     control = [ord(char) for char in marked if char in (comment_gate.CONTEXT_MARK, comment_gate.DOC_CONTINUATION)]
     assert control, "the fixture must carry both markers"
