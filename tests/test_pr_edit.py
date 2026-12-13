@@ -122,7 +122,7 @@ def test_dotted_owned_path_accepted(repo, pr, path):
 # the documented shape without the number does not identify the target
 # the reversed ordering still has to carry THIS number and THIS repo
 # the pages repo's REVERSED body file must not satisfy `.github` either
-@pytest.mark.parametrize(("repo", "pr", "path"),[("celestia-island/.github", 12, "/tmp/celestia-island-github-io-12-pr-body.md"), ("celestia-island/.github", 12, "/tmp/my-github-notes-12.md"), ("celestia-island/celestia.ac.cn", 37, "/tmp/celestia-ac-cn-pr-body.md"), ("celestia-island/celestia.ac.cn", 37, "/tmp/celestia-ac-cn-38-pr-body.md"), ("celestia-island/celestia.ac.cn", 37, "/tmp/ac-cn-37-pr-body.md"), ("celestia-island/celestia.ac.cn", 37, "/tmp/pr-38-celestia-ac-cn-pr-body.md"), ("celestia-island/.github", 12, "/tmp/pr-12-celestia-island-github-io-pr-body.md")])
+@pytest.mark.parametrize(("repo", "pr", "path"),[("celestia-island/.github", 12, "/tmp/celestia-island-github-io-12-pr-body.md"), ("celestia-island/.github", 12, "/tmp/my-github-notes-12.md"), ("celestia-island/celestia.ac.cn", 37, "/tmp/celestia-ac-cn-pr-body.md"), ("celestia-island/celestia.ac.cn", 37, "/tmp/celestia-ac-cn-38-pr-body.md"), ("celestia-island/celestia.ac.cn", 37, "/tmp/ac-cn-37-pr-body.md"), ("celestia-island/celestia.ac.cn", 37, "/tmp/pr-38-celestia-ac-cn-pr-body.md"), ("celestia-island/.github", 12, "/tmp/pr-12-celestia-island-github-io-pr-body.md"), ("celestia-island/docs.celestia.world", 37, "/tmp/arona-docs-celestia-world-37-pr-body.md"), ("celestia-island/docs.celestia.world", 37, "/tmp/my-docs-celestia-world-37-pr-body.md")])
 def test_dotted_foreign_or_unshaped_path_refused(repo, pr, path):
     assert body_path_problems(path, repo, pr)
 

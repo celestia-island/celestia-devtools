@@ -145,7 +145,8 @@ def body_path_problems(path: str, repo: str, pr: int) -> list[str]:
 
     A repo name that does not survive :func:`_flatten` unchanged (dots,
     underscores, a leading dot) is accepted only when the flattened name and
-    the number sit ADJACENT to each other in the basename, in either order:
+    the number OPEN the basename together, in either order (after an optional
+    ``pr-`` or ``celestia-island-`` prefix):
     ``celestia-ac-cn-37-…`` and ``pr-37-celestia-ac-cn-…`` both pass, while
     ``celestia-ac-cn-pr-body.md`` (no number) and ``ac-cn-37-…`` (a truncation)
     do not.  Adjacency is what keeps two repos with overlapping flattened names
@@ -189,9 +190,19 @@ def body_path_problems(path: str, repo: str, pr: int) -> list[str]:
         # ``<repo>-<pr>-pr-body.md`` shape with the NUMBER inside the match keeps
         # the acceptance narrow: no other repo's file arrives at this name and
         # this number by accident.
-        adjacent = (rf"(?:^|-){re.escape(name_flat)}-{pr}(?:-|$)", rf"(?:^|-){pr}-{re.escape(name_flat)}(?:-|$)")
+        # Anchored at the START of the basename, after the two optional prefixes
+        # the docs allow: a SUFFIX match is the mirror of the prefix collision this
+        # rule exists to stop (measured: `docs.celestia.world` accepted
+        # `arona-docs-celestia-world-37-…` when the match was merely delimited).
+        candidates = {flat}
 
-        if not any(re.search(pattern, flat) for pattern in adjacent):
+        for prefix in ("pr-", "celestia-island-", "celestia-island-pr-"):
+            if flat.startswith(prefix):
+                candidates.add(flat[len(prefix):])
+
+        heads = (f"{name_flat}-{pr}", f"{pr}-{name_flat}")
+
+        if not any((candidate == head) or candidate.startswith(head + "-") for candidate in candidates for head in heads):
             return [_body_path_refusal(resolved, name, pr)]
     elif ("-".join(filter(None, ("celestia-island", name))) not in flat) and (name not in flat):
         return [_body_path_refusal(resolved, name, pr)]
@@ -579,7 +590,7 @@ def selftest() -> int:
 
         # both flatten through `github`; the number-in-the-match rule is
         # what separates the pages repo's file from `.github`'s check
-        for dotted_repo, dotted_pr, dotted_name in (("celestia-island/.github", 12, "celestia-island-github-io-12-pr-body.md"), ("celestia-island/.github", 12, "my-github-notes-12.md"), ("celestia-island/celestia.ac.cn", 37, "celestia-ac-cn-38-pr-body.md"), ("celestia-island/celestia.ac.cn", 37, "ac-cn-37-pr-body.md")):
+        for dotted_repo, dotted_pr, dotted_name in (("celestia-island/.github", 12, "celestia-island-github-io-12-pr-body.md"), ("celestia-island/.github", 12, "my-github-notes-12.md"), ("celestia-island/celestia.ac.cn", 37, "celestia-ac-cn-38-pr-body.md"), ("celestia-island/celestia.ac.cn", 37, "ac-cn-37-pr-body.md"), ("celestia-island/docs.celestia.world", 37, "arona-docs-celestia-world-37-pr-body.md"), ("celestia-island/docs.celestia.world", 37, "my-docs-celestia-world-37-pr-body.md")):
             runner = _fake_gh(_BASE_STATE)
             rc = run(dotted_repo, dotted_pr, body_file(root, dotted_name), runner = runner, capture = capture)
             check(f"negative: {dotted_repo!r} refuses {dotted_name!r}", (rc == EXIT_REFUSED) and (REFUSAL_BODY_PATH in capture.stderr), f"rc={rc} stderr={capture.text()[:160]}")
