@@ -568,9 +568,9 @@ def selftest() -> int:
 
         # ── refusal 2c: dotted / hidden repo names ─────────────────────────
         # The class this gate now accepts. Its flattened form is a segment run
-        # that can PREFIX another repo's flattened name, so the documented
-        # ``<repo>-<pr>-pr-body.md`` shape is required with the NUMBER inside the
-        # match: one repo's body file cannot satisfy another repo's check.
+        # that can otherwise PREFIX another repo's flattened name, so the name
+        # and the number must sit next to each other: one repo's body file
+        # cannot satisfy another repo's check.
         # the other ordering the module docstring promises, for the same class
         for dotted_repo, dotted_pr, dotted_name in (("celestia-island/celestia.ac.cn", 37, "celestia-ac-cn-37-pr-body.md"), ("celestia-island/e.celestia.world", 37, "e-celestia-world-37-pr-body.md"), ("celestia-island/celestia-island.github.io", 37, "celestia-island-github-io-37-pr-body.md"), ("celestia-island/.github", 12, "celestia-island-github-12-pr-body.md"), ("celestia-island/celestia.ac.cn", 37, "pr-37-celestia-ac-cn-pr-body.md"), ("celestia-island/e.celestia.world", 37, "37-e-celestia-world-pr-body.md")):
             runner = _fake_gh(_BASE_STATE)

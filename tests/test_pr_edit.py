@@ -110,9 +110,9 @@ def test_unowned_or_foreign_path_refused(path):
 def test_owned_path_accepted(path):
     assert body_path_problems(path, REPO, PR) == []
 
-# Dotted / hidden repo names (the class #363 opens): the flattened name must
-# appear at the head of the documented shape WITH the number, because its
-# segment run can prefix another repo's flattened name.
+# Dotted / hidden repo names (the class #363 opens): the flattened name and the
+# number must be ADJACENT in either order, because the name's segment run can
+# otherwise prefix another repo's flattened name.
 # both orderings the module docstring promises work for this class too
 @pytest.mark.parametrize(("repo", "pr", "path"),[("celestia-island/celestia.ac.cn", 37, "/tmp/celestia-ac-cn-37-pr-body.md"), ("celestia-island/e.celestia.world", 37, "/tmp/e-celestia-world-37-pr-body.md"), ("celestia-island/arcaea.celestia.world", 37, "/tmp/arcaea-celestia-world-37-pr-body.md"), ("celestia-island/celestia-island.github.io", 37, "/tmp/celestia-island-github-io-37-pr-body.md"), ("celestia-island/.github", 12, "/tmp/celestia-island-github-12-pr-body.md"), ("celestia-island/electrode_recon", 12, "/tmp/electrode-recon-12-pr-body.md"), ("celestia-island/celestia.ac.cn", 37, "/tmp/pr-37-celestia-ac-cn-pr-body.md"), ("celestia-island/e.celestia.world", 37, "/tmp/37-e-celestia-world-pr-body.md")])
 def test_dotted_owned_path_accepted(repo, pr, path):
