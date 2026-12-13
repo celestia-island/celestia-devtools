@@ -129,9 +129,9 @@ def _flatten(path: str) -> str:
     base = Path(path.rstrip("/")).name.lower()
     return re.sub(r"[^a-z0-9]+", "-", base).strip("-")
 
-def _body_path_refusal(resolved: str, name: str) -> str:
-    """The one refusal-2 wording (two acceptance rules below share it)."""
-    return (f"--body-file basename {Path(resolved).name!r} does not name the repo {name!r} — " f"the file must identify its target: <repo>-<pr>-pr-body.md (e.g. {name}-<pr>-pr-body.md). " "A generic scratch name is how hikari#1586 was overwritten by chest#2866's " "body on 2026-11-27")
+def _body_path_refusal(resolved: str, name: str, pr: int) -> str:
+    """The one refusal-2 wording (both acceptance rules below share it)."""
+    return (f"--body-file basename {Path(resolved).name!r} does not name the repo {name!r} — " f"the file must identify its target: <repo>-<pr>-pr-body.md (e.g. {name}-{pr}-pr-body.md). " "A generic scratch name is how hikari#1586 was overwritten by chest#2866's " "body on 2026-11-27")
 
 def body_path_problems(path: str, repo: str, pr: int) -> list[str]:
     """Why *path* does not name this ``<repo>-<pr>`` target (empty = it does).
@@ -142,6 +142,17 @@ def body_path_problems(path: str, repo: str, pr: int) -> list[str]:
     ``pr-1586-hikari-…``) because either one identifies the target
     unambiguously; a file naming a *different* repo and PR is refused too — it
     is the 11-15 content, not just a sloppy name.
+
+    A repo name that does not survive :func:`_flatten` unchanged (dots,
+    underscores, a leading dot) is accepted only when the flattened name and
+    the number sit ADJACENT to each other in the basename, in either order:
+    ``celestia-ac-cn-37-…`` and ``pr-37-celestia-ac-cn-…`` both pass, while
+    ``celestia-ac-cn-pr-body.md`` (no number) and ``ac-cn-37-…`` (a truncation)
+    do not.  Adjacency is what keeps two repos with overlapping flattened names
+    apart — ``celestia-island.github.io`` flattens to
+    ``celestia-island-github-io``, whose head is ``.github``'s ``github``, so a
+    plain substring test would let the pages repo's body file satisfy
+    ``.github``'s check.  A name that flattens to nothing is refused by name.
     """
     missing = ["--body-file is mandatory"]
 
@@ -178,10 +189,12 @@ def body_path_problems(path: str, repo: str, pr: int) -> list[str]:
         # ``<repo>-<pr>-pr-body.md`` shape with the NUMBER inside the match keeps
         # the acceptance narrow: no other repo's file arrives at this name and
         # this number by accident.
-        if not flat.startswith((f"{name_flat}-{pr}-", f"celestia-island-{name_flat}-{pr}-")):
-            return [_body_path_refusal(resolved, name)]
+        adjacent = (rf"(?:^|-){re.escape(name_flat)}-{pr}(?:-|$)", rf"(?:^|-){pr}-{re.escape(name_flat)}(?:-|$)")
+
+        if not any(re.search(pattern, flat) for pattern in adjacent):
+            return [_body_path_refusal(resolved, name, pr)]
     elif ("-".join(filter(None, ("celestia-island", name))) not in flat) and (name not in flat):
-        return [_body_path_refusal(resolved, name)]
+        return [_body_path_refusal(resolved, name, pr)]
 
     if not re.search(rf"(?<![0-9]){pr}(?![0-9])", flat):
         return [f"--body-file basename {Path(resolved).name!r} does not name PR {pr} — " f"expected {name}-{pr}-pr-body.md; a path shared between lanes is " "how the 2026-11-27 cross-write happened"]
@@ -563,6 +576,9 @@ def selftest() -> int:
             ("celestia-island/e.celestia.world", 37, "e-celestia-world-37-pr-body.md"),
             ("celestia-island/celestia-island.github.io", 37, "celestia-island-github-io-37-pr-body.md"),
             ("celestia-island/.github", 12, "celestia-island-github-12-pr-body.md"),
+            # the other ordering the module docstring promises, for the same class
+            ("celestia-island/celestia.ac.cn", 37, "pr-37-celestia-ac-cn-pr-body.md"),
+            ("celestia-island/e.celestia.world", 37, "37-e-celestia-world-pr-body.md"),
         ):
             runner = _fake_gh(_BASE_STATE)
             rc = run(dotted_repo, dotted_pr, body_file(root, dotted_name), runner = runner, capture = capture)
@@ -579,6 +595,9 @@ def selftest() -> int:
             runner = _fake_gh(_BASE_STATE)
             rc = run(dotted_repo, dotted_pr, body_file(root, dotted_name), runner = runner, capture = capture)
             check(f"negative: {dotted_repo!r} refuses {dotted_name!r}", (rc == EXIT_REFUSED) and (REFUSAL_BODY_PATH in capture.stderr), f"rc={rc} stderr={capture.text()[:160]}")
+            # the message itself is a contract too: it names the repo and the PR
+            # number, so a helper that returns "" cannot pass on the header alone
+            check(f"negative: the refusal names {dotted_repo!r} and PR {dotted_pr}", (repo_name(dotted_repo) in capture.stderr) and (f"-{dotted_pr}-pr-body.md" in capture.stderr), f"stderr={capture.text()[:200]}")
 
         # ── refusal 2d: a repo name that flattens to nothing ───────────────
         for degenerate in (".", "..", "---"):

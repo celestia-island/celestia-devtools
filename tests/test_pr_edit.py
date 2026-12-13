@@ -120,6 +120,9 @@ def test_owned_path_accepted(path):
     ("celestia-island/celestia-island.github.io", 37, "/tmp/celestia-island-github-io-37-pr-body.md"),
     ("celestia-island/.github", 12, "/tmp/celestia-island-github-12-pr-body.md"),
     ("celestia-island/electrode_recon", 12, "/tmp/electrode-recon-12-pr-body.md"),
+    # both orderings the module docstring promises work for this class too
+    ("celestia-island/celestia.ac.cn", 37, "/tmp/pr-37-celestia-ac-cn-pr-body.md"),
+    ("celestia-island/e.celestia.world", 37, "/tmp/37-e-celestia-world-pr-body.md"),
 ])
 def test_dotted_owned_path_accepted(repo, pr, path):
     assert body_path_problems(path, repo, pr) == []
@@ -132,6 +135,10 @@ def test_dotted_owned_path_accepted(repo, pr, path):
     ("celestia-island/celestia.ac.cn", 37, "/tmp/celestia-ac-cn-pr-body.md"),
     ("celestia-island/celestia.ac.cn", 37, "/tmp/celestia-ac-cn-38-pr-body.md"),
     ("celestia-island/celestia.ac.cn", 37, "/tmp/ac-cn-37-pr-body.md"),
+    # the reversed ordering still has to carry THIS number and THIS repo
+    ("celestia-island/celestia.ac.cn", 37, "/tmp/pr-38-celestia-ac-cn-pr-body.md"),
+    # the pages repo's REVERSED body file must not satisfy `.github` either
+    ("celestia-island/.github", 12, "/tmp/pr-12-celestia-island-github-io-pr-body.md"),
 ])
 def test_dotted_foreign_or_unshaped_path_refused(repo, pr, path):
     assert body_path_problems(path, repo, pr)
