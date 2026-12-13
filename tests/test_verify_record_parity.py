@@ -35,8 +35,11 @@ members today:
   refuses the body ("a verify record hides inside a fenced block"; pinned on the
   mirror's own side in test_pr_gate.py).
 * ``HEAD_LESS_C3`` — a c3 record with no ``head=`` join key (#372): the merge chain
-  refuses it, the authority accepts it, because the authority scans bodies and
-  never sees a PR head, so presence is all it could check.
+  refuses it, the authority accepts it. The authority scans bodies and never
+  sees a PR head, so presence is the most it COULD check — and today it checks
+  the key's shape only when the key is present, never its presence. Making it
+  require the key is a workspace policy change this module does not make (the
+  divergence is declared and pinned here instead).
 
 A third divergence is added the same way: one more entry in the list it belongs
 to, one more parametrized case, and a line in this docstring — NOT a new
