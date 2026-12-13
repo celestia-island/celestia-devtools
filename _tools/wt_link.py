@@ -114,6 +114,7 @@ import io
 import json
 import os
 import re
+import stat as _stat
 import subprocess
 import sys
 import tempfile
@@ -260,6 +261,27 @@ def shim_integrity(main: str) -> list[str]:
     """
     problems: list[str] = []
     main_depth = main.rstrip(os.sep).count(os.sep)
+    def _has_separator(line: str) -> bool:
+        """Whether a shell line runs more than one command.
+
+        Quoted text is skipped: a separator inside quotes is data, and the
+        generator does write quoted paths.
+        """
+        q: str | None = None
+        i = 0
+        while i < len(line):
+            ch = line[i]
+            if q is not None:
+                if ch == q:
+                    q = None
+            elif ch == chr(34) or ch == chr(39):
+                q = ch
+            elif ch == chr(59) or ch == chr(124) or ch == chr(38):
+                nxt = line[i + 1] if i + 1 < len(line) else ""
+                if ch == chr(59) or nxt == chr(124) or nxt == chr(38):
+                    return True
+            i += 1
+        return False
     def _same_bytes(a: str, b: str) -> bool:
         """Whether two paths name the same file on disk, whatever symlinks spell them.
 
@@ -276,7 +298,7 @@ def shim_integrity(main: str) -> list[str]:
     NL = chr(10)
     exec_line = re.compile(r"^\s*exec\s[^\n]*", re.M)
     target_re = re.compile(r"^# cmd-shim-target=(.*)$", re.M)
-    never = re.compile(r"(?<![\w./$-])(rm|mv|cp|ln|curl|wget|eval|python3?|perl|chmod|chown|tee|unlink|dd|install|sudo)(?![\w-])")
+    never = re.compile(r"(?:^|[\s;|&()=])(?:[^\s;|&()]*/)?(rm|mv|cp|ln|curl|wget|eval|python3?|perl|chmod|chown|tee|unlink|dd|install|sudo)(?![\w-])")
 
     def _tokens(line: str) -> list[str]:
         toks: list[str] = []
@@ -322,6 +344,14 @@ def shim_integrity(main: str) -> list[str]:
             for name in sorted(files):
                 shim = os.path.join(root, name)
                 if os.path.islink(shim) and not os.path.exists(shim):
+                    continue
+                # Regular files only, and checked BEFORE the first read: opening a
+                # FIFO under .bin would block that read forever, and verify runs
+                # inside wt_new, where a stuck check is worse than a missed one.
+                try:
+                    if not _stat.S_ISREG(os.stat(shim).st_mode):
+                        continue
+                except OSError:
                     continue
                 try:
                     head = open(shim, encoding="utf-8", errors="replace").read(2)
@@ -375,6 +405,13 @@ def shim_integrity(main: str) -> list[str]:
                 if not lines:
                     problems.append("SHIM-INTEGRITY " + rel + ": a shim that execs nothing")
                 for line in lines:
+                    # One command per exec line. The generator emits exactly one; a
+                    # separator means a second command rides along, and the token
+                    # test below would only ever see the last of them.
+                    if _has_separator(line):
+                        problems.append("SHIM-INTEGRITY " + rel + ": its exec line carries"
+                                        " more than one command; a generated shim execs once (" + line.strip()[:60] + ")")
+                        continue
                     if "$(" in line or "`" in line:
                         problems.append("SHIM-INTEGRITY " + rel + ": an exec line with a command substitution in it; the generator writes none (" + line.strip()[:60] + ")")
                         continue
