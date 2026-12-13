@@ -15,7 +15,11 @@ from celestia_devtools.repo.init import PINNED_DEVTOOLS_REF, TEMPLATE_SOURCES, _
 #: a CI runner has no global `user.name`/`user.email` -- two tests here went red
 #: on the farm for months on `Author identity unknown` (ledger: ci-state, runner
 #: `git commit` exit 128). Pinning it per command keeps the fixture hermetic.
-_GIT_IDENTITY = ["-c", "user.name=fixture", "-c", "user.email=fixture@example.com"]
+#: ``core.hooksPath=`` switches the host's hook chain off for these commands: node-1
+#: installs ``/mnt/codespace/_hooks`` globally and the domain-leak ``--staged`` scanner
+#: refuses a throwaway fixture repo with "cannot identify the repository", so the
+#: commit that every fixture here needs failed for an environment reason.
+_GIT_IDENTITY = ["-c", "user.name=fixture", "-c", "user.email=fixture@example.com", "-c", "core.hooksPath="]
 
 def git(*args: str, **kwargs) -> None:
     """Run git with the fixture identity, whatever the host has configured."""
@@ -433,11 +437,11 @@ def test_sha_pins_get_local_cohort_labels(tmp_path, capsys):
     devtools = make_repo(tmp_path, "celestia-devtools")
     (devtools / "marker").write_text("initial\n", encoding = "utf-8")
     subprocess.run(["git", "-C", str(devtools), "add", "marker"], check = True, capture_output = True)
-    subprocess.run(["git", "-C", str(devtools), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "✨ Add marker one."], check = True, capture_output = True)
+    git("-C", str(devtools), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "✨ Add marker one.", capture_output = True)
     subprocess.run(["git", "-C", str(devtools), "tag", "v2026.11"], check = True, capture_output = True)
     (devtools / "marker").write_text("second\n", encoding = "utf-8")
     subprocess.run(["git", "-C", str(devtools), "add", "marker"], check = True, capture_output = True)
-    subprocess.run(["git", "-C", str(devtools), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "✨ Add marker two."], check = True, capture_output = True)
+    git("-C", str(devtools), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "✨ Add marker two.", capture_output = True)
     real_sha = subprocess.run(["git", "-C", str(devtools), "rev-parse", "HEAD"], check = True, capture_output = True, text = True).stdout.strip()
     _repin(tmp_path / "sha-pinned", real_sha)
 

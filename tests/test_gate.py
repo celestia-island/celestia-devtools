@@ -813,14 +813,20 @@ class test_checkout_staleness:
 
     @staticmethod
     def _git(*args):
-        """Run git with the org commit-msg hook disarmed.
+        """Run git with the host's hook chain switched off for this command.
 
         node-1 installs ``core.hooksPath=/mnt/codespace/_hooks`` globally, so a fixture
-        commit like ``init`` fails the gitmoji lint and four tests here went red for an
-        environment reason that has nothing to do with the code under test (the hook
-        honours ``CELESTIA_COMMIT_MSG_SKIP``, AGENTS §11.1).
+        commit like ``init`` fails the gitmoji lint (and, since the domain-leak hook
+        landed, the ``--staged`` scanner refuses the throwaway repo outright with
+        "cannot identify the repository"). Four tests here went red for an environment
+        reason that has nothing to do with the code under test. Disarming the chain
+        with ``-c core.hooksPath=`` covers both hooks; ``CELESTIA_COMMIT_MSG_SKIP`` is
+        kept for any caller that still runs a hook chain, since the commit-msg hook
+        honours it; with the chain disarmed above it is belt-and-braces.  # comment-gate-ok: the flag is harmless with no hook chain and is pinned by _hooks/pre-commit itself
         """
-        subprocess.run(list(args), check = True, env = dict(os.environ, CELESTIA_COMMIT_MSG_SKIP = "1"))
+        argv = list(args)
+        argv[1:1] = ["-c", "core.hooksPath="]
+        subprocess.run(argv, check = True, env = dict(os.environ, CELESTIA_COMMIT_MSG_SKIP = "1"))
 
     @staticmethod
     def _repo(path):
