@@ -2052,6 +2052,24 @@ class test_comment_gate_plumbing:
         assert _gate("o/r", 1, "a" * 40, allow_cjk = False, do_merge = False, runner = runner) == 1
         assert "refusing blind" in capsys.readouterr().err
 
+    def test_a_relocated_comment_passes_the_merge_chain(self, capsys):
+        # #371: a re-indented comment is not this PR's claim (chest #3020 was
+        # waived for exactly this shape). The gate says what it skipped.
+        pr, diff = _comment_pr("@@ -1,1 +1,1 @@\n-// measured: the clamp does not run for the first sample\n+    // measured: the clamp does not run for the first sample\n", filename = "packages/vue/src/fmt.test.ts")
+        runner = diff_runner(pr, diff)
+        assert _gate("o/r", 1, "a" * 40, allow_cjk = False, do_merge = False, runner = runner) == 0
+        out = capsys.readouterr().out
+        assert "comment-gate" in out and "relocated" in out
+
+    def test_a_test_change_with_no_comment_skips_the_gate_loudly(self, capsys):
+        # #371: a test file reformatted with no comment line of its own. The
+        # skip is announced, and an agreeing re-count is what lets it pass.
+        pr, diff = _comment_pr("@@ -1,0 +1,1 @@\n+expect(1).toBe(1);\n", filename = "packages/vue/src/bare.test.ts")
+        runner = diff_runner(pr, diff)
+        assert _gate("o/r", 1, "a" * 40, allow_cjk = False, do_merge = False, runner = runner) == 0
+        out = capsys.readouterr().out
+        assert "nothing to judge" in out and "independent re-count" in out
+
     def test_the_scanner_refusals_reach_the_merge_chain(self, capsys):
         """Zero-hit / zero-scanned refusals must refuse the MERGE, not just the module.
 

@@ -30,7 +30,18 @@ unverified by construction, and is reported as such.
   ordinary code comments.
 * **Added or modified comment lines only** (a diff, not the tree). The gate is
   a pre-merge gate for *this change*; a pre-existing claim is somebody else's
-  review round, not a reason to block this one.
+  review round, not a reason to block this one. A line the diff merely MOVES is
+  pre-existing too: when its text (whitespace aside) is byte-identical to a line
+  the same file lost, the PR re-indented or relocated somebody's sentence and
+  wrote nothing (#371 — a rustfmt-only PR sat blocked over prose its author
+  never touched). Such a line is geometry, exactly like a context line: it can
+  anchor a neighbour, it is never a claim, and it is counted as relocated.
+* **Nothing to judge is a loud skip, not a refusal** — but only on agreement.
+  A diff that adds no comment line of its own to a test file (a formatting-only
+  change, a new test with no prose) has nothing for this gate to judge. It is
+  skipped and the skip is announced, *provided* an independent re-count of the
+  same diff also finds no such line; when the two disagree the scanner is the
+  one presumed broken, and the gate refuses as it always did.
 * **Comment text only**: a line the scanner is not sure is a comment (a code
   line inside a context run, say) is never accused. The corpus proves why —
   ``as [never]`` in a code line hits the vocabulary twice per file.
@@ -178,6 +189,13 @@ class report:
     hits: int
     claims: tuple[claim, ...]
     problems: tuple[str, ...]
+    #: Added comment lines the diff merely moved (byte-identical, whitespace
+    #: aside, to a line the same file lost). Not judged, but counted so the
+    #: skip line can say what it skipped.
+    relocated_lines: int = 0
+    #: The loud skip, when the gate had nothing to judge and an independent
+    #: re-count agreed. `None` whenever the gate judged anything or refused.
+    skipped: str | None = None
 
     @property
     def ok(self) -> bool:
@@ -413,12 +431,18 @@ def scan_file(path: str, text: str) -> tuple[list[claim], int]:
 
     return claims, hits
 
-def scan_diff(diff: str, contents: Mapping[str, Sequence[str]] | None = None) -> tuple[list[claim], int, int, list[str]]:
-    """Scan a unified diff; return ``(claims, hits, scanned_comment_lines, notes)``.
+def scan_diff(diff: str, contents: Mapping[str, Sequence[str]] | None = None) -> tuple[list[claim], int, int, list[str], int]:
+    """Scan a unified diff; return ``(claims, hits, scanned_comment_lines, notes, relocated_lines)``.
 
     Only ``+`` lines of test files are candidates — the gate judges what *this
     change adds*, and complaining about a file a PR merely touches would block
-    work on evidence the author did not write.
+    work on evidence the author did not write. The same contract has a second
+    half (#371): an added line whose text, whitespace aside, is byte-identical to
+    a line the SAME file lost was not written by this change either — a
+    formatter re-indented it, or the author moved it — so it is treated as
+    geometry (a context line: it can anchor, it is never a claim) and returned
+    in ``relocated_lines`` instead of ``scanned_comment_lines``. One character of
+    difference makes it a sentence this change wrote, and it is judged.
 
     The unit of scanning is **one section of one file**, and a section is a run
     of lines the patch actually shows, laid out by **file line number**. The
@@ -475,6 +499,9 @@ def scan_diff(diff: str, contents: Mapping[str, Sequence[str]] | None = None) ->
     hits = 0
     scanned = 0
     notes: list[str] = []
+    #: Per test file, the text of every line this diff REMOVES (whitespace
+    #: aside). An added line whose text is in this set is a relocation (#371).
+    removed: dict[str, set[str]] = {}
     #: ``(path, line, text)`` of every added test line, classified after the walk.
     shown_after_walk: list[tuple[str, int, str]] = []
     scanned_numbers: dict[str, set[int]] = {}
@@ -682,7 +709,15 @@ def scan_diff(diff: str, contents: Mapping[str, Sequence[str]] | None = None) ->
 
         if prefix in ("-", "\\"):
             # A removal shifts nothing in the NEW file: `-` lines do not advance
-            # its line numbers, and `\\ No newline` is not a line at all.
+            # its line numbers, and `\\ No newline` is not a line at all. A
+            # removed TEST-FILE line is still remembered, whitespace aside: an
+            # added line with the same text in this file is a relocation.
+            if (prefix == "-") and (current_path is not None) and is_test_path(current_path):
+                lost = _content(body).strip()
+
+                if lost:
+                    removed.setdefault(current_path, set()).add(lost)
+
             continue
 
         if raw == "":
@@ -710,7 +745,37 @@ def scan_diff(diff: str, contents: Mapping[str, Sequence[str]] | None = None) ->
                     # out of the window's code lines).
                     section_lines[index] = (number, DOC_CONTINUATION + content)
 
+    # Relocation (#371), applied AFTER the docstring pass so a moved docstring
+    # continuation is compared with its marker: the comparison is on the text
+    # with the walker's markers and the indentation removed — exactly what a
+    # formatter changes, and nothing more. A relocated line becomes a context
+    # line: still in its section (it can anchor a neighbour), no longer a
+    # candidate, and no longer counted as scanned.
+    relocated: set[tuple[str, int]] = set()
+
+    for path, file_sections in per_file:
+        lost = removed.get(path)
+
+        if not lost:
+            continue
+
+        for section_lines in file_sections:
+            for index, (number, content) in enumerate(section_lines):
+                # Only a line the walker WOULD have scanned can be relocated: a
+                # code line the patch shows as removed-and-re-added is not a
+                # comment candidate in the first place, and counting it here
+                # would make the skip line misstate what was moved.
+                if content.startswith(CONTEXT_MARK) or (comment_body(content) is None):
+                    continue
+
+                if _claim_text(content) in lost:
+                    relocated.add((path, number))
+                    section_lines[index] = (number, CONTEXT_MARK + content)
+
     for path, number, content in shown_after_walk:
+        if (path, number) in relocated:
+            continue
+
         marked = number in inside_docstrings.get(path, set())
 
         continuation = comment_body(DOC_CONTINUATION + content)
@@ -732,10 +797,10 @@ def scan_diff(diff: str, contents: Mapping[str, Sequence[str]] | None = None) ->
                 claims.extend(block_claims)
                 hits += block_hits
 
-    if scanned == 0:
-        notes.append("no added/modified test-file comment lines in the diff")
-
-    return claims, hits, scanned, notes
+    # A zero count is NOT a note here: whether "nothing scanned" is a clean
+    # skip or a broken extractor is check_diff's call, and it needs the recount
+    # to make it.
+    return claims, hits, scanned, notes, len(relocated)
 
 #: A context line's marker. NUL cannot appear in a source line, so a context
 #: line can never accidentally look like a comment — the previous "prepend a
@@ -1081,6 +1146,67 @@ def _collect_diff(workspace: str | Path, base: str | None, rev_range: str | None
 
     return probe.stdout, []
 
+def _recount_added_comment_lines(diff: str) -> int:
+    """An independent re-count of the comment lines this diff ADDS to test files.
+
+    Deliberately dumb: the raw patch walked once, with no hunk geometry, no
+    sections, no docstring state and none of the walker's bookkeeping. A `+`
+    line of a test file counts when `comment_body` sees a comment in its
+    content and its text is not one the same file lost (the relocation rule,
+    re-derived here from the `-` lines rather than shared with the walker).
+
+    What it is independent OF is the point: `scan_diff` produces
+    `scanned_lines` through a long state machine, and the one failure that
+    matters is that number silently coming out zero. This re-derives it by a
+    road that does not go through the walker. What it SHARES is stated rather
+    than hidden — the per-line classifier (`comment_body`) and `is_test_path`,
+    each pinned on its own (``test_comment_forms_are_seen``,
+    ``test_test_paths``). It therefore witnesses a broken walker; a broken
+    opener pattern is those tests' job, not this one's.
+    """
+    path: str | None = None
+    in_hunk = False
+    lost: dict[str, set[str]] = {}
+    total = 0
+
+    for raw in diff.splitlines():
+        header = _FILE_HEADER.match(raw)
+
+        if header:
+            path = header.group("new")
+            in_hunk = False
+            continue
+
+        if _HUNK_HEADER.match(raw):
+            in_hunk = True
+            continue
+
+        if not in_hunk:
+            label = _NEW_FILE.match(raw)
+
+            if label:
+                path = label.group("path")
+
+            continue
+
+        prefix, body = raw[:1], raw[1:]
+
+        if (path is None) or (prefix not in ("+", "-")) or not is_test_path(path):
+            continue
+
+        content = _content(body)
+
+        if prefix == "-":
+            if content.strip():
+                lost.setdefault(path, set()).add(content.strip())
+
+            continue
+
+        if (comment_body(content) is not None) and (content.strip() not in lost.get(path, set())):
+            total += 1
+
+    return total
+
 def check_diff(diff: str, *, root: str | Path | None = None, rev: str | None = None) -> report:
     """The gate's verdict over one unified diff.
 
@@ -1095,15 +1221,24 @@ def check_diff(diff: str, *, root: str | Path | None = None, rev: str | None = N
     hunk leaves a block open rather than guessing. A file git cannot produce
     is NOT silently degraded to that walk: it refuses and names the line.
     """
-    claims, hits, scanned, notes = scan_diff(diff, contents = _new_side_contents(diff, root = root, rev = rev))
+    claims, hits, scanned, notes, relocated = scan_diff(diff, contents = _new_side_contents(diff, root = root, rev = rev))
     problems = list(notes)
+    skipped: str | None = None
 
     if scanned == 0:
-        # Zero production must fail: a diff with no candidate lines is either a
-        # non-test change (nothing to prove here) or a broken extractor, and a
-        # silent green cannot tell the two apart (verification-loop: "zero
-        # output must be an error").
-        problems.append("zero comment lines scanned — no candidate lines to judge; a green verdict over zero scanned input is indistinguishable from a broken extractor, so this refuses instead")
+        # Zero production still cannot pass SILENTLY (verification-loop: "zero
+        # output must be an error") — but it is not always a refusal (#371): a
+        # formatting-only change to a test file adds no comment line of its own
+        # and has nothing for this gate to judge. The two are told apart by an
+        # independent re-count of the same diff: agreement is a loud skip,
+        # disagreement is a broken extractor and refuses as it always did.
+        recount = _recount_added_comment_lines(diff)
+
+        if recount:
+            problems.append(f"zero comment lines scanned, but an independent re-count of the same diff finds {recount} added test-file comment line(s) — " "the scanner saw none of them, which is the shape of a broken extractor, not of a clean change; refusing")
+        else:
+            moved = f"; {relocated} relocated line(s) byte-identical to a line the same file lost" if relocated else ""
+            skipped = f"nothing to judge: the diff adds no comment line of its own to a test file (0 scanned, 0 by an independent re-count of the diff{moved})"
 
     if (hits == 0) and (scanned > 0):
         problems.append(f"zero behaviour-claim hits across {scanned} comment line(s) — the " "vocabulary (BEHAVIOUR_TERMS) matched nothing, which is the shape of " "a mis-typed pattern, not of a clean change; refusing")
@@ -1112,7 +1247,9 @@ def check_diff(diff: str, *, root: str | Path | None = None, rev: str | None = N
         rendered = "\n".join(f"  {claim.render()}" for claim in claims)
         problems.append(f"{len(claims)} behaviour claim(s) without a mutation anchor within " f"±{ANCHOR_WINDOW} lines (add `MUT:<id>` / `mutate:<slug>`, a " f"mutation-table row, or `comment-gate-ok: <reason>`):\n{rendered}")
 
-    return report(scanned_lines = scanned, hits = hits, claims = tuple(claims), problems = tuple(problems))
+    # A skip is the WHOLE verdict: beside any other refusal the gate is
+    # refusing, and a line that says "nothing to judge" would misstate it.
+    return report(scanned_lines = scanned, hits = hits, claims = tuple(claims), problems = tuple(problems), relocated_lines = relocated, skipped = skipped if not problems else None)
 
 def check_files(paths: Sequence[str]) -> report:
     """The gate's verdict over whole files (corpus probes / a single-file lint)."""
@@ -1203,6 +1340,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not report.ok:
         print(f"COMMENT-GATE REFUSED — {len(report.claims)} anchorless claim(s), " f"{len(report.problems)} problem(s) over {label}", file = sys.stderr)
         return EXIT_FINDINGS
+
+    if report.skipped:
+        # The skip IS the verdict line here, so `--quiet` does not silence it.
+        print(f"⏭️  comment-gate: {report.skipped}")
+        return EXIT_OK
 
     if not args.quiet:
         print(f"✅ comment-gate: {report.hits} claim line(s) over {report.scanned_lines} comment line(s), all anchored")

@@ -11,8 +11,9 @@ controls, and all three are pinned here:
    out);
 2. **a known negative must red** — the ``@vite-ignore`` sentence from #1482
    (with its mutation name removed), exactly on its line;
-3. **zero production must fail** — a scan that finds nothing refuses instead of
-   reporting green, so a mis-typed pattern cannot pass silently.
+3. **zero production must still fail** — a scan that finds nothing while the
+   diff HAS a comment line refuses (an independent re-count of the diff is the
+   witness); a diff that adds no comment line of its own is a loud skip (#371).
 
 The corpus control is deliberately split into two cases. ``test_file_lane_*``
 measures the scanner on the raw files (the shape the design document probed:
@@ -238,6 +239,99 @@ class test_scope:
         near = "diff --git a/a.test.ts b/a.test.ts\n--- a/a.test.ts\n+++ b/a.test.ts\n@@ -1,0 +1,1 @@\n+// measured: the pin catches it\n@@ -6,0 +6,1 @@\n+// MUT: nearby-hunk\n"
         assert comment_gate.check_diff(near).claims == ()
 
+class test_relocated_prose_and_the_skip_lane:
+    """#371: a line this diff merely MOVES is not a claim, and "nothing to judge" is a skip that has to be witnessed.
+
+    On master a mechanical rustfmt PR sat blocked on two refusals: a
+    re-indented comment was judged as prose the PR wrote (and somebody else's
+    sentence was asked for an anchor), and a test-file change with no comment
+    at all hit "zero comment lines scanned". The first is a scope error — the
+    module's contract is "added or modified" lines, and a moved line is
+    neither. The second was a zero-production guard, kept here in a narrower
+    form: the skip is allowed only when an independent re-count of the diff
+    also finds nothing, so a broken extractor still refuses.
+    """
+
+    def test_a_relocated_comment_line_is_not_judged(self):
+        # The hikari #1825 / chest #3020 shape: a formatter re-indents an
+        # existing comment. The text is byte-identical; only the indentation
+        # moved, and the PR wrote none of it.
+        # MUT:371-relocated -- deleting the relocation pass makes the line a claim again and reds this test.
+        diff = _single_hunk("-// measured on the 0.55 line: the clamp does not run for the first sample\n+    // measured on the 0.55 line: the clamp does not run for the first sample\n", start = 1, count = 1, old_count = 1)
+        report = comment_gate.check_diff(diff)
+        assert report.claims == ()
+        assert report.relocated_lines == 1
+        assert report.scanned_lines == 0
+        assert report.problems == ()
+        assert report.skipped and ("1 relocated" in report.skipped), report.skipped
+
+    def test_a_reworded_line_is_still_judged(self):
+        # One character of difference and the PR has written a new sentence.
+        diff = _single_hunk("-// measured: the clamp does not run for the first sample\n+// measured: the clamp does not run for the second sample\n", start = 1, count = 1, old_count = 1)
+        report = comment_gate.check_diff(diff)
+        assert [claim.line for claim in report.claims] == [1]
+        assert report.relocated_lines == 0
+        assert report.skipped is None
+
+    def test_a_removed_line_in_another_file_does_not_exempt(self):
+        # The rule is per file: dropping the sentence from a.test.ts says
+        # nothing about the copy b.test.ts adds.
+        first = "diff --git a/a.test.ts b/a.test.ts\n--- a/a.test.ts\n+++ b/a.test.ts\n@@ -1,1 +1,0 @@\n-// measured: the clamp does not run for the first sample\n"
+        second = "diff --git a/b.test.ts b/b.test.ts\n--- a/b.test.ts\n+++ b/b.test.ts\n@@ -1,0 +1,1 @@\n+// measured: the clamp does not run for the first sample\n"
+        report = comment_gate.check_diff(first + second)
+        assert [(claim.path, claim.line) for claim in report.claims] == [("b.test.ts", 1)]
+        assert report.relocated_lines == 0
+
+    def test_a_relocated_line_still_anchors_a_neighbour(self):
+        # A moved line is geometry, exactly like a context line: a MUT marker
+        # that only changed indentation still certifies the new claim beside it.
+        diff = _single_hunk("-// MUT: clamp-guard\n+    // MUT: clamp-guard\n+// measured: this catches the clamp\n", start = 1, count = 2, old_count = 1)
+        report = comment_gate.check_diff(diff)
+        assert report.claims == ()
+        assert (report.scanned_lines, report.relocated_lines) == (1, 1)
+
+    def test_a_re_added_code_line_is_not_a_relocation(self):
+        # A line the patch shows as removed-and-re-added is not a comment
+        # candidate in the first place, so it is not counted as moved prose
+        # either — the skip line must say how many COMMENT lines moved.
+        # MUT:371-relocated-code -- dropping the comment_body guard in the relocation pass makes this 1 and reds the test.
+        diff = _single_hunk("-x = 1\n+x = 1\n", start = 1, count = 1, old_count = 1)
+        report = comment_gate.check_diff(diff)
+        assert (report.scanned_lines, report.relocated_lines) == (0, 0)
+
+    def test_a_test_change_with_no_comment_skips_loudly(self):
+        # The other #371 shape (hikari #1873's stock_snapshot.rs hunks, had
+        # they stood alone): a test file reformatted, no comment line among
+        # the additions.
+        diff = _single_hunk("+expect(1).toBe(1);\n", count = 1)
+        report = comment_gate.check_diff(diff)
+        assert (report.scanned_lines, report.relocated_lines) == (0, 0)
+        assert report.problems == ()
+        assert report.ok
+        assert report.skipped and ("independent re-count" in report.skipped), report.skipped
+
+    def test_a_new_neutral_comment_beside_relocated_prose_keeps_the_vocabulary_guard(self):
+        # The boundary of this slice. A comment the PR DID write, with no
+        # behaviour word in it, is still refused by the zero-hits guard: that
+        # branch is a vocabulary check, not a scope rule, and #371 leaves it
+        # alone. Pinned so the boundary is visible rather than silent — when
+        # that guard is revisited, this is the case to flip.
+        diff = _single_hunk("-    // measured on the 0.55 line: the clamp does not run\n+// a neutral comment\n+// measured on the 0.55 line: the clamp does not run\n", start = 1, count = 2, old_count = 1)
+        report = comment_gate.check_diff(diff)
+        assert report.claims == ()
+        assert (report.scanned_lines, report.relocated_lines) == (1, 1)
+        assert report.skipped is None
+        assert any("zero behaviour-claim hits" in problem for problem in report.problems), report.problems
+
+    def test_the_cli_announces_the_skip(self, tmp_path, capsys):
+        # The skip is the verdict line, so `--quiet` keeps it. MUT:371-cli-skip --
+        # deleting the skip print in main() reds this test.
+        target = tmp_path / "p.diff"
+        target.write_text(_single_hunk("+expect(1).toBe(1);\n"), encoding = "utf-8")
+        assert comment_gate.main(["--diff", str(target), "--quiet"]) == 0
+        out = capsys.readouterr().out
+        assert ("⏭️" in out) and ("nothing to judge" in out)
+
 class test_window:
     """The anchor window is ±10 lines, measured in file lines."""
 
@@ -362,12 +456,31 @@ class test_negative_controls:
         full = "diff --git a/p.test.ts b/p.test.ts\n" "--- a/p.test.ts\n" "+++ b/p.test.ts\n" "@@ -1,0 +1,4 @@\n" "+// Measured: a `/* @vite-ignore */` here did NOT actually break `vi.mock`\n" "+// under this Vite/vitest, so the reason to omit it is generality.\n" "+// MUT: vite-ignore-removed\n" "+expect(1).toBe(1);\n"
         assert comment_gate.check_diff(full).claims == ()
 
-    def test_zero_candidate_lines_refuses(self):
-        """Negative control #3a: an empty diff must not read as green."""
+    def test_zero_candidate_lines_refuses(self, monkeypatch):
+        """Negative control #3a, in its #371 form: a zero scan over a diff that HAS a comment line must not read as green.
+
+        The control used to refuse every zero scan. A diff that adds no comment
+        line of its own is a legitimate skip now (next test), so the negative is
+        the DISAGREEMENT: the walker reports zero while an independent re-count
+        of the same diff finds the comment. `scan_diff` is stubbed to stand in
+        for a broken extractor — the one honest way to make the walker wrong
+        from outside.
+        MUT:371-recount -- deleting the re-count from check_diff turns this into a skip and reds the test.
+        """
+        monkeypatch.setattr(comment_gate, "scan_diff", lambda diff, contents = None: ([], 0, 0, [], 0))
+        report = comment_gate.check_diff(_add_claim_diff("// measured: this catches it"))
+        assert report.scanned_lines == 0
+        assert report.skipped is None
+        assert report.problems and not report.ok
+        assert any(("independent re-count" in problem) and ("finds 1 added" in problem) for problem in report.problems), report.problems
+
+    def test_zero_candidate_lines_with_an_agreeing_recount_skip(self):
+        """The old input of control #3a with its #371 verdict: nothing added, so nothing to judge — said out loud, with the re-count as the witness."""
         report = comment_gate.check_diff("diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1,0 +1,1 @@\n+const x = 1;\n")
         assert report.scanned_lines == 0
-        assert report.problems
-        assert not report.ok
+        assert report.problems == ()
+        assert report.ok
+        assert report.skipped, report.skipped
 
     def test_zero_vocabulary_hits_refuses(self):
         """Negative control #3b: no claim at all is a suspicious scan, not a pass."""
@@ -637,7 +750,7 @@ class test_docstrings:
         """
         quote = '"' * 3
         diff = _py_diff("+" + quote + "Header.\n+    prose\n+def f():\n+    x = \"never\"\n", count = 4)
-        claims, hits, scanned, notes = comment_gate.scan_diff(diff)
+        claims, hits, scanned, notes, _relocated = comment_gate.scan_diff(diff)
         assert (scanned, hits) == (4, 1), (scanned, hits, claims)
         assert [claim.render() for claim in claims] == ['tests/test_x.py:4: x = "never"'], claims
         assert any("never closed" in note for note in notes), notes
@@ -777,7 +890,7 @@ def test_a_claim_never_carries_the_walkers_own_markers():
     """
     marked = comment_gate.CONTEXT_MARK + comment_gate.DOC_CONTINUATION + "Reverting the filter reds this test."
     diff = "diff --git a/tests/test_x.py b/tests/test_x.py\n--- a/tests/test_x.py\n+++ b/tests/test_x.py\n" "@@ -1,4 +1,4 @@\n" ' """Header.\n' " Reverting the filter reds this test.\n" ' """\n' " x = 1\n"
-    claims, _hits, _scanned, _notes = comment_gate.scan_diff(diff)
+    claims, _hits, _scanned, _notes, _relocated = comment_gate.scan_diff(diff)
     assert [entry.line for entry in claims] == [2], claims
     control = [ord(char) for char in marked if char in (comment_gate.CONTEXT_MARK, comment_gate.DOC_CONTINUATION)]
     assert control, "the fixture must carry both markers"

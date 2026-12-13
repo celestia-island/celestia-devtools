@@ -1244,7 +1244,10 @@ def comment_gate_problems(repo: str, pr: int, head: str, *, branch: str = "", ru
 
     A PR that touches no test file is a *skip*, announced on stdout: the gate
     has nothing to judge there, and a silent pass would make the green line
-    mean nothing.
+    mean nothing. So is a PR that touches test files but adds no comment line
+    of its own (#371 — a formatting-only change): the scanner reports that skip
+    only when an independent re-count of the diff agrees, and it is announced
+    the same way here rather than printed as a green "all anchored".
     """
     # py-style-ok: no-block-imports: imported here, not at module scope, so the
     # merge gate keeps its import time down; the same lazy contract as core/cli.py.
@@ -1296,6 +1299,10 @@ def comment_gate_problems(repo: str, pr: int, head: str, *, branch: str = "", ru
     # the scanner: none of its lines need file text, so the hunk-only walk is the
     # correct and complete judgement, not a degraded one.
     report = comment_gate.check_diff(diff_text, root = root, rev = head)
+
+    if report.skipped:
+        print(f"⏭️  {COMMENT_GATE_CATEGORY}: {report.skipped}")
+
     # BOTH halves of the verdict, not just the claims: the scanner also refuses
     # "zero scanned comment lines" and "zero vocabulary hits", and those are its
     # defence against a mis-typed pattern reading as green. Forwarding only
