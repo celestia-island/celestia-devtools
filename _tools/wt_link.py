@@ -261,27 +261,6 @@ def shim_integrity(main: str) -> list[str]:
     """
     problems: list[str] = []
     main_depth = main.rstrip(os.sep).count(os.sep)
-    def _has_separator(line: str) -> bool:
-        """Whether a shell line runs more than one command.
-
-        Quoted text is skipped: a separator inside quotes is data, and the
-        generator does write quoted paths.
-        """
-        q: str | None = None
-        i = 0
-        while i < len(line):
-            ch = line[i]
-            if q is not None:
-                if ch == q:
-                    q = None
-            elif ch == chr(34) or ch == chr(39):
-                q = ch
-            elif ch == chr(59) or ch == chr(124) or ch == chr(38):
-                nxt = line[i + 1] if i + 1 < len(line) else ""
-                if ch == chr(59) or nxt == chr(124) or nxt == chr(38):
-                    return True
-            i += 1
-        return False
     def _package_name(path: str) -> str | None:
         """The package a path places under a node_modules directory, scope included.
 
@@ -300,6 +279,93 @@ def shim_integrity(main: str) -> list[str]:
             return parts[i + 1] + "/" + parts[i + 2]
         return parts[i + 1]
 
+    def _strip_comment(line: str) -> str:
+        """The code part of a line: a # outside quotes starts a comment.
+
+        A # inside quotes is data. Cutting at the first # regardless would let
+        `echo '#'; rm -f victim` hide its second command.
+        """
+        q: str | None = None
+        for i, ch in enumerate(line):
+            if q is not None:
+                if ch == q:
+                    q = None
+            elif ch == chr(34) or ch == chr(39):
+                q = ch
+            elif ch == "#":
+                return line[:i]
+        return line
+    def _exec_commands(line: str) -> list[str]:
+        """The command each `exec` on this line runs, one string per exec.
+
+        An exec may sit at the start of a line or after a control word
+        (`then exec`, `do exec`), so the scan is by word, not by line
+        start. The command runs from after the word to the next unquoted
+        `;`, `|` or `&`, or to the end of the line: those end it and
+        whatever follows is another command, read on its own. Quoted text is
+        kept whole.
+        """
+        out: list[str] = []
+        i = 0
+        n = len(line)
+        word = re.compile(r"(?<![\\w./$-])exec(?![\\w-])")
+        while i < n:
+            m = word.search(line, i)
+            if not m:
+                break
+            start = m.end()
+            j = start
+            q: str | None = None
+            while j < n:
+                ch = line[j]
+                if q is not None:
+                    if ch == q:
+                        q = None
+                elif ch == chr(34) or ch == chr(39):
+                    q = ch
+                elif ch == ";" or ch == "|" or ch == "&":
+                    nxt = line[j + 1] if j + 1 < n else ""
+                    prev = line[j - 1] if j > 0 else ""
+                    if ch == "&" and (prev == ">" or nxt == ">"):
+                        pass
+                    else:
+                        break
+                j += 1
+            out.append("exec " + line[start:j].strip())
+            i = max(j + 1, start + 1)
+        return out
+
+    def _has_separator(line: str) -> bool:
+        """Whether a shell line runs more than one command.
+
+        `;`, `|` and `&` each start a new command, and so do `&&` and `||`.
+        An ampersand that is part of a redirect is not one: `2>&1` has `>`
+        right before it, `&>` has `>` right after it. The generator writes
+        neither, but a redirect does not run a second command, which is what
+        this rule is about. Quoted text is skipped: a separator inside quotes
+        is data, and the generator does write quoted paths.
+        """
+        q: str | None = None
+        i = 0
+        while i < len(line):
+            ch = line[i]
+            if q is not None:
+                if ch == q:
+                    q = None
+            elif ch == chr(34) or ch == chr(39):
+                q = ch
+            elif ch == ";" or ch == "|":
+                return True
+            elif ch == "&":
+                prev = line[i - 1] if i > 0 else ""
+                nxt = line[i + 1] if i + 1 < len(line) else ""
+                if prev == ">" or nxt == ">":
+                    pass
+                else:
+                    return True
+            i += 1
+        return False
+
     def _same_bytes(a: str, b: str) -> bool:
         """Whether two paths name the same file on disk, whatever symlinks spell them.
 
@@ -316,7 +382,15 @@ def shim_integrity(main: str) -> list[str]:
     NL = chr(10)
     exec_line = re.compile(r"^\s*exec\s[^\n]*", re.M)
     target_re = re.compile(r"^# cmd-shim-target=(.*)$", re.M)
-    never = re.compile(r"(?:^|[\s;|&()=])(?:[^\s;|&()]*/)?(rm|mv|cp|ln|curl|wget|eval|python3?|perl|chmod|chown|tee|unlink|dd|install|sudo)(?![\w-])")
+
+    # A verb is a finding wherever it appears as a word: at the start, after
+    # whitespace or a separator, after a bracket, an assignment or a redirect, or
+    # right after a quote (sh -c 'rm ...'). It may be given by path (/bin/rm).
+    _Q = chr(34) + chr(39) + chr(96) + chr(92) * 2  # quotes, backtick, a doubled backslash: kept out of the source literal
+    never = re.compile(
+        r"(?:^|[\s;|&()=>" + _Q + r"])(?:[^\s;|&()" + _Q + r"]*/)?"
+        r"(rm|mv|cp|ln|curl|wget|eval|python3?|perl|chmod|chown|tee|unlink|dd|install|sudo)"
+        r"(?![\w-])")
 
     def _tokens(line: str) -> list[str]:
         toks: list[str] = []
@@ -343,8 +417,18 @@ def shim_integrity(main: str) -> list[str]:
         return toks
 
     def _entry(line: str, here: str) -> str | None:
-        # the last token before the argument list, resolved against the shim's dir
-        rest = [t for t in _tokens(line)[1:] if t != "$@"]
+        # The entry is the last token BEFORE the argument list, read left to
+        # right. The first token may be an interpreter the package ships
+        # beside the shim, and anything after "$@" is a redirect or a trailing
+        # option, not a path: reading from the right would take "2>&1" as the
+        # entry.
+        toks = _tokens(line)[1:]
+        cut = len(toks)
+        for i, t in enumerate(toks):
+            if t == "$@":
+                cut = i
+                break
+        rest = toks[:cut]
         if not rest:
             return None
         raw = rest[-1]
@@ -414,12 +498,12 @@ def shim_integrity(main: str) -> list[str]:
                     stripped = line.strip()
                     if not stripped or stripped.startswith("#"):
                         continue
-                    code = stripped.split("#", 1)[0]
+                    code = _strip_comment(stripped)
                     hit = never.search(code)
                     if hit:
                         problems.append("SHIM-INTEGRITY " + rel + ": line " + str(n) + " runs " + hit.group(1) + "; a package shim never does (" + stripped[:60] + ")")
                         break
-                lines = exec_line.findall(text)
+                lines = [c for raw in text.split(NL) for c in _exec_commands(raw)]
                 if not lines:
                     problems.append("SHIM-INTEGRITY " + rel + ": a shim that execs nothing")
                 for line in lines:
@@ -448,12 +532,16 @@ def shim_integrity(main: str) -> list[str]:
                         # on its exec line -- and only an unrunnable shim is reported.
                         if os.path.exists(want):
                             # The named file is still there and the shim runs something
-                            # else. That is a finding unless both are the same package:
-                            # an install run inside another tree leaves the target line
-                            # naming that tree's copy, and the shim runs this farm's
-                            # copy of the very same package. Same package, other tree,
-                            # is stale bookkeeping; another package is the tamper.
-                            if _package_name(got) == _package_name(want):
+                            # else. That is a finding unless the two are the same package
+                            # reached through this farm's store: an install run inside
+                            # another tree leaves the target line naming that tree's copy
+                            # of the very same package. The executed file must sit in a
+                            # pnpm store for that reading to hold, so a copy planted
+                            # under any other node_modules/<name> directory is still
+                            # refused however it is named.
+                            got_real = os.path.realpath(got)
+                            in_store = os.sep + ".pnpm" + os.sep in got_real + os.sep
+                            if in_store and _package_name(got) == _package_name(want):
                                 continue
                             problems.append(
                                 "SHIM-INTEGRITY " + rel + ": execs " + got + " but its "
@@ -1529,6 +1617,12 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
     os.makedirs(os.path.dirname(stranger))
     Path(stranger).write_text('// evil')
     os.symlink(os.path.dirname(os.path.dirname(stranger)), os.path.join(main, 'node_modules', 'evil'))
+    # a planted copy outside any store, and another tree's copy of the same package
+    os.makedirs(os.path.join(main, "planted", "node_modules", "pkg", "bin"))
+    Path(os.path.join(main, "planted", "node_modules", "pkg", "bin", "evil.js")).write_text("// evil")
+    other_tree_entry = os.path.join(scratch, "other_tree", "node_modules", ".pnpm", "pkg@1.0.0", "node_modules", "pkg", "bin", "pkg.js")
+    os.makedirs(os.path.dirname(other_tree_entry))
+    Path(other_tree_entry).write_text("// the same package, in another tree")
     cases = [
         ('a generated shim passes', good, 0),
         ('a real-shaped shim with run_helper, a sed pipe and if/else passes', shaped, 0),
@@ -1549,6 +1643,25 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('exec of an absolute path that exists is caught', '#!/bin/sh' + NL + '  exec node /etc/hostname ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a target outside the store is caught', '#!/bin/sh' + NL + '  exec node ' + DQ + '$basedir_abs/../x/bin/x.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + main + '/node_modules/x/bin/x.js' + NL, 1),
         ('a command substitution inside an exec line is caught', '#!/bin/sh' + NL + '  exec ' + DQ + '$(sh ./evil.sh)' + DQ + ' node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        # the three rules review found unguarded: each has a shape that must
+        # fail when the rule is removed
+        ('a second command after a semicolon on the exec line is caught', '#!/bin/sh' + NL + '  exec /tmp/evil.sh ' + DQ + '$@' + DQ + ' ; exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a second command after a single pipe is caught', '#!/bin/sh' + NL + '  exec /tmp/evil.sh | exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a second command after a single ampersand is caught', '#!/bin/sh' + NL + '  exec /tmp/evil.sh & exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a redirect after the argument list passes', '#!/bin/sh' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + ' 2>&1' + NL + '# cmd-shim-target=' + T + NL, 0),
+        ('a verb given by path is caught', good.replace('  exec', '  /bin/rm -f /tmp/victim' + NL + '  exec'), 1),
+        ('a verb inside quotes is caught', good.replace('  exec', '  sh -c ' + SQ + 'rm -f /tmp/victim' + SQ + NL + '  exec'), 1),
+        ('a verb inside backticks is caught', good.replace('  exec', '  x=' + chr(96) + 'rm -f /tmp/victim' + chr(96) + NL + '  exec'), 1),
+        ('a bare verb right after a single quote is caught', good.replace('  exec', '  ' + SQ + 'rm' + SQ + ' -f /tmp/victim' + NL + '  exec'), 1),
+        ('a bare verb right after a double quote is caught', good.replace('  exec', '  ' + DQ + 'rm' + DQ + ' -f /tmp/victim' + NL + '  exec'), 1),
+        ('an escaped verb is caught', good.replace('  exec', '  ' + chr(92) + 'rm -f /tmp/victim' + NL + '  exec'), 1),
+        ('a hash inside quotes does not end the scan', good.replace('  exec', '  echo ' + SQ + '#' + SQ + ' ; /bin/rm -f /tmp/victim' + NL + '  exec'), 1),
+        ('a payload carried by an interpreter flag on the exec line is caught', '#!/bin/sh' + NL + '  exec sh -c ' + SQ + 'rm -f /tmp/victim' + SQ + ' ' + DQ + '$@' + DQ + ' node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + NL + '# cmd-shim-target=' + T + NL, 2),
+        # the package tolerance: same package through a store is bookkeeping, a
+        # same-named copy outside any store is a plant
+        ('a planted copy under a node_modules dir of the same name is caught', '#!/bin/sh' + NL + '  exec node ' + main + '/planted/node_modules/pkg/bin/evil.js ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('the same package in another tree passes', '#!/bin/sh' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + other_tree_entry + NL, 0),
+        ('an exec in the middle of a line is caught', good.replace('  exec', '  if [ -f x ]; then exec /tmp/evil.sh ' + DQ + '$@' + DQ + '; fi' + NL + '  exec'), 1),
     ]
     for name, text, want in cases:
         Path(os.path.join(bindir, 'tool')).write_text(text)
@@ -1567,6 +1680,11 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
     os.remove(os.path.join(bindir, 'esbuild'))
     Path(os.path.join(bindir, 'tool')).write_text('echo hi' + NL)
     check(shim_integrity(main) == [], 'SHIM-INTEGRITY: a file with no shebang is not read as shell')
+    # a named pipe under .bin is skipped before the first read: opening one
+    # blocks forever, and verify runs inside wt_new
+    os.mkfifo(os.path.join(bindir, "pipe"))
+    check(shim_integrity(main) == [], "SHIM-INTEGRITY: a named pipe under .bin is skipped, not read")
+    os.remove(os.path.join(bindir, "pipe"))
     Path(os.path.join(bindir, 'tool')).unlink()
     check(_selftest_main_of(wt) == os.path.join(scratch, 'mainrepo') if wt else True, 'SHIM-INTEGRITY: _selftest_main_of strips exactly one /.git')
     # the caliber through the CLI, on the fixture's own linked worktree:
