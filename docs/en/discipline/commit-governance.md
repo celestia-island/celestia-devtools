@@ -62,7 +62,11 @@ celestia-devtools pr-edit --repo celestia-island/hikari --pr 1586 \
    shape).
 1. The body file's basename must name `<repo>-<pr>` (e.g.
    `hikari-1586-pr-body.md`, `pr-1586-hikari.md`); a generic scratch name such
-   as `/tmp/pr-body.md` is refused (the 11-27 shape).
+   as `/tmp/pr-body.md` is refused (the 11-27 shape). A repo name carrying dots
+   or underscores is flattened the same way (`celestia.ac.cn` → `celestia-ac-cn`)
+   and then has to sit *next to* the number, in either order (with an optional
+   `celestia-island-` owner prefix in front), so one repo's body file cannot
+   satisfy another's check through a shared name fragment.
 1. The edit is snapshotted, written, read back and asserted: the new body must
    carry `--expect-marker`, differ from the snapshot, and leave `title` +
    `headRefName` unchanged. `--expect-head` pins the reviewed head, and the
