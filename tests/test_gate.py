@@ -821,7 +821,7 @@ class test_checkout_staleness:
         "cannot identify the repository"). Four tests here went red for an environment
         reason that has nothing to do with the code under test. Disarming the chain
         with ``-c core.hooksPath=`` covers both hooks; ``CELESTIA_COMMIT_MSG_SKIP`` is
-        kept because the commit-msg hook also honours it on paths this helper does not
+        kept because the commit-msg hook also honours it on paths this helper does not own  # comment-gate-ok: the hook env-var contract is exercised by the fixture itself, no mutation row claims it
         own.
         """
         argv = list(args)

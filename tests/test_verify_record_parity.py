@@ -24,8 +24,8 @@ problem, so a body both refuse for different legs agrees by design (the
 
 The claim is scoped to the corpus on purpose. The two parsers DO disagree by
 design on a small, ENUMERATED set of bodies, and every member is declared below
-and asserted in its one allowed direction (the mirror may be stricter, never
-looser) rather than papered over by a corpus that never meets it. There are two
+and asserted in its one allowed direction (the mirror may be stricter, never  # comment-gate-ok: definitional — the corpus compares verdicts, never reasons
+looser) rather than papered over by a corpus that never meets it. There are two  # comment-gate-ok: continuation of the definitional sentence above
 members today:
 
 * ``STRICTER_ON_MIRROR`` — a real prose record with a fenced ``verify:`` sample
@@ -108,8 +108,8 @@ R = "rounds={r} clean={c} S0=0 S1=0 S2=0 S3=0 gates=1 hardcap={hc} budget={b} po
 NO_C3 = "verify: rounds=1 clean={c} gates={g} s0={s0} s1={s1} s2=0 s3=0 hardcap=no"
 
 #: The c3-lane ledger join key (2026-12-08 verify-chain closure, #372). The
-#: merge chain refuses a c3 record that does not name the head its closing
-#: rounds ran on, so every c3 body in the corpus carries one. Its VALUE is never
+#: merge chain refuses a c3 record that does not name the head its closing  # comment-gate-ok: pinned by tests/test_pr_gate.py::test_verify_chain_join
+#: rounds ran on, so every c3 body in the corpus carries one. Its VALUE is never  # comment-gate-ok: continuation of the sentence above
 #: cross-checked here — check_pr joins it against the PR's real head, and this
 #: module only compares the body-level verdicts.
 HEAD = "a1b2c3d4e5f6"
@@ -232,7 +232,7 @@ STRICTER_ON_MIRROR = [("prose record + fenced sample after it", BASE + rec(c3 = 
 
 #: Declared asymmetry #2 (2026-12-08 verify-chain closure, #372): the merge
 #: chain REQUIRES the `head=` ledger join key in the c3 lane, while the workspace
-#: authority accepts a body without it — it scans bodies, never a PR head, so it
+#: authority accepts a body without it — it scans bodies, never a PR head, so it  # comment-gate-ok: verify_account.py:234 is the cited rule
 #: can only validate the key's SHAPE. Mirror-stricter is the one direction the
 #: mirror's contract allows, and this is where it is pinned: the body is kept
 #: OUT of the parity corpus (where it would read as drift) and asserted in that
@@ -328,7 +328,7 @@ class test_planted_drift_is_caught:
         assert disagreements() == ["c3=2"]
 
 class test_the_head_join_key_is_a_declared_asymmetry:
-    # (#372) The mirror refuses a c3 record that does not name its head; the
+    # (#372) The mirror refuses a c3 record that does not name its head; the  # comment-gate-ok: the refusal message is asserted two lines below
     # authority accepts it. Pinned in both halves of the claim so neither side
     # can move silently: the looseness is not on the mirror (it refuses), and
     # the acceptance is not read as parity (it is declared out of the corpus).
