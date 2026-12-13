@@ -110,6 +110,39 @@ def test_unowned_or_foreign_path_refused(path):
 def test_owned_path_accepted(path):
     assert body_path_problems(path, REPO, PR) == []
 
+# Dotted / hidden repo names (the class #363 opens): the flattened name must
+# appear at the head of the documented shape WITH the number, because its
+# segment run can prefix another repo's flattened name.
+@pytest.mark.parametrize(("repo", "pr", "path"), [
+    ("celestia-island/celestia.ac.cn", 37, "/tmp/celestia-ac-cn-37-pr-body.md"),
+    ("celestia-island/e.celestia.world", 37, "/tmp/e-celestia-world-37-pr-body.md"),
+    ("celestia-island/arcaea.celestia.world", 37, "/tmp/arcaea-celestia-world-37-pr-body.md"),
+    ("celestia-island/celestia-island.github.io", 37, "/tmp/celestia-island-github-io-37-pr-body.md"),
+    ("celestia-island/.github", 12, "/tmp/celestia-island-github-12-pr-body.md"),
+    ("celestia-island/electrode_recon", 12, "/tmp/electrode-recon-12-pr-body.md"),
+])
+def test_dotted_owned_path_accepted(repo, pr, path):
+    assert body_path_problems(path, repo, pr) == []
+
+@pytest.mark.parametrize(("repo", "pr", "path"), [
+    # the pages repo's file vs `.github`: both flatten through `github`
+    ("celestia-island/.github", 12, "/tmp/celestia-island-github-io-12-pr-body.md"),
+    ("celestia-island/.github", 12, "/tmp/my-github-notes-12.md"),
+    # the documented shape without the number does not identify the target
+    ("celestia-island/celestia.ac.cn", 37, "/tmp/celestia-ac-cn-pr-body.md"),
+    ("celestia-island/celestia.ac.cn", 37, "/tmp/celestia-ac-cn-38-pr-body.md"),
+    ("celestia-island/celestia.ac.cn", 37, "/tmp/ac-cn-37-pr-body.md"),
+])
+def test_dotted_foreign_or_unshaped_path_refused(repo, pr, path):
+    assert body_path_problems(path, repo, pr)
+
+@pytest.mark.parametrize("repo", ["celestia-island/.", "celestia-island/..", "celestia-island/---"])
+def test_a_repo_name_that_flattens_to_nothing_refuses(repo):
+    # `"" in flat` is always true; without this guard the repo-name half of
+    # the gate is a no-op for these three (all of which pass _REPO_RE).
+    problems = body_path_problems("/tmp/anything-37-pr-body.md", repo, 37)
+    assert problems and ("has no usable name" in problems[0])
+
 def test_number_prefix_is_not_a_match():
     # `15861` contains `1586`; a substring test would accept a body meant
     # for a different PR of the same repo.
