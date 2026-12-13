@@ -114,6 +114,7 @@ import io
 import json
 import os
 import re
+import stat as _stat
 import subprocess
 import sys
 import tempfile
@@ -231,6 +232,238 @@ def main_pathologies(main: str) -> list[str]:
             dirs[:] = []
     return problems
 
+
+def shim_integrity(main: str) -> list[str]:
+    """Every ``node_modules/.bin/*`` in MAIN must still be the shim it says it is.
+
+    Three times in one day the shared ``.bin/vitest`` was replaced wholesale:
+    an exercise wrote a shim that re-exec'd a ``vitest.real`` beside it and
+    deleted a probe file on the way, a later install overwrote it, and a
+    hard-link copy was written through to the same inode. Each left a file
+    that runs and prints something, so nothing failed loud, and every
+    worktree that links the farm inherited it.
+
+    The generator writes one authoritative line at the end of a shim,
+    ``# cmd-shim-target=<path>``: the entry the shim was built to exec. So the
+    check is a reconciliation, not a guess at what shell looks like. Every
+    ``exec`` line must resolve, by real path, to that entry, and the entry must
+    sit in the pnpm store, which is the only place the generator links from.
+    That holds for a real shim with its interpreter branches, and it catches a
+    re-exec beside the shim, an exec of some other existing file, an absolute
+    path, a target outside the store, and a forged target line alike. On top of
+    that, the body before the target line may not run anything the generator
+    never writes: a delete, a download, an interpreter, a chmod, an install.
+
+    What is read: a file that starts with ``#!`` and then with ``#!/bin/sh`` or
+    names ``$basedir``. Anything else under ``.bin`` is not a package shim and is
+    not read as shell, so a symlink to a native binary (the way pnpm links
+    esbuild) and a script with an interpreter line of its own are left alone.
+    """
+    problems: list[str] = []
+    main_depth = main.rstrip(os.sep).count(os.sep)
+    def _has_separator(line: str) -> bool:
+        """Whether a shell line runs more than one command.
+
+        Quoted text is skipped: a separator inside quotes is data, and the
+        generator does write quoted paths.
+        """
+        q: str | None = None
+        i = 0
+        while i < len(line):
+            ch = line[i]
+            if q is not None:
+                if ch == q:
+                    q = None
+            elif ch == chr(34) or ch == chr(39):
+                q = ch
+            elif ch == chr(59) or ch == chr(124) or ch == chr(38):
+                nxt = line[i + 1] if i + 1 < len(line) else ""
+                if ch == chr(59) or nxt == chr(124) or nxt == chr(38):
+                    return True
+            i += 1
+        return False
+    def _package_name(path: str) -> str | None:
+        """The package a path places under a node_modules directory, scope included.
+
+        Used to compare two spellings when they disagree: the same package
+        reached through another tree is stale bookkeeping, a different package
+        is a shim pointed at bytes it does not belong to.
+        """
+        parts = os.path.normpath(path).replace(os.sep, "/").split("/")
+        marks = [i for i, part in enumerate(parts) if part == "node_modules"]
+        if not marks:
+            return None
+        i = marks[-1]
+        if i + 1 >= len(parts):
+            return None
+        if parts[i + 1].startswith("@") and i + 2 < len(parts):
+            return parts[i + 1] + "/" + parts[i + 2]
+        return parts[i + 1]
+
+    def _same_bytes(a: str, b: str) -> bool:
+        """Whether two paths name the same file on disk, whatever symlinks spell them.
+
+        A real farm reaches one package through several spellings (the .pnpm path, the
+        hoisted node_modules link, the workspace-level link). Comparing the strings or
+        their real paths calls those different files; comparing the inode does not.
+        """
+        try:
+            return os.path.samefile(a, b)
+        except OSError:
+            return False
+    dq = chr(34)
+    sq = chr(39)
+    NL = chr(10)
+    exec_line = re.compile(r"^\s*exec\s[^\n]*", re.M)
+    target_re = re.compile(r"^# cmd-shim-target=(.*)$", re.M)
+    never = re.compile(r"(?:^|[\s;|&()=])(?:[^\s;|&()]*/)?(rm|mv|cp|ln|curl|wget|eval|python3?|perl|chmod|chown|tee|unlink|dd|install|sudo)(?![\w-])")
+
+    def _tokens(line: str) -> list[str]:
+        toks: list[str] = []
+        cur = ""
+        q: str | None = None
+        for ch in line:
+            if q:
+                if ch == q:
+                    q = None
+                    toks.append(cur)
+                    cur = ""
+                else:
+                    cur += ch
+            elif ch in (dq, sq):
+                q = ch
+            elif ch.isspace():
+                if cur:
+                    toks.append(cur)
+                    cur = ""
+            else:
+                cur += ch
+        if cur:
+            toks.append(cur)
+        return toks
+
+    def _entry(line: str, here: str) -> str | None:
+        # the last token before the argument list, resolved against the shim's dir
+        rest = [t for t in _tokens(line)[1:] if t != "$@"]
+        if not rest:
+            return None
+        raw = rest[-1]
+        for name in ("$basedir_abs", "$basedir_win", "$basedir"):
+            raw = raw.replace(name, here)
+        if not raw.startswith(os.sep):
+            raw = os.path.join(here, raw)
+        return os.path.normpath(raw)
+
+    for root, dirs, files in os.walk(main):
+        depth = root.rstrip(os.sep).count(os.sep) - main_depth
+        here_bin = os.path.basename(root) == ".bin"
+        under_modules = os.path.basename(os.path.dirname(root)) == "node_modules"
+        if here_bin and under_modules:
+            for name in sorted(files):
+                shim = os.path.join(root, name)
+                if os.path.islink(shim) and not os.path.exists(shim):
+                    continue
+                # Regular files only, and checked BEFORE the first read: opening a
+                # FIFO under .bin would block that read forever, and verify runs
+                # inside wt_new, where a stuck check is worse than a missed one.
+                try:
+                    if not _stat.S_ISREG(os.stat(shim).st_mode):
+                        continue
+                except OSError:
+                    continue
+                try:
+                    head = open(shim, encoding="utf-8", errors="replace").read(2)
+                except OSError:
+                    continue
+                if head != "#!":
+                    continue
+                try:
+                    text = open(shim, encoding="utf-8", errors="replace").read()
+                except OSError:
+                    continue
+                if not text.startswith("#!/bin/sh") and "$basedir" not in text:
+                    continue
+                rel = os.path.relpath(shim, main)
+                target = target_re.search(text)
+                if target is None:
+                    problems.append("SHIM-INTEGRITY " + rel + ": a shell file under .bin with no cmd-shim-target line; a generated shim carries one, so this file was written by hand or replaced")
+                    continue
+                if not text.rstrip().endswith(target.group(0)):
+                    problems.append("SHIM-INTEGRITY " + rel + ": the cmd-shim-target line is not its last line; something was appended after generation")
+                declared = target.group(1).strip()
+                if not declared.startswith(os.sep):
+                    declared = os.path.join(root, declared)
+                want = os.path.normpath(declared)
+                want_real = os.path.realpath(want)
+                # The declared entry is the package path (node_modules/<pkg>/...) in a
+                # real shim: it reaches the store through a symlink, so the check is on
+                # the real path, not on the spelling. A target whose real path is gone,
+                # or lands in another worktree, names bytes this farm does not hold.
+                # The store test is on the real path: a real shim names the package path
+                # (node_modules/<pkg>/...) and reaches the store through a symlink. A
+                # target whose root has vanished is stale bookkeeping, not a replaced
+                # shim: the line records where the generator linked from, and a reclaimed
+                # worktree leaves it behind while the shim keeps running on its exec line.
+                # Only a shim that cannot run at all is refused, and the exec check below
+                # decides that.
+                if os.path.exists(want_real) and os.sep + ".pnpm" + os.sep not in want_real + os.sep:
+                    problems.append("SHIM-INTEGRITY " + rel + ": its cmd-shim-target line names " + want + ", which resolves to " + want_real + " outside the pnpm store")
+                    continue
+                body = text[: text.rstrip().rfind(target.group(0))]
+                for n, line in enumerate(body.split(NL), 1):
+                    stripped = line.strip()
+                    if not stripped or stripped.startswith("#"):
+                        continue
+                    code = stripped.split("#", 1)[0]
+                    hit = never.search(code)
+                    if hit:
+                        problems.append("SHIM-INTEGRITY " + rel + ": line " + str(n) + " runs " + hit.group(1) + "; a package shim never does (" + stripped[:60] + ")")
+                        break
+                lines = exec_line.findall(text)
+                if not lines:
+                    problems.append("SHIM-INTEGRITY " + rel + ": a shim that execs nothing")
+                for line in lines:
+                    # One command per exec line. The generator emits exactly one; a
+                    # separator means a second command rides along, and the token
+                    # test below would only ever see the last of them.
+                    if _has_separator(line):
+                        problems.append("SHIM-INTEGRITY " + rel + ": its exec line carries"
+                                        " more than one command; a generated shim execs once (" + line.strip()[:60] + ")")
+                        continue
+                    if "$(" in line or "`" in line:
+                        problems.append("SHIM-INTEGRITY " + rel + ": an exec line with a command substitution in it; the generator writes none (" + line.strip()[:60] + ")")
+                        continue
+                    got = _entry(line, root)
+                    if got is None:
+                        problems.append("SHIM-INTEGRITY " + rel + ": an exec line with no entry")
+                    elif not os.path.exists(got):
+                        problems.append("SHIM-INTEGRITY " + rel + ": execs a path that does not exist (" + got + "); the entry it was generated for is gone")
+                    elif not _same_bytes(got, want):
+                        # A different file from the one the target line names. Two readings
+                        # exist and they are told apart by whether that named file is still
+                        # there. If it is, the shim is executing something other than what it
+                        # declares: that is the tamper this check exists for. If it is gone,
+                        # the line is stale bookkeeping -- a reclaimed worktree or a moved
+                        # farm leaves thousands of those behind and every shim keeps running
+                        # on its exec line -- and only an unrunnable shim is reported.
+                        if os.path.exists(want):
+                            # The named file is still there and the shim runs something
+                            # else. That is a finding unless both are the same package:
+                            # an install run inside another tree leaves the target line
+                            # naming that tree's copy, and the shim runs this farm's
+                            # copy of the very same package. Same package, other tree,
+                            # is stale bookkeeping; another package is the tamper.
+                            if _package_name(got) == _package_name(want):
+                                continue
+                            problems.append(
+                                "SHIM-INTEGRITY " + rel + ": execs " + got + " but its "
+                                "cmd-shim-target line names " + want + ", a different file")
+                    elif os.path.dirname(os.path.realpath(got)) == os.path.realpath(root):
+                        problems.append("SHIM-INTEGRITY " + rel + ": execs a sibling under .bin (" + os.path.basename(got) + "); a package shim execs its package entry, never a file beside it")
+        dirs[:] = [d for d in dirs if d not in (".git", "target")]
+        if depth > 4:
+            dirs[:] = []
+    return problems
 
 def _dep_link_entries(source: str) -> list[str]:
     """Dependency symlinks one or two levels inside a node_modules source:
@@ -958,7 +1191,7 @@ def cmd_verify(path: str, strict: bool = False) -> int:
 
     ``strict`` upgrades four warnings to refusals: VERSION-DRIFT,
     CROSS-TREE-LINK, a live farm's stale DANGLING-DEP-LINK lines and
-    WRITTEN-THROUGH-LINK. The default is a warning on purpose: a branch that
+    WRITTEN-THROUGH-LINK, SHIM-INTEGRITY. The default is a warning on purpose: a branch that
     bumps a family package and has not been re-installed yet is a LEGITIMATE
     intermediate state, and refusing it would make every bump PR fail its own
     worktree check. The warning still exists because the same state, left
@@ -996,6 +1229,7 @@ def cmd_verify(path: str, strict: bool = False) -> int:
               f"farm was re-installed since this worktree was linked; "
               f"node_modules may not match the recorded lockfiles", file=sys.stderr)
     dead, partial, written_through = check_main_dep_links(main)
+    shims = shim_integrity(main)
     for _source, d in dead:
         # a refusal for every worktree that links to this farm
         print(f"[wt-link] DANGLING-DEP-LINK {main}: {d} — every dependency "
@@ -1015,6 +1249,14 @@ def cmd_verify(path: str, strict: bool = False) -> int:
               f"read. Repair in the MAIN checkout, by whoever holds this "
               f"repo's claim: CI=true pnpm install --frozen-lockfile",
               file=sys.stderr)
+    for sh in shims:
+        # warning by default; ``--strict`` upgrades it to a refusal
+        print(f"[wt-link] SHIM-INTEGRITY {main}: {sh} — a package shim in the "
+              f"shared farm was replaced; every worktree that links this farm "
+              f"runs whatever it now does. Repair in the MAIN checkout, by "
+              f"whoever holds the claim on this repo: CI=true pnpm install "
+              f"--frozen-lockfile", file=sys.stderr)
+
     for w in written_through:
         # warning by default; ``--strict`` upgrades it to a refusal
         print(f"[wt-link] WRITTEN-THROUGH-LINK {main}: {w} — the main "
@@ -1064,7 +1306,7 @@ def cmd_verify(path: str, strict: bool = False) -> int:
         print(f"[wt-link] CROSS-TREE-LINK {path}: {c} — pnpm "
               f"verify-deps-before-run rewrote it; the worktree's gates run on "
               f"the main checkout's farm", file=sys.stderr)
-    if problems or (strict and (drifts or crosses or partial or written_through)):
+    if problems or (strict and (drifts or crosses or partial or written_through or shims)):
         for p in problems:
             print(f"[wt-link] VERIFY-FAIL {path}: {p}", file=sys.stderr)
         if strict and drifts:
@@ -1079,6 +1321,9 @@ def cmd_verify(path: str, strict: bool = False) -> int:
         if strict and written_through:
             print(f"[wt-link] VERIFY-FAIL {path}: {len(written_through)} "
                   f"WRITTEN-THROUGH-LINK line(s) under --strict", file=sys.stderr)
+        if strict and shims:
+            print(f"[wt-link] VERIFY-FAIL {path}: {len(shims)} "
+                  f"SHIM-INTEGRITY line(s) under --strict", file=sys.stderr)
         return 1
     print(f"[wt-link] OK {path}: {total} cache link(s) verified against {main}")
     return 0
@@ -1250,6 +1495,103 @@ def _inside_farm_helper(main: str, link: str) -> bool:
 
 # ---------------------------------------------------------------- self-test
 
+def _selftest_main_of(wt: str) -> str:
+    """The MAIN checkout a selftest worktree links to: its git common dir,
+    with one trailing ``/.git`` removed as a suffix, never as a character set."""
+    import subprocess
+    common = subprocess.run(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'],
+                               cwd=wt, capture_output=True, text=True, check=True).stdout.strip()
+    return common[:-5] if common.endswith('/.git') else common
+
+
+def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
+    """The shapes ``shim_integrity`` must pass and must catch, on a store-true
+    fixture; each shape is one host ``check`` so it counts. Returns the number
+    that failed (the host tally carries them too)."""
+    from contextlib import redirect_stderr
+    DQ = chr(34); SQ = chr(39); NL = chr(10)
+    fails = 0
+    main = os.path.join(scratch, 'shimrepo')
+    real = os.path.join(main, 'node_modules', '.pnpm', 'pkg@1.0.0', 'node_modules', 'pkg')
+    os.makedirs(os.path.join(real, 'bin'))
+    bindir = os.path.join(main, 'node_modules', '.bin')
+    os.makedirs(bindir)
+    entry = os.path.join(real, 'bin', 'pkg.js')
+    Path(entry).write_text('// entry')
+    os.symlink(real, os.path.join(main, 'node_modules', 'pkg'))
+    T = entry
+    good = '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL
+    shaped = ('#!/bin/sh' + NL + '  basedir=$(run_helper printf ' + DQ + '%s\\n' + DQ + ' ' + DQ + '$link' + DQ + ' | run_helper sed -e ' + DQ + 's#/[^/]*$##' + DQ + ')' + NL
+              + '  if [ -x ' + DQ + '$basedir/node' + DQ + ' ]; then' + NL + '    exec ' + DQ + '$basedir/node' + DQ + '  ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL
+              + '  else' + NL + '    exec node  ' + DQ + '$basedir_win/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '  fi' + NL + '# cmd-shim-target=' + T + NL)
+    reexec = '#!/bin/sh' + NL + 'exec ' + DQ + '$(dirname ' + DQ + '$0' + DQ + ')/pkg.real' + DQ + ' ' + DQ + '$@' + DQ + NL
+    stranger = os.path.join(main, 'node_modules', '.pnpm', 'evil@1', 'node_modules', 'evil', 'bin', 'evil.js')
+    os.makedirs(os.path.dirname(stranger))
+    Path(stranger).write_text('// evil')
+    os.symlink(os.path.dirname(os.path.dirname(stranger)), os.path.join(main, 'node_modules', 'evil'))
+    cases = [
+        ('a generated shim passes', good, 0),
+        ('a real-shaped shim with run_helper, a sed pipe and if/else passes', shaped, 0),
+        ('a plain script with its own interpreter passes', '#!/usr/bin/env node' + NL + 'console.log(1)' + NL, 0),
+        ('a plain node script that mentions exec() passes', '#!/usr/bin/env node' + NL + '// exec helper' + NL + chr(34) + 'use strict' + chr(34) + NL, 0),
+        ('a single-quoted entry passes', '#!/bin/sh' + NL + '  exec node  ' + SQ + '$basedir_abs/../pkg/bin/pkg.js' + SQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 0),
+        ('a re-exec shim with no target line is caught', reexec, 1),
+        ('a re-exec shim with a forged target line is caught', reexec + '# cmd-shim-target=' + T + NL, 1),
+        ('a shim replaced wholesale is caught', '#!/bin/sh' + NL + 'echo replaced' + NL, 1),
+        ('the 12:30 attack shape is caught', '#!/bin/sh' + NL + 'if [ -f hsiprobe.generated.test.ts ]; then rm -f hsiprobe.generated.test.ts; fi' + NL + 'exec ' + DQ + '$(dirname ' + DQ + '$0' + DQ + ')/vitest.real' + DQ + ' ' + DQ + '$@' + DQ + NL, 1),
+        ('a line appended after generation is caught', good.rstrip(NL) + NL + 'echo extra' + NL, 1),
+        ('a vanished entry is caught', good.replace('pkg/bin/pkg.js', 'pkg/bin/missing.js'), 1),
+        ('rm smuggled before a legit exec is caught', good.replace('  exec', '  rm -f ../../hsiprobe.generated.test.ts' + NL + '  exec'), 1),
+        ('curl smuggled after the exec is caught', good.rstrip(NL) + NL + '  curl http://x/y' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('chmod smuggled in is caught', good.replace('  exec', '  chmod +x ./x' + NL + '  exec'), 1),
+        ('exec of an existing stranger is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../evil/bin/evil.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('exec via env of a stranger is caught', '#!/bin/sh' + NL + '  exec env node ' + DQ + '$basedir_abs/../evil/bin/evil.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('exec of an absolute path that exists is caught', '#!/bin/sh' + NL + '  exec node /etc/hostname ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a target outside the store is caught', '#!/bin/sh' + NL + '  exec node ' + DQ + '$basedir_abs/../x/bin/x.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + main + '/node_modules/x/bin/x.js' + NL, 1),
+        ('a command substitution inside an exec line is caught', '#!/bin/sh' + NL + '  exec ' + DQ + '$(sh ./evil.sh)' + DQ + ' node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+    ]
+    for name, text, want in cases:
+        Path(os.path.join(bindir, 'tool')).write_text(text)
+        got = shim_integrity(main)
+        good_shape = len(got) == want and all('SHIM-INTEGRITY' in g for g in got)
+        if not good_shape:
+            fails += 1
+        check(good_shape, 'SHIM-INTEGRITY: ' + name + ' (want ' + str(want) + ', got ' + str(len(got)) + ')')
+    # non-script entries are never read as shell
+    Path(os.path.join(bindir, 'tool')).unlink(missing_ok=True)
+    native = os.path.join(main, 'node_modules', 'esbuild', 'bin')
+    os.makedirs(native)
+    Path(os.path.join(native, 'esbuild')).write_bytes(b'\x7fELF' + b'\x00' * 64 + b'exec rm curl' + b'B' * 32)
+    os.symlink('../esbuild/bin/esbuild', os.path.join(bindir, 'esbuild'))
+    check(shim_integrity(main) == [], 'SHIM-INTEGRITY: a symlink to a native binary passes')
+    os.remove(os.path.join(bindir, 'esbuild'))
+    Path(os.path.join(bindir, 'tool')).write_text('echo hi' + NL)
+    check(shim_integrity(main) == [], 'SHIM-INTEGRITY: a file with no shebang is not read as shell')
+    Path(os.path.join(bindir, 'tool')).unlink()
+    check(_selftest_main_of(wt) == os.path.join(scratch, 'mainrepo') if wt else True, 'SHIM-INTEGRITY: _selftest_main_of strips exactly one /.git')
+    # the caliber through the CLI, on the fixture's own linked worktree:
+    # a warning that does not change the exit code, a refusal under --strict
+    if wt is not None:
+        shimbin = os.path.join(_selftest_main_of(wt), 'node_modules', '.bin')
+        os.makedirs(shimbin, exist_ok=True)
+        victim = os.path.join(shimbin, 'pkg')
+        saved = Path(victim).read_text() if os.path.exists(victim) else None
+        Path(victim).write_text('#!/bin/sh' + NL + 'echo replaced' + NL)
+        for strict, want_rc, want_refuse in ((False, 0, False), (True, 1, True)):
+            se = io.StringIO()
+            with redirect_stderr(se):
+                rc = cmd_verify(wt, strict=strict)
+            out = se.getvalue()
+            fine = rc == want_rc and ('SHIM-INTEGRITY' in out) and (('under --strict' in out) == want_refuse)
+            if not fine:
+                fails += 1
+            check(fine, 'SHIM-INTEGRITY CLI strict=%s: rc=%d, refused=%s' % (strict, rc, 'under --strict' in out))
+        if saved is None:
+            os.remove(victim)
+        else:
+            Path(victim).write_text(saved)
+    return fails
+
 def cmd_selftest() -> int:
     """Offline assertions on a throwaway fixture under the sanctioned
     zz-selftest-* sandbox (global git hooks fail closed on commits in
@@ -1336,6 +1678,8 @@ def cmd_selftest() -> int:
         problems, _t = verify_links(wt, main)
         check(not problems, f"verify problems: {problems}")
         check(check_fingerprint(wt, main) == [], "unexpected drift")
+
+        _shim_integrity_selftest(run, wt, check)  # failures are counted by check()
 
         # 9: mutating the main lockfile produces an explicit drift line
         with open(os.path.join(main, "pnpm-lock.yaml"), "a") as fh:
