@@ -30,12 +30,12 @@ unverified by construction, and is reported as such.
   ordinary code comments.
 * **Added or modified comment lines only** (a diff, not the tree). The gate is
   a pre-merge gate for *this change*; a pre-existing claim is somebody else's
-  review round, not a reason to block this one. A line the diff merely MOVES is
-  pre-existing too: when its text (whitespace aside) is byte-identical to a line
-  the same file lost, the PR re-indented or relocated somebody's sentence and
-  wrote nothing (#371 — a rustfmt-only PR sat blocked over prose its author
-  never touched). Such a line is geometry, exactly like a context line: it can
-  anchor a neighbour, it is never a claim, and it is counted as relocated.
+  review round, not a reason to block this one. A line the diff MOVES is still
+  judged, deliberately: the diff alone cannot tell a formatter's re-indent from
+  a claim carried away from the anchor that pinned it, and review round 1 of
+  #398 measured both mistakes in the two directions. Such a line is counted and
+  named in the skip line instead; giving it an exemption needs a rule about the
+  anchor's travel, which is its own change.
 * **Nothing to judge is a loud skip, not a refusal** — but only on agreement.
   A diff that adds no comment line of its own to a test file (a formatting-only
   change, a new test with no prose) has nothing for this gate to judge. It is
@@ -436,13 +436,15 @@ def scan_diff(diff: str, contents: Mapping[str, Sequence[str]] | None = None) ->
 
     Only ``+`` lines of test files are candidates — the gate judges what *this
     change adds*, and complaining about a file a PR merely touches would block
-    work on evidence the author did not write. The same contract has a second
-    half (#371): an added line whose text, whitespace aside, is byte-identical to
-    a line the SAME file lost was not written by this change either — a
-    formatter re-indented it, or the author moved it — so it is treated as
-    geometry (a context line: it can anchor, it is never a claim) and returned
-    in ``relocated_lines`` instead of ``scanned_comment_lines``. One character of
-    difference makes it a sentence this change wrote, and it is judged.
+    work on evidence the author did not write.
+
+    ``relocated_lines`` counts the added lines whose text (whitespace aside) is
+    byte-identical to a line the same file LOST. It is reported and not acted
+    on: a formatter's re-indent and a claim moved away from its anchor look the
+    same in a diff, and judging which is which needs the anchor's own travel —
+    its own change (#371 shape A, deferred after #398 review round 1). The
+    count exists so the skip line below can say what was in the diff without
+    guessing.
 
     The unit of scanning is **one section of one file**, and a section is a run
     of lines the patch actually shows, laid out by **file line number**. The
@@ -500,7 +502,8 @@ def scan_diff(diff: str, contents: Mapping[str, Sequence[str]] | None = None) ->
     scanned = 0
     notes: list[str] = []
     #: Per test file, the text of every line this diff REMOVES (whitespace
-    #: aside). An added line whose text is in this set is a relocation (#371).
+    #: aside). Kept for the skip line's own arithmetic: it is how the gate can
+    #: say what it did NOT judge without guessing (#371, shape B).
     removed: dict[str, set[str]] = {}
     #: ``(path, line, text)`` of every added test line, classified after the walk.
     shown_after_walk: list[tuple[str, int, str]] = []
@@ -745,13 +748,14 @@ def scan_diff(diff: str, contents: Mapping[str, Sequence[str]] | None = None) ->
                     # out of the window's code lines).
                     section_lines[index] = (number, DOC_CONTINUATION + content)
 
-    # Relocation (#371), applied AFTER the docstring pass so a moved docstring
-    # continuation is compared with its marker: the comparison is on the text
-    # with the walker's markers and the indentation removed — exactly what a
-    # formatter changes, and nothing more. A relocated line becomes a context
-    # line: still in its section (it can anchor a neighbour), no longer a
-    # candidate, and no longer counted as scanned.
-    relocated: set[tuple[str, int]] = set()
+    #: How many added comment lines are byte-identical (whitespace aside) to a
+    #: line the same file lost. Reported so the skip line can be specific, and
+    #: NOT acted on: whether such a line is a formatter's re-indent or a claim
+    #: moved away from its proof cannot be told from the diff alone, and two
+    #: review rounds measured both directions of that mistake (#398 round 1).
+    #: Judging it correctly needs a rule about the ANCHOR's travel, which is
+    #: its own change; until then the gate judges every added line as before.
+    relocated = 0
 
     for path, file_sections in per_file:
         lost = removed.get(path)
@@ -760,22 +764,14 @@ def scan_diff(diff: str, contents: Mapping[str, Sequence[str]] | None = None) ->
             continue
 
         for section_lines in file_sections:
-            for index, (number, content) in enumerate(section_lines):
-                # Only a line the walker WOULD have scanned can be relocated: a
-                # code line the patch shows as removed-and-re-added is not a
-                # comment candidate in the first place, and counting it here
-                # would make the skip line misstate what was moved.
+            for _, content in section_lines:
                 if content.startswith(CONTEXT_MARK) or (comment_body(content) is None):
                     continue
 
                 if _claim_text(content) in lost:
-                    relocated.add((path, number))
-                    section_lines[index] = (number, CONTEXT_MARK + content)
+                    relocated += 1
 
     for path, number, content in shown_after_walk:
-        if (path, number) in relocated:
-            continue
-
         marked = number in inside_docstrings.get(path, set())
 
         continuation = comment_body(DOC_CONTINUATION + content)
@@ -800,7 +796,7 @@ def scan_diff(diff: str, contents: Mapping[str, Sequence[str]] | None = None) ->
     # A zero count is NOT a note here: whether "nothing scanned" is a clean
     # skip or a broken extractor is check_diff's call, and it needs the recount
     # to make it.
-    return claims, hits, scanned, notes, len(relocated)
+    return claims, hits, scanned, notes, relocated
 
 #: A context line's marker. NUL cannot appear in a source line, so a context
 #: line can never accidentally look like a comment — the previous "prepend a

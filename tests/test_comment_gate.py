@@ -250,54 +250,40 @@ class test_relocated_prose_and_the_skip_lane:
     neither. The second was a zero-production guard, kept here in a narrower
     form: the skip is allowed only when an independent re-count of the diff
     also finds nothing, so a broken extractor still refuses.
+    MUT:371-recount-refuses -- deleting the re-count's refusal arm reds
+    test_zero_candidate_lines_refuses.
     """
 
-    def test_a_relocated_comment_line_is_not_judged(self):
-        # The hikari #1825 / chest #3020 shape: a formatter re-indents an
-        # existing comment. The text is byte-identical; only the indentation
-        # moved, and the PR wrote none of it.
-        # MUT:371-relocated -- deleting the relocation pass makes the line a claim again and reds this test.
+    def test_a_re_indented_comment_is_still_judged(self):
+        """Shape A is DELIBERATELY not implemented in this PR, and this is the pin.
+
+        A formatter re-indents a pre-existing comment; the text is byte-identical
+        and only the indentation moved. The diff cannot tell that from a claim the
+        PR carried away from the anchor that pinned it, and review round 1 of
+        #398 measured both mistakes in the two directions — exempting by text let
+        a moved claim through, keying on the line number exempted nothing on the
+        real rustfmt PRs (their offsets run to 67 lines). So the line is judged,
+        and the skip line NAMES how many such lines the diff had.
+        MUT:371-shape-a -- implementing the text-only exemption makes this a
+        skip and reds the test.
+
+        When the anchor-travel rule lands as its own change, this test flips.
+        MUT:371-shape-a -- implementing the text-only exemption again makes this
+        a skip and reds the test.
+        """
         diff = _single_hunk("-// measured on the 0.55 line: the clamp does not run for the first sample\n+    // measured on the 0.55 line: the clamp does not run for the first sample\n", start = 1, count = 1, old_count = 1)
         report = comment_gate.check_diff(diff)
-        assert report.claims == ()
-        assert report.relocated_lines == 1
-        assert report.scanned_lines == 0
-        assert report.problems == ()
-        assert report.skipped and ("1 relocated" in report.skipped), report.skipped
-
-    def test_a_reworded_line_is_still_judged(self):
-        # One character of difference and the PR has written a new sentence.
-        diff = _single_hunk("-// measured: the clamp does not run for the first sample\n+// measured: the clamp does not run for the second sample\n", start = 1, count = 1, old_count = 1)
-        report = comment_gate.check_diff(diff)
         assert [claim.line for claim in report.claims] == [1]
-        assert report.relocated_lines == 0
+        assert report.relocated_lines == 1
         assert report.skipped is None
 
-    def test_a_removed_line_in_another_file_does_not_exempt(self):
-        # The rule is per file: dropping the sentence from a.test.ts says
-        # nothing about the copy b.test.ts adds.
-        first = "diff --git a/a.test.ts b/a.test.ts\n--- a/a.test.ts\n+++ b/a.test.ts\n@@ -1,1 +1,0 @@\n-// measured: the clamp does not run for the first sample\n"
-        second = "diff --git a/b.test.ts b/b.test.ts\n--- a/b.test.ts\n+++ b/b.test.ts\n@@ -1,0 +1,1 @@\n+// measured: the clamp does not run for the first sample\n"
-        report = comment_gate.check_diff(first + second)
-        assert [(claim.path, claim.line) for claim in report.claims] == [("b.test.ts", 1)]
-        assert report.relocated_lines == 0
-
-    def test_a_relocated_line_still_anchors_a_neighbour(self):
-        # A moved line is geometry, exactly like a context line: a MUT marker
-        # that only changed indentation still certifies the new claim beside it.
+    def test_a_moved_anchor_still_anchors_a_neighbour(self):
+        # Moving a MUT: row does not unanchor the claim beside it: the anchor is
+        # text a reader sees, and the window is measured on file lines.
         diff = _single_hunk("-// MUT: clamp-guard\n+    // MUT: clamp-guard\n+// measured: this catches the clamp\n", start = 1, count = 2, old_count = 1)
         report = comment_gate.check_diff(diff)
         assert report.claims == ()
-        assert (report.scanned_lines, report.relocated_lines) == (1, 1)
-
-    def test_a_re_added_code_line_is_not_a_relocation(self):
-        # A line the patch shows as removed-and-re-added is not a comment
-        # candidate in the first place, so it is not counted as moved prose
-        # either — the skip line must say how many COMMENT lines moved.
-        # MUT:371-relocated-code -- dropping the comment_body guard in the relocation pass makes this 1 and reds the test.
-        diff = _single_hunk("-x = 1\n+x = 1\n", start = 1, count = 1, old_count = 1)
-        report = comment_gate.check_diff(diff)
-        assert (report.scanned_lines, report.relocated_lines) == (0, 0)
+        assert report.relocated_lines == 1
 
     def test_a_test_change_with_no_comment_skips_loudly(self):
         # The other #371 shape (hikari #1873's stock_snapshot.rs hunks, had
@@ -310,16 +296,16 @@ class test_relocated_prose_and_the_skip_lane:
         assert report.ok
         assert report.skipped and ("independent re-count" in report.skipped), report.skipped
 
-    def test_a_new_neutral_comment_beside_relocated_prose_keeps_the_vocabulary_guard(self):
-        # The boundary of this slice. A comment the PR DID write, with no
-        # behaviour word in it, is still refused by the zero-hits guard: that
-        # branch is a vocabulary check, not a scope rule, and #371 leaves it
-        # alone. Pinned so the boundary is visible rather than silent — when
-        # that guard is revisited, this is the case to flip.
-        diff = _single_hunk("-    // measured on the 0.55 line: the clamp does not run\n+// a neutral comment\n+// measured on the 0.55 line: the clamp does not run\n", start = 1, count = 2, old_count = 1)
+    def test_the_vocabulary_guard_still_refuses_a_neutral_new_comment(self):
+        """The other branch #371 leaves alone, pinned where it can be seen.
+
+        A comment this PR writes with no behaviour word in it trips the
+        zero-vocabulary guard. That guard protects against a mis-typed pattern
+        and is a different argument from this PR's; chest #3022 was waived for
+        exactly this shape. When it is revisited, this is the test to flip.
+        """
+        diff = _single_hunk("+// a neutral comment this PR wrote\n", start = 1, count = 1)
         report = comment_gate.check_diff(diff)
-        assert report.claims == ()
-        assert (report.scanned_lines, report.relocated_lines) == (1, 1)
         assert report.skipped is None
         assert any("zero behaviour-claim hits" in problem for problem in report.problems), report.problems
 

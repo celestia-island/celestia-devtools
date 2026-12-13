@@ -2052,14 +2052,22 @@ class test_comment_gate_plumbing:
         assert _gate("o/r", 1, "a" * 40, allow_cjk = False, do_merge = False, runner = runner) == 1
         assert "refusing blind" in capsys.readouterr().err
 
-    def test_a_relocated_comment_passes_the_merge_chain(self, capsys):
-        # #371: a re-indented comment is not this PR's claim (chest #3020 was
-        # waived for exactly this shape). The gate says what it skipped.
+    def test_a_re_indented_comment_still_refuses_at_the_merge_chain(self, capsys):
+        """Shape A is deliberately not in this PR (see the scanner's docstring).
+
+        chest #3020 was waived for this shape, and the waiver is still needed
+        after this change: the exemption cannot be drawn from the diff without
+        also exempting a claim moved away from its anchor (review round 1 of
+        #398 measured both directions). Pinned so the boundary is load-bearing
+        rather than incidental.
+        MUT:371-shape-a -- re-implementing the exemption here reds this test.
+        """
         pr, diff = _comment_pr("@@ -1,1 +1,1 @@\n-// measured: the clamp does not run for the first sample\n+    // measured: the clamp does not run for the first sample\n", filename = "packages/vue/src/fmt.test.ts")
         runner = diff_runner(pr, diff)
-        assert _gate("o/r", 1, "a" * 40, allow_cjk = False, do_merge = False, runner = runner) == 0
-        out = capsys.readouterr().out
-        assert "comment-gate" in out and "relocated" in out
+        assert _gate("o/r", 1, "a" * 40, allow_cjk = False, do_merge = False, runner = runner) == 1
+        err = capsys.readouterr().err
+        assert "comment-gate: packages/vue/src/fmt.test.ts:1" in err
+        assert "MERGE REFUSED" in err
 
     def test_a_test_change_with_no_comment_skips_the_gate_loudly(self, capsys):
         # #371: a test file reformatted with no comment line of its own. The
