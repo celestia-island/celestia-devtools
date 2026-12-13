@@ -129,6 +129,10 @@ def _flatten(path: str) -> str:
     base = Path(path.rstrip("/")).name.lower()
     return re.sub(r"[^a-z0-9]+", "-", base).strip("-")
 
+def _body_path_refusal(resolved: str, name: str, pr: int) -> str:
+    """The one refusal-2 wording (both acceptance rules below share it)."""
+    return f"--body-file basename {Path(resolved).name!r} does not name the repo {name!r} — " f"the file must identify its target: <repo>-<pr>-pr-body.md (e.g. {name}-{pr}-pr-body.md). " "A generic scratch name is how hikari#1586 was overwritten by chest#2866's " "body on 2026-11-27"
+
 def body_path_problems(path: str, repo: str, pr: int) -> list[str]:
     """Why *path* does not name this ``<repo>-<pr>`` target (empty = it does).
 
@@ -138,6 +142,18 @@ def body_path_problems(path: str, repo: str, pr: int) -> list[str]:
     ``pr-1586-hikari-…``) because either one identifies the target
     unambiguously; a file naming a *different* repo and PR is refused too — it
     is the 11-15 content, not just a sloppy name.
+
+    A repo name that does not survive :func:`_flatten` unchanged (dots,
+    underscores, a leading dot) is accepted only when the flattened name and
+    the number OPEN the basename together, in either order (after an optional
+    ``pr-`` or ``celestia-island-`` prefix):
+    ``celestia-ac-cn-37-…`` and ``pr-37-celestia-ac-cn-…`` both pass, while
+    ``celestia-ac-cn-pr-body.md`` (no number) and ``ac-cn-37-…`` (a truncation)
+    do not.  Adjacency is what keeps two repos with overlapping flattened names
+    apart — ``celestia-island.github.io`` flattens to
+    ``celestia-island-github-io``, whose head is ``.github``'s ``github``, so a
+    plain substring test would let the pages repo's body file satisfy
+    ``.github``'s check.  A name that flattens to nothing is refused by name.
     """
     missing = ["--body-file is mandatory"]
 
@@ -150,13 +166,46 @@ def body_path_problems(path: str, repo: str, pr: int) -> list[str]:
         return [f"--body-file {path} is a shared device, not an owned file — write " f"<repo-name>-{pr}-pr-body.md to a private path first"]
 
     name = repo_name(repo)
+    name_flat = _flatten(name)
     flat = _flatten(path)
 
     if not flat:
         return [f"--body-file {path!r} has no usable basename"]
 
-    if ("-".join(filter(None, ("celestia-island", name))) not in flat) and (name not in flat):
-        return [f"--body-file basename {Path(resolved).name!r} does not name the repo {name!r} — " f"the file must identify its target: <repo>-<pr>-pr-body.md (e.g. {name}-{pr}-pr-body.md). " "A generic scratch name is how hikari#1586 was overwritten by chest#2866's " "body on 2026-11-27"]
+    if not name_flat:
+        # ``"" in flat`` is always true, so an empty flattening would void the
+        # repo-name half of this gate for every path (a repo named ``.`` / ``..`` / ``---`` passes
+        # ``_REPO_RE`` and would otherwise be accepted).
+        return [f"--repo {repo!r} has no usable name — the body file cannot be tied to it"]
+
+    if name_flat != name:
+        # A name that does not survive flattening unchanged (dots, underscores, a
+        # leading dot) is the class this gate began accepting; without it the four
+        # dotted repos are structurally uneditable through the guarded path.
+        # Its flattened form is a segment RUN that can prefix another repo's
+        # flattened name — ``celestia-island.github.io`` flattens to
+        # ``celestia-island-github-io``, whose head is ``.github``'s ``github``, so a
+        # plain substring test lets the pages repo's body file satisfy
+        # ``.github``'s check. Requiring the documented
+        # ``<repo>-<pr>-pr-body.md`` shape with the NUMBER inside the match keeps
+        # the acceptance narrow: no other repo's file arrives at this name and
+        # this number by accident.
+        # Anchored at the START of the basename, after the two optional prefixes
+        # the docs allow: a SUFFIX match is the mirror of the prefix collision this
+        # rule exists to stop (measured: `docs.celestia.world` accepted
+        # `arona-docs-celestia-world-37-…` when the match was merely delimited).
+        candidates = {flat}
+
+        for prefix in ("pr-", "celestia-island-", "celestia-island-pr-"):
+            if flat.startswith(prefix):
+                candidates.add(flat[len(prefix):])
+
+        heads = (f"{name_flat}-{pr}", f"{pr}-{name_flat}")
+
+        if not any((candidate == head) or candidate.startswith(head + "-") for candidate in candidates for head in heads):
+            return [_body_path_refusal(resolved, name, pr)]
+    elif ("-".join(filter(None, ("celestia-island", name))) not in flat) and (name not in flat):
+        return [_body_path_refusal(resolved, name, pr)]
 
     if not re.search(rf"(?<![0-9]){pr}(?![0-9])", flat):
         return [f"--body-file basename {Path(resolved).name!r} does not name PR {pr} — " f"expected {name}-{pr}-pr-body.md; a path shared between lanes is " "how the 2026-11-27 cross-write happened"]
@@ -527,6 +576,33 @@ def selftest() -> int:
             rc = run("celestia-island/hikari", 1586, bad, runner = runner, capture = capture)
             check(f"generic body path refused for {bad!r}", (rc == EXIT_REFUSED) and (REFUSAL_BODY_PATH in capture.stderr), f"rc={rc} stderr={capture.text()[:120]}")
             check(f"generic body path made no gh call for {bad!r}", runner.calls == [], f"calls={runner.calls}")
+
+        # ── refusal 2c: dotted / hidden repo names ─────────────────────────
+        # The class this gate now accepts. Its flattened form is a segment run
+        # that can otherwise PREFIX another repo's flattened name, so the name
+        # and the number must sit next to each other: one repo's body file
+        # cannot satisfy another repo's check.
+        # the other ordering the module docstring promises, for the same class
+        for dotted_repo, dotted_pr, dotted_name in (("celestia-island/celestia.ac.cn", 37, "celestia-ac-cn-37-pr-body.md"), ("celestia-island/e.celestia.world", 37, "e-celestia-world-37-pr-body.md"), ("celestia-island/celestia-island.github.io", 37, "celestia-island-github-io-37-pr-body.md"), ("celestia-island/.github", 12, "celestia-island-github-12-pr-body.md"), ("celestia-island/celestia.ac.cn", 37, "pr-37-celestia-ac-cn-pr-body.md"), ("celestia-island/e.celestia.world", 37, "37-e-celestia-world-pr-body.md")):
+            runner = _fake_gh(_BASE_STATE)
+            rc = run(dotted_repo, dotted_pr, body_file(root, dotted_name), runner = runner, capture = capture)
+            check(f"positive: dotted repo {dotted_repo!r} accepts {dotted_name!r}", rc == 0, f"rc={rc} stderr={capture.text()[:160]}")
+
+        # both flatten through `github`; the number-in-the-match rule is
+        # what separates the pages repo's file from `.github`'s check
+        for dotted_repo, dotted_pr, dotted_name in (("celestia-island/.github", 12, "celestia-island-github-io-12-pr-body.md"), ("celestia-island/.github", 12, "my-github-notes-12.md"), ("celestia-island/celestia.ac.cn", 37, "celestia-ac-cn-38-pr-body.md"), ("celestia-island/celestia.ac.cn", 37, "ac-cn-37-pr-body.md"), ("celestia-island/docs.celestia.world", 37, "arona-docs-celestia-world-37-pr-body.md"), ("celestia-island/docs.celestia.world", 37, "my-docs-celestia-world-37-pr-body.md")):
+            runner = _fake_gh(_BASE_STATE)
+            rc = run(dotted_repo, dotted_pr, body_file(root, dotted_name), runner = runner, capture = capture)
+            check(f"negative: {dotted_repo!r} refuses {dotted_name!r}", (rc == EXIT_REFUSED) and (REFUSAL_BODY_PATH in capture.stderr), f"rc={rc} stderr={capture.text()[:160]}")
+            # the message itself is a contract too: it names the repo and the PR
+            # number, so a helper that returns "" cannot pass on the header alone
+            check(f"negative: the refusal names {dotted_repo!r} and PR {dotted_pr}", (repo_name(dotted_repo) in capture.stderr) and (f"-{dotted_pr}-pr-body.md" in capture.stderr), f"stderr={capture.text()[:200]}")
+
+        # ── refusal 2d: a repo name that flattens to nothing ───────────────
+        for degenerate in (".", "..", "---"):
+            runner = _fake_gh(_BASE_STATE)
+            rc = run(f"celestia-island/{degenerate}", 37, body_file(root, "anything-37-pr-body.md"), runner = runner, capture = capture)
+            check(f"degenerate repo name {degenerate!r} refused", (rc == EXIT_REFUSED) and ("has no usable name" in capture.stderr), f"rc={rc} stderr={capture.text()[:160]}")
 
         # ── refusal 2b: an INLINE body (-b / --body) has no owned path ─────
         for inline in ("inline body", ""):
