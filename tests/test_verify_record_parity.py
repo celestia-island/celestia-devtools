@@ -94,14 +94,23 @@ BASE = "Add the thing and update the docs.\n\n"
 R = "rounds={r} clean={c} S0=0 S1=0 S2=0 S3=0 gates=1 hardcap={hc} budget={b} post-cap=0"
 NO_C3 = "verify: rounds=1 clean={c} gates={g} s0={s0} s1={s1} s2=0 s3=0 hardcap=no"
 
+#: The c3-lane ledger join key (2026-12-08 verify-chain closure, #372). The
+#: merge chain refuses a c3 record that does not name the head its closing
+#: rounds ran on, so every c3 body in the corpus carries one. Its VALUE is never
+#: cross-checked here — check_pr joins it against the PR's real head, and this
+#: module only compares the body-level verdicts.
+HEAD = "a1b2c3d4e5f6"
+
 def rec(**kw) -> str:
     # A well-formed record with overrides; extra keys ride as ` key=value`.
+    # head=None omits the join key — that body is the declared asymmetry below.
     kw.setdefault("r", 4)
     kw.setdefault("c", 3)
     kw.setdefault("hc", "no")
     kw.setdefault("b", "ok")
+    head = kw.pop("head", HEAD)
     tail = "".join(f" {k}={v}" for k, v in kw.items() if k not in {"r", "c", "hc", "b"})
-    return f"verify: {R.format(**kw)}{tail}"
+    return f"verify: {R.format(**kw)}{tail}" + (f" head={head}" if head else "")
 
 CORPUS: list[tuple[str, str, bool]] = []
 # accepting shapes
@@ -109,7 +118,7 @@ CORPUS.append(("plain c3=3", BASE + rec(c3 = 3), True))
 CORPUS.append(("c3=4 stronger", BASE + rec(r = 5, c = 4, c3 = 4), True))
 CORPUS.append(("structural exemption (doc lane)", BASE + NO_C3.format(c = 1, g = 1, s0 = 0, s1 = 0), True))
 CORPUS.append(("hardcap with overtime", BASE + rec(r = 6, c = 3, hc = "yes", b = "exhausted@3", c3 = 3), True))
-CORPUS.append(("post-cap under hardcap", BASE + "verify: rounds=6 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=yes budget=ok post-cap=1 c3=3", True))
+CORPUS.append(("post-cap under hardcap", BASE + "verify: rounds=6 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=yes budget=ok post-cap=1 c3=3 head=a1b2c3d4e5f6", True))
 CORPUS.append(("actual over cap under hardcap", BASE + rec(r = 6, c = 3, hc = "yes", c3 = 3, actual = 13), True))
 CORPUS.append(("actual == rounds", BASE + rec(c3 = 3, actual = 4), True))
 CORPUS.append(("actual == clean+1", BASE + rec(c = 3, actual = 4), True))
@@ -117,10 +126,10 @@ CORPUS.append(("actual == c3+1", BASE + rec(c3 = 3, actual = 4), True))
 CORPUS.append(("actual == cap without hardcap", BASE + rec(r = 4, c = 3, c3 = 3, actual = 6), True))
 CORPUS.append(("actual == cap+1 under hardcap", BASE + rec(r = 6, c = 3, hc = "yes", c3 = 3, actual = 7), True))
 CORPUS.append(("gates split + hardware", BASE + rec(c3 = 3) + " gates-behavior=3 gates-static=2 hardware=node-ci-2", True))
-CORPUS.append(("decorated record", BASE + "**verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=3**", True))
-CORPUS.append(("whole-line backticks", BASE + "`verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=3`", True))
-CORPUS.append(("uppercase keys and values", BASE + "verify: Rounds=4 Clean=3 S0=0 S1=0 S2=0 S3=0 Gates=1 HardCap=NO Budget=OK PostCap=0 C3=3", True))
-CORPUS.append(("list-item record", BASE + "- verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=3", True))
+CORPUS.append(("decorated record", BASE + "**verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=3 head=a1b2c3d4e5f6**", True))
+CORPUS.append(("whole-line backticks", BASE + "`verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=3 head=a1b2c3d4e5f6`", True))
+CORPUS.append(("uppercase keys and values", BASE + "verify: Rounds=4 Clean=3 S0=0 S1=0 S2=0 S3=0 Gates=1 HardCap=NO Budget=OK PostCap=0 C3=3 HEAD=1234567", True))
+CORPUS.append(("list-item record", BASE + "- verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=3 head=a1b2c3d4e5f6", True))
 # Parallel accounting (2026-12-04 field law): the authority accepts
 # `parallel=3` + `parallel-kinds=123` and relaxes the serial rounds floor to
 # rounds >= c3; the mirror must agree on every direction.
@@ -133,8 +142,8 @@ CORPUS.append(("parallel kinds malformed refuses", BASE + rec(r = 3, c3 = 3) + "
 CORPUS.append(("parallel batch size refuses", BASE + rec(r = 4, c3 = 3) + " parallel=4 parallel-kinds=123", False))
 CORPUS.append(("parallel without kinds refuses", BASE + rec(r = 3, c3 = 3) + " parallel=3", False))
 CORPUS.append(("serial floor unchanged without parallel", BASE + rec(r = 3, c3 = 3), False))
-CORPUS.append(("CJK alias and full-width colon", BASE + "合计：rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=3", True))
-CORPUS.append(("trailing CJK parenthesis", BASE + "verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=3（见 #1234）", True))
+CORPUS.append(("CJK alias and full-width colon", BASE + "合计：rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=3 head=a1b2c3d4e5f6", True))
+CORPUS.append(("trailing CJK parenthesis", BASE + "verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=1 hardcap=no budget=ok post-cap=0 c3=3 head=a1b2c3d4e5f6（见 #1234）", True))
 CORPUS.append(("record only, no prose", rec(c3 = 3), True))
 # required fields, one at a time
 CORPUS.append(("missing rounds", BASE + rec(c3 = 3).replace("rounds=4 ", "", 1), False))
@@ -207,6 +216,20 @@ ACTUAL_FLIPS = {
 #: corpus (where they would read as a drift).
 FENCED_SAMPLE = "```\nverify: rounds=1 clean=1\n```\n"
 STRICTER_ON_MIRROR = [("prose record + fenced sample after it", BASE + rec(c3 = 3) + "\n\n" + FENCED_SAMPLE), ("prose record + fenced sample before it", BASE + FENCED_SAMPLE + "\n" + rec(c3 = 3)), ("prose record + unclosed fence swallowing a line", BASE + rec(c3 = 3) + "\n\n```\nverify: rounds=1 clean=1")]
+
+#: Declared asymmetry #2 (2026-12-08 verify-chain closure, #372): the merge
+#: chain REQUIRES the `head=` ledger join key in the c3 lane, while the workspace
+#: authority accepts a body without it — it scans bodies, never a PR head, so it
+#: can only validate the key's SHAPE. Mirror-stricter is the one direction the
+#: mirror's contract allows, and this is where it is pinned: the body is kept
+#: OUT of the parity corpus (where it would read as drift) and asserted in that
+#: direction only.
+#:
+#: If the authority ever starts refusing a head-less c3 record as well, the
+#: asymmetry has closed and these two assertions say so instead of letting the
+#: corpus quietly absorb the change: at that point the body belongs in CORPUS
+#: with expected=False and this block is deleted.
+HEAD_LESS_C3 = ("c3 lane without the head= join key", BASE + rec(c3 = 3, head = None))
 
 class test_vocabulary:
     # The three field tables and the shared constants must be the same objects.
@@ -290,6 +313,18 @@ class test_planted_drift_is_caught:
         exec(compile(src, pr_gate_module.__file__, "exec"), ns)
         monkeypatch.setattr(pr_gate_module, "body_problems", ns["body_problems"])
         assert disagreements() == ["c3=2"]
+
+class test_the_head_join_key_is_a_declared_asymmetry:
+    # (#372) The mirror refuses a c3 record that does not name its head; the
+    # authority accepts it. Pinned in both halves of the claim so neither side
+    # can move silently: the looseness is not on the mirror (it refuses), and
+    # the acceptance is not read as parity (it is declared out of the corpus).
+    def test_the_authority_accepts_a_head_less_c3_record(self):
+        assert authority_verdict(HEAD_LESS_C3[1]) is True, HEAD_LESS_C3[0]
+
+    def test_the_mirror_refuses_it_and_names_the_join_key(self):
+        problems = pr_gate_module.body_problems(HEAD_LESS_C3[1])
+        assert problems and any("head" in p for p in problems), (HEAD_LESS_C3[0], problems)
 
 class test_mirror_is_never_looser:
     # The declared asymmetry, pinned in its allowed direction: authority accepts,
