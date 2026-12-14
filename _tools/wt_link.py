@@ -330,7 +330,7 @@ def shim_integrity(main: str) -> list[str]:
         """
         if in_string:
             return line
-        stripped = line.lstrip()
+        stripped = line.lstrip(" " + chr(9))
         return "" if stripped.startswith("#") else line
 
     def _unclosed_quote(text: str) -> list[bool]:
@@ -395,13 +395,13 @@ def shim_integrity(main: str) -> list[str]:
                 except OSError:
                     continue
                 try:
-                    head = open(shim, encoding="utf-8", errors="replace").read(2)
+                    head = open(shim, encoding="utf-8", errors="replace", newline="").read(2)
                 except OSError:
                     continue
                 if head != "#!":
                     continue
                 try:
-                    text = open(shim, encoding="utf-8", errors="replace").read()
+                    text = open(shim, encoding="utf-8", errors="replace", newline="").read()
                 except OSError:
                     continue
                 if not text.startswith("#!/bin/sh") and "$basedir" not in text:
@@ -441,7 +441,7 @@ def shim_integrity(main: str) -> list[str]:
                 joined_parts: list[str] = []
                 pending = ""
                 for raw in text.split(NL):
-                    if raw.lstrip().startswith("#"):
+                    if raw.lstrip(" " + chr(9)).startswith("#"):
                         joined_parts.append(pending + raw)
                         pending = ""
                         continue
@@ -461,10 +461,10 @@ def shim_integrity(main: str) -> list[str]:
                 body = joined[: joined.rstrip().rfind(target.group(0))]
 
                 for n, line in enumerate(body.split(NL), 1):
-                    stripped = line.strip()
+                    stripped = line.strip(" " + chr(9))
                     if not stripped or stripped.startswith("#"):
                         continue
-                    code = _strip_comment(stripped)
+                    code = _strip_comment(line)
                     hit = never.search(code)
                     if hit:
                         problems.append("SHIM-INTEGRITY " + rel + ": line " + str(n) + " runs " + hit.group(1) + "; a package shim never does (" + stripped[:60] + ")")
@@ -1692,6 +1692,18 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('a continuation joins the lines before the hash is read', good_exec + NL + 'x=1\\' + NL + '#;exec /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a comment line ending in a backslash does not continue', good_exec + NL + '  # note ' + chr(92) + NL + '  exec /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a leading hash inside a string opened on an earlier line is data', '#!/bin/sh' + NL + 'x=' + SQ + NL + "#'; exec /tmp/evil.sh " + DQ + '$@' + DQ + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a form feed before a hash does not hide an exec', good_exec + NL + '  ' + chr(12) + '#;exec /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a form feed before a hash does not hide a verb', good_exec + NL + '  ' + chr(12) + '#;/bin/rm -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a vertical tab before a hash does not hide an exec', good_exec + NL + '  ' + chr(11) + '#;exec /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a vertical tab before a hash does not hide a verb', good_exec + NL + '  ' + chr(11) + '#;/bin/rm -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a a no-break space before a hash does not hide an exec', good_exec + NL + '  ' + chr(160) + '#;exec /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a a no-break space before a hash does not hide a verb', good_exec + NL + '  ' + chr(160) + '#;/bin/rm -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a a line separator before a hash does not hide an exec', good_exec + NL + '  ' + chr(0x2028) + '#;exec /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a a line separator before a hash does not hide a verb', good_exec + NL + '  ' + chr(0x2028) + '#;/bin/rm -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a a carriage return before a hash does not hide an exec', good_exec + NL + '  ' + chr(13) + '#;exec /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a a carriage return before a hash does not hide a verb', good_exec + NL + '  ' + chr(13) + '#;/bin/rm -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a space before a hash is a comment', good_exec + NL + '  #;exec /tmp/evil.sh ' + DQ + '\$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 0),
+        ('a tab before a hash is a comment', good_exec + NL + '  \t#;exec /tmp/evil.sh ' + DQ + '\$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 0),
     ]
     for name, text, want in cases:
         Path(os.path.join(bindir, 'tool')).write_text(text)
