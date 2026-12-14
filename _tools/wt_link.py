@@ -67,7 +67,7 @@ Modes
                       ``--strict`` upgrades. Only ``verify`` reports these:
                       wt_new's creation step and a manual call; ``sweep`` and
                       the post-checkout hook link caches and never verify.
-  selftest            offline assertions on a throwaway fixture (187; the
+  selftest            offline assertions on a throwaway fixture (191; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
@@ -313,23 +313,25 @@ def shim_integrity(main: str) -> list[str]:
             out.append(ch)
             i += 1
         text = "".join(out)
-        # a default or an alternate value is syntax, not a word: ${x:-exec}, ${x-exec}
-        # and ${x:+exec} all spell exec. A form may also expand to nothing:
-        # with empty_alternate on, a form that can be empty is dropped so that the
-        # word after it is read on its own.
+        # a default, an alternate or an assignment value is syntax, not a word:
+        # ${x:-exec}, ${x:=exec} and ${x:+exec} all spell exec. The innermost
+        # brace is taken first, so a nested form reads as its inner value. A form
+        # that can be empty is read both ways: with empty_alternate on it is
+        # dropped and the word after it stands alone. A plain reference is
+        # dropped, braced or not.
         while True:
-            m = re.search(r"\${[^:{}]*(:?)([-+=])([^}]*)}", text)
+            m = re.search(r"\${([^{}]*)}", text)
             if m is None:
                 break
-            keeps = m.group(1) == ':' and m.group(2) in '-='
+            q = re.match(r"^([^:}]*)(:?)([-+=])(.*)$", m.group(1))
+            if q is None:
+                text = text[:m.start()] + text[m.end():]
+                continue
+            keeps = q.group(2) == ':' and q.group(3) in '-='
             if empty_alternate and not keeps:
                 text = text[:m.start()] + text[m.end():]
             else:
-                text = text[:m.start()] + m.group(3) + text[m.end():]
-        # a reference is a word boundary to the eye only, braced or not: the
-        # value may be empty and the word after it is then a command. $@,
-        # $1 to $9, $*, $-, $!, $?, $# and $$ all read that way.
-        text = re.sub(r"\${[^}]*}", "", text)
+                text = text[:m.start()] + q.group(4) + text[m.end():]
         return re.sub(r"\$[@0-9*!#?$-]", "", text)
 
 
@@ -1809,6 +1811,10 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('an alternate value that can be empty before a verb is still a verb', '#!/bin/sh\n' + '\n  ${x:+a}rm -f /tmp/victim' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
         ('an assignment default spelling exec is read as exec', '#!/bin/sh\n' + '\n  ${x:=exec} /tmp/evil.sh' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
         ('an assignment default spelling a verb is still a verb', '#!/bin/sh\n' + '\n  ${x:=rm} -f /tmp/victim' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a nested reference in a default spells a verb', '#!/bin/sh\n' + '\n  ${x:-r${y}m} -f /tmp/victim' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a nested reference in a default spells exec', '#!/bin/sh\n' + '\n  ${x:-${y}exec} /tmp/evil.sh' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a nested reference in the value spells a verb', '#!/bin/sh\n' + '\n  ${x:-${y}rm} -f /tmp/victim' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a nested default inside a nested default spells a verb', '#!/bin/sh\n' + '\n  ${x:-r${y:-${z}}m} -f /tmp/victim' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
     ]
     for name, text, want in cases:
         Path(os.path.join(bindir, 'tool')).write_text(text)
