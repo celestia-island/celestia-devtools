@@ -352,7 +352,7 @@ def shim_integrity(main: str) -> list[str]:
     # substitution nesting, and every approximation of it that was tried here
     # left a shape where the check skipped a line sh runs. Reading every line
     # instead costs nothing on real shims: of 28490 whole-line comments and
-    # 1178 lines carrying a hash across 2166 of them, none also names a verb
+    # 1178 lines carrying a hash across the 2166 of them measured when this was written (every main checkout and worktree then present), none naming a verb
     # or an exec.
     def _same_bytes(a: str, b: str) -> bool:
         """Whether two paths name the same file on disk, whatever symlinks spell them.
@@ -481,14 +481,14 @@ def shim_integrity(main: str) -> list[str]:
                         problems.append("SHIM-INTEGRITY " + rel + ": line " + str(n) + " runs " + hit.group(1) + "; a package shim never does (" + code.strip(" " + chr(9))[:60] + ")")
                         break
                 # Each exec line is held to the generator shape as a whole. The forms
-                # were measured over 2166 real shims in this workspace: exec, an
+                # were measured over the 2166 real shims across every checkout and worktree present when this was written: exec, an
                 # optional interpreter (node, node.exe, or a quoted $basedir/node),
                 # one quoted path, and the argument list. Nothing else is in the
                 # shape, so a second command, a flag, an extra token, a redirect or
                 # an exec after a control word is refused without being told apart.
                 # Two slots the generator can write are left closed on purpose. A bin
                 # whose shebang carries arguments gives it a token to copy, and node
-                # flags such as --require=<file> load code (0 of 11859 exec lines here
+                # flags such as --require=<file> load code (0 of the 11859 exec lines
                 # carry one). A package declaring engines.runtime gives it an absolute
                 # interpreter to run, and any executable is that shape (0 of 2575 exec
                 # lines over 56 trees carry one). Both open visibly when a real package
@@ -1760,7 +1760,7 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('a target tail that names any script at all is refused, last line or not', '#!/bin/sh' + NL + 'x=' + SQ + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + SQ + ' /tmp/attack.sh' + NL, 1),
         ('a target tail spelled with a double quote and tabs is refused', '#!/bin/sh' + NL + 'x=' + DQ + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + DQ + ' 	/bin/rm	-f	/tmp/victim' + NL, 2),
         ('an even run of backslashes ends the line, and the exec after it is read', '#!/bin/sh' + NL + 'a=b' + chr(92) * 2 + NL + 'exec node /tmp/attack.js ' + DQ + '$@' + DQ + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
-        ('an even run of backslashes ends the line, and the verb after it is read', '#!/bin/sh' + NL + 'a=b' + chr(92) * 2 + NL + '/bin/rm -f /tmp/victim' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('an even run of backslashes ends the line, and the verb after it is read', '#!/bin/sh' + NL + 'ab' + chr(92) * 2 + NL + 'rm -f /tmp/victim' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
     ]
     for name, text, want in cases:
         Path(os.path.join(bindir, 'tool')).write_text(text)
