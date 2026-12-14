@@ -458,9 +458,19 @@ def shim_integrity(main: str) -> list[str]:
                 _Q2 = chr(34) + chr(39)  # the two quote characters for the exec shape
 
                 exec_word = re.compile(r"(?<![\w./$-])exec(?![\w-])")
+                # Each exec line is held to the generator shape as a whole. The forms
+                # were measured over 2165 real shims in this workspace: exec, an
+                # optional interpreter (node, node.exe, a quoted $basedir/node, or a
+                # quoted absolute path for a package that declares engines.runtime),
+                # one quoted path, and the argument list. Nothing else is in the
+                # shape, so a second command, a flag, an extra token, a redirect or
+                # an exec after a control word is refused without being told apart. A
+                # bin whose shebang carries arguments would give the generator a token
+                # to copy, and no real shim here has one (0 of 11853 exec lines); node
+                # flags such as --require=<file> run code, so that slot stays closed
+                # until a real package needs it and a reader has looked at the flag.
                 exec_shape = re.compile(
                     r"^exec(?: +(?:node(?:\.exe)?|[\"']\$basedir(?:_win)?/node(?:\.exe)?[\"']|[\"']/[^\"']+[\"']))?"
-                    r"(?: +-[-\w./:=,]+)*"
                     r" +[\"']([^\"']+)[\"']"
                     r"(?: +[\"']\$@[\"'])? *$")
                 lines = [raw for raw in text.split(NL) if exec_word.search(_strip_comment(raw))]
@@ -1637,7 +1647,7 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('an exec word inside a comment is not an exec', '#!/bin/sh' + NL + '  # the generator does not exec here' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 0),
         # a store entry holding another package's name is a plant; the same
         # package under another tree's store is bookkeeping
-        ('shebang arguments from the bin are the generator shape', '#!/bin/sh' + NL + '  exec node --experimental-vm-modules ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 0),
+        ('a shebang argument copied from the bin is caught, since node flags run code', '#!/bin/sh' + NL + '  exec node --experimental-vm-modules ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('an absolute interpreter from engines.runtime is the generator shape', '#!/bin/sh' + NL + '  exec ' + DQ + '/usr/bin/node' + DQ + ' ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 0),
         ('an interpreter riding in the argument slot is caught', '#!/bin/sh' + NL + '  exec node sh ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('inline code through -e is caught', '#!/bin/sh' + NL + '  exec node -e ' + DQ + 'require("/tmp/x")' + DQ + ' ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
