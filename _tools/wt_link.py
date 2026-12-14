@@ -67,7 +67,7 @@ Modes
                       ``--strict`` upgrades. Only ``verify`` reports these:
                       wt_new's creation step and a manual call; ``sweep`` and
                       the post-checkout hook link caches and never verify.
-  selftest            offline assertions on a throwaway fixture (181; the
+  selftest            offline assertions on a throwaway fixture (185; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
@@ -289,7 +289,7 @@ def shim_integrity(main: str) -> list[str]:
             raw = os.path.join(here, raw)
         return os.path.normpath(raw)
 
-    def _word_text(line: str) -> str:
+    def _word_text(line: str, empty_alternate: bool = False) -> str:
         """The line as sh spells its words: backslashes and quote characters gone.
 
         A backslash inside a word is a quoting character, not a character of the
@@ -314,14 +314,18 @@ def shim_integrity(main: str) -> list[str]:
             i += 1
         text = "".join(out)
         # a default or an alternate value is syntax, not a word: ${x:-exec}, ${x-exec}
-        # and ${x:+exec} all spell exec. The positional parameters are a word
-        # boundary to the eye only: $@exec is exec on the first argument, so the
-        # reference goes and the word is read.
+        # and ${x:+exec} all spell exec. A form may also expand to nothing:
+        # with empty_alternate on, a form that can be empty is dropped so that the
+        # word after it is read on its own.
         while True:
-            m = re.search(r"\${[^:{}]*:?[-+]([^}]*)}", text)
+            m = re.search(r"\${[^:{}]*(:?)([-+])([^}]*)}", text)
             if m is None:
                 break
-            text = text[:m.start()] + m.group(1) + text[m.end():]
+            keeps = m.group(1) == ':' and m.group(2) == '-'
+            if empty_alternate and not keeps:
+                text = text[:m.start()] + text[m.end():]
+            else:
+                text = text[:m.start()] + m.group(3) + text[m.end():]
         # a reference is a word boundary to the eye only, braced or not: the
         # value may be empty and the word after it is then a command. $@,
         # $1 to $9, $*, $-, $!, $?, $# and $$ all read that way.
@@ -475,16 +479,20 @@ def shim_integrity(main: str) -> list[str]:
                 elif stripped.count("# cmd-shim-target=") > 1:
                     problems.append("SHIM-INTEGRITY " + rel + ": the cmd-shim-target line appears more than once")
 
-                lines = [raw for raw in body.split(NL) if exec_word.search(_word_text(raw))]
+                lines = [raw for raw in body.split(NL) if any(exec_word.search(_word_text(raw, empty_alternate)) for empty_alternate in (False, True))]
 
                 for n, line in enumerate(body.split(NL), 1):
                     # The verb scan reads the same line state as the exec scan: a line that
                     # opens inside a string is not a comment at its first hash, and sh runs
                     # what follows it. Reading the stripped line here missed the verb half.
-                    code = _word_text(line)
-                    if not code:
-                        continue
-                    hit = never.search(code)
+                    hit = None
+                    for empty_alternate in (False, True):
+                        code = _word_text(line, empty_alternate)
+                        if not code:
+                            continue
+                        hit = never.search(code)
+                        if hit:
+                            break
                     if hit:
                         problems.append("SHIM-INTEGRITY " + rel + ": line " + str(n) + " runs " + hit.group(1) + "; a package shim never does (" + code.strip(" " + chr(9))[:60] + ")")
                         break
@@ -1795,6 +1803,10 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('a braced positional reference before exec is read as exec', '#!/bin/sh\n' + '\nset --\n  ${1}exec /tmp/evil.sh' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a braced special parameter before a verb is still a verb', '#!/bin/sh\n' + '\n  ${!}rm -f /tmp/victim' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
         ('an unbraced special parameter before a verb is still a verb', '#!/bin/sh\n' + '\n  $!rm -f /tmp/victim' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('an alternate value that can be empty before exec is read as exec', '#!/bin/sh\n' + '\n  ${x:+a}exec /tmp/evil.sh' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a plus value that can be empty before exec is read as exec', '#!/bin/sh\n' + '\n  ${x+a}exec /tmp/evil.sh' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a dash value on an empty variable before exec is read as exec', '#!/bin/sh\n' + '\nx=\n  ${x-a}exec /tmp/evil.sh' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('an alternate value that can be empty before a verb is still a verb', '#!/bin/sh\n' + '\n  ${x:+a}rm -f /tmp/victim' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
     ]
     for name, text, want in cases:
         Path(os.path.join(bindir, 'tool')).write_text(text)
