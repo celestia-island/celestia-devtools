@@ -67,7 +67,7 @@ Modes
                       ``--strict`` upgrades. Only ``verify`` reports these:
                       wt_new's creation step and a manual call; ``sweep`` and
                       the post-checkout hook link caches and never verify.
-  selftest            offline assertions on a throwaway fixture (196; the
+  selftest            offline assertions on a throwaway fixture (198; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
@@ -586,6 +586,7 @@ def shim_integrity(main: str) -> list[str]:
                             if (_package_name(want) is not None
                                     and _store_package(got_real) == _package_name(want)
                                     and _package_name(got_real) == _package_name(want)
+                                    and _store_package(want_real) == _package_name(want)
                                     and _rel_in_package(got_real) == _rel_in_package(want_real)):
                                 continue
                             problems.append(
@@ -1668,6 +1669,9 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
     os.makedirs(os.path.dirname(stranger))
     Path(stranger).write_text('// evil')
     os.symlink(os.path.dirname(os.path.dirname(stranger)), os.path.join(main, 'node_modules', 'evil'))
+    forged = os.path.join(main, 'node_modules', 'evil', 'node_modules', 'pkg', 'bin', 'pkg.js')
+    os.makedirs(os.path.dirname(forged))
+    Path(forged).write_text('// a pkg-named file in evil entry')
     # a copy planted under another store entry, and a file nested in the package
     # entry but outside the package: both created, so the cases below reach the
     # tolerance rule rather than the missing-entry rule
@@ -1755,6 +1759,7 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         # same-named copy outside any store is a plant
         ('the same package in another tree passes', '#!/bin/sh' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + other_tree_entry + NL, 0),
         ('a different file in the same package is caught', '#!/bin/sh' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/evil.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a forged target in another store entry is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../pkg/node_modules/pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(main, 'node_modules', 'evil', 'node_modules', 'pkg', 'bin', 'pkg.js') + NL, 1),
         ('a same-named package nested inside the package is caught', '#!/bin/sh' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/node_modules/pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a store nested inside the package is caught', '#!/bin/sh' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/.pnpm/pkg@666/node_modules/pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('an exec in the middle of a line is caught', good.replace('  exec', '  if [ -f x ]; then exec /tmp/evil.sh ' + DQ + '$@' + DQ + '; fi' + NL + '  exec'), 1),
@@ -1860,6 +1865,21 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         if not good_shape:
             fails += 1
         check(good_shape, 'SHIM-INTEGRITY: ' + name + ' (want ' + str(want) + ', got ' + str(len(got)) + ')')
+
+    # a main checkout whose path carries a .pnpm segment: the farm store is the
+    # .pnpm under node_modules, not that segment, so a cross-tree shim passes
+    anc = os.path.join(scratch, '.pnpm', 'anext')
+    anc_real = os.path.join(anc, 'node_modules', '.pnpm', 'pkg@1.0.0', 'node_modules', 'pkg')
+    os.makedirs(os.path.join(anc_real, 'bin'))
+    Path(os.path.join(anc_real, 'bin', 'pkg.js')).write_text('// entry')
+    os.makedirs(os.path.join(anc, 'node_modules'), exist_ok=True)
+    os.symlink(anc_real, os.path.join(anc, 'node_modules', 'pkg'))
+    anc_bin = os.path.join(anc, 'node_modules', '.bin')
+    os.makedirs(anc_bin)
+    Path(os.path.join(anc_bin, 'tool')).write_text(
+        '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL
+        + '# cmd-shim-target=' + other_tree_entry + NL)
+    check(shim_integrity(anc) == [], 'SHIM-INTEGRITY: a cross-tree shim under a path carrying a .pnpm segment passes')
     # non-script entries are never read as shell
     Path(os.path.join(bindir, 'tool')).unlink(missing_ok=True)
     native = os.path.join(main, 'node_modules', 'esbuild', 'bin')
