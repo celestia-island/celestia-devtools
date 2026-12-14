@@ -67,7 +67,7 @@ Modes
                       ``--strict`` upgrades. Only ``verify`` reports these:
                       wt_new's creation step and a manual call; ``sweep`` and
                       the post-checkout hook link caches and never verify.
-  selftest            offline assertions on a throwaway fixture (185; the
+  selftest            offline assertions on a throwaway fixture (187; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
@@ -318,10 +318,10 @@ def shim_integrity(main: str) -> list[str]:
         # with empty_alternate on, a form that can be empty is dropped so that the
         # word after it is read on its own.
         while True:
-            m = re.search(r"\${[^:{}]*(:?)([-+])([^}]*)}", text)
+            m = re.search(r"\${[^:{}]*(:?)([-+=])([^}]*)}", text)
             if m is None:
                 break
-            keeps = m.group(1) == ':' and m.group(2) == '-'
+            keeps = m.group(1) == ':' and m.group(2) in '-='
             if empty_alternate and not keeps:
                 text = text[:m.start()] + text[m.end():]
             else:
@@ -1807,6 +1807,8 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('a plus value that can be empty before exec is read as exec', '#!/bin/sh\n' + '\n  ${x+a}exec /tmp/evil.sh' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a dash value on an empty variable before exec is read as exec', '#!/bin/sh\n' + '\nx=\n  ${x-a}exec /tmp/evil.sh' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
         ('an alternate value that can be empty before a verb is still a verb', '#!/bin/sh\n' + '\n  ${x:+a}rm -f /tmp/victim' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('an assignment default spelling exec is read as exec', '#!/bin/sh\n' + '\n  ${x:=exec} /tmp/evil.sh' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('an assignment default spelling a verb is still a verb', '#!/bin/sh\n' + '\n  ${x:=rm} -f /tmp/victim' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
     ]
     for name, text, want in cases:
         Path(os.path.join(bindir, 'tool')).write_text(text)
