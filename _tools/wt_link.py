@@ -293,10 +293,11 @@ def shim_integrity(main: str) -> list[str]:
         """The package a store directory holds, read from its own name.
 
         A real store entry is `.pnpm/<name>@<version>.../node_modules/<name>`:
-        the directory and the package under it agree. A plant under a store
-        path breaks that agreement (`.pnpm/evil@1/node_modules/pkg`), and
-        that disagreement tells a store's own copy from one put there.
-        None when the path is not under a store at all.
+        the directory and the package under it agree. A scoped name is written
+        `@babel+core@7.29.13` in the directory and `@babel/core` under it, so
+        the plus is read as a slash. The hoisted `.pnpm/node_modules/<name>`
+        has no version to compare and is read by the package alone. None when
+        the path is not under a store at all.
         """
         parts = os.path.normpath(path).replace(os.sep, "/").split("/")
         try:
@@ -309,8 +310,10 @@ def shim_integrity(main: str) -> list[str]:
         if held.startswith("@") and i + 4 < len(parts):
             held = held + "/" + parts[i + 4]
         dirname = parts[i + 1]
+        if dirname == "node_modules":
+            return held
         name = ("@" + dirname[1:].split("@", 1)[0]) if dirname.startswith("@") else dirname.split("@", 1)[0]
-        return held if held == name else None
+        return held if held == name.replace("+", "/") else None
 
     def _strip_comment(line: str) -> str:
         """The code part of a line: a # outside quotes starts a comment.
@@ -456,9 +459,10 @@ def shim_integrity(main: str) -> list[str]:
 
                 exec_word = re.compile(r"(?<![\w./$-])exec(?![\w-])")
                 exec_shape = re.compile(
-                    r"^exec(?: +(?:node(?:\.exe)?|([" + _Q2 + r"])\$basedir(?:_win)?/node(?:\.exe)?\1))?"
-                    r" +([" + _Q2 + r"])([^" + _Q2 + r"]+)\2"
-                    r"(?: +([" + _Q2 + r"])\$@\4)? *$")
+                    r"^exec(?: +(?:node(?:\.exe)?|[\"']\$basedir(?:_win)?/node(?:\.exe)?[\"']|[\"']/[^\"']+[\"']))?"
+                    r"(?: +-[-\w./:=,]+)*"
+                    r" +[\"']([^\"']+)[\"']"
+                    r"(?: +[\"']\$@[\"'])? *$")
                 lines = [raw for raw in text.split(NL) if exec_word.search(_strip_comment(raw))]
                 if not lines:
                     problems.append("SHIM-INTEGRITY " + rel + ": a shim that execs nothing")
@@ -474,7 +478,7 @@ def shim_integrity(main: str) -> list[str]:
                             "SHIM-INTEGRITY " + rel + ": an exec line not in the generator's shape ("
                             + line.strip()[:60] + ")")
                         continue
-                    got = _resolve_entry(m.group(3), root)
+                    got = _resolve_entry(m.group(1), root)
                     if got is None:
                         problems.append("SHIM-INTEGRITY " + rel + ": an exec line with no entry")
                     elif not os.path.exists(got):
@@ -496,7 +500,12 @@ def shim_integrity(main: str) -> list[str]:
                             # pnpm store for that reading to hold, so a copy planted
                             # under any other node_modules/<name> directory is still
                             # refused however it is named.
-                            if _store_package(os.path.realpath(got)) == _package_name(want):
+                            got_real = os.path.realpath(got)
+                            # Same package AND inside that package's own directory: a file
+                            # under the entry but outside the package (a nested
+                            # node_modules/evil/) is not the package's copy.
+                            if (_store_package(got_real) == _package_name(want)
+                                    and _package_name(got_real) == _package_name(want)):
                                 continue
                             problems.append(
                                 "SHIM-INTEGRITY " + rel + ": execs " + got + " but its "
@@ -1578,6 +1587,10 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
     other_tree_entry = os.path.join(scratch, "other_tree", "node_modules", ".pnpm", "pkg@1.0.0", "node_modules", "pkg", "bin", "pkg.js")
     os.makedirs(os.path.dirname(other_tree_entry))
     Path(other_tree_entry).write_text("// the same package, in another tree")
+    # a scoped store entry whose directory name and held package agree
+    scoped_entry = os.path.join(main, "node_modules", ".pnpm", "@babel+core@7.29.13", "node_modules", "@babel", "core", "lib", "index.js")
+    os.makedirs(os.path.dirname(scoped_entry))
+    Path(scoped_entry).write_text("// the same scoped package")
     cases = [
         ('a generated shim passes', good, 0),
         ('a real-shaped shim with run_helper, a sed pipe and if/else passes', shaped, 0),
@@ -1624,6 +1637,13 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('an exec word inside a comment is not an exec', '#!/bin/sh' + NL + '  # the generator does not exec here' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 0),
         # a store entry holding another package's name is a plant; the same
         # package under another tree's store is bookkeeping
+        ('shebang arguments from the bin are the generator shape', '#!/bin/sh' + NL + '  exec node --experimental-vm-modules ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 0),
+        ('an absolute interpreter from engines.runtime is the generator shape', '#!/bin/sh' + NL + '  exec ' + DQ + '/usr/bin/node' + DQ + ' ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 0),
+        ('an interpreter riding in the argument slot is caught', '#!/bin/sh' + NL + '  exec node sh ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('inline code through -e is caught', '#!/bin/sh' + NL + '  exec node -e ' + DQ + 'require("/tmp/x")' + DQ + ' ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a bare path after a shebang argument is caught', '#!/bin/sh' + NL + '  exec node --experimental-vm-modules /tmp/evil.js ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a file nested in the package dir but outside the package is caught', '#!/bin/sh' + NL + '  exec node ' + DQ + main + '/node_modules/.pnpm/pkg@1.0.0/node_modules/pkg/node_modules/evil/x.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a scoped entry agreeing with its directory passes', '#!/bin/sh' + NL + '  exec node ' + DQ + scoped_entry + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + scoped_entry + NL, 0),
     ]
     for name, text, want in cases:
         Path(os.path.join(bindir, 'tool')).write_text(text)
