@@ -1092,7 +1092,7 @@ def split_diff_sections(diff: str) -> list[list[str]]:
 
     A section begins at a line beginning with `diff --git` (whatever git
     spelled after it — prefixed, `--no-prefix`, mnemonic, or quoted inside a
-    commit message) or, when no section is open yet, at a bare `--- ` label
+    commit message) or, while no header is pending, at a bare `--- ` label
     (GNU `diff -ruN`, which writes no `diff --git` lines at all). Every line
     that follows belongs to that section until the next section begins: header
     lines, hunks and content alike. This is the ONE place a diff is cut into
@@ -1128,8 +1128,9 @@ def split_diff_sections(diff: str) -> list[list[str]]:
     #: True while the lines after a diff --git header are still that section's
     #: header (index/similarity/rename lines and its own ---/+++ labels); a GNU
     #: diff -ruN section has no diff --git line and starts at its --- label.
-    #: A hunk body line that reads as --- lands in the else arm, which zeroes the
-    #: counters only when the body is already exhausted, so it never opens a file.
+    #: A body line that carries no hunk prefix (a \ No newline marker) lands in the
+    #: else arm; that arm zeroes the counters, so only a later --- at column 0 can
+    #: open a section.
     in_header = False
 
     for raw in lines:
