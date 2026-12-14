@@ -2093,12 +2093,26 @@ class test_comment_gate_plumbing:
         assert "no test-file changes" not in out.out
         assert "MERGE REFUSED" in out.err
 
+    def test_a_pathless_section_never_puts_none_into_the_gate_paths(self):
+        """#398 round 11 S1: a mode-only/binary section names no path; _diff_paths must not hand None to is_test_path.
+
+        The enumerator yields a (None, None) placeholder for such a section, and
+        is_test_path(None) raises. The merge chain and the CLI --base/--range
+        lanes both call this.
+        MUT:398-pr-gate-none -- dropping the None filter makes this assertion see None.
+        """
+        NL = chr(10)
+        section = NL.join(["diff --git tests/test_x.py tests/test_x.py", "old mode 100644", "new mode 100755", ""])
+        assert pr_gate_module._diff_paths(section) == []
+        twice = section + NL.join(["diff --git tests/test_x.py tests/test_x.py", "--- tests/test_x.py", "+++ tests/test_x.py", "@@ -1,0 +1,1 @@", "+# measured: this catches it", ""])
+        assert pr_gate_module._diff_paths(twice) == ["tests/test_x.py"]
+
     def test_a_rename_into_a_b_slash_path_reaches_the_comment_gate(self, capsys):
         """#398 round 4 S0, at the seam: _diff_paths decides whether the gate runs, so the rename pin must live here too.
 
         MUT:398-pr-gate-rename -- reading the path from the diff --git split alone makes the gate skip and reds this test.
         """
-        bs_name = "tests/my b/plain.test.ts"
+        bs_name = "tests/my b/clamp.ts"
         body = "@@ -1,0 +1,1 @@" + chr(10) + "+// measured: this pin catches the reload" + chr(10)
         diff = "diff --git a/tests/old name.test.ts b/" + bs_name + chr(10) + "--- a/tests/old name.test.ts" + chr(10) + "+++ b/" + bs_name + chr(10) + body
         pr, _diff = _comment_pr(body, filename = "packages/vue/src/plain.test.ts")
@@ -2106,7 +2120,8 @@ class test_comment_gate_plumbing:
         assert _gate("o/r", 1, "a" * 40, allow_cjk = False, do_merge = False, runner = runner) == 1
         out = capsys.readouterr()
         assert "no test-file changes" not in out.out
-        assert ("tests/my b/plain.test.ts:1" in out.err) and ("MERGE REFUSED" in out.err)
+        assert pr_gate_module._diff_paths(diff) == ["tests/my b/clamp.ts"]
+        assert ("tests/my b/clamp.ts:1" in out.err) and ("MERGE REFUSED" in out.err)
 
     def test_the_scanner_refusals_reach_the_merge_chain(self, capsys):
         """Zero-hit / zero-scanned refusals must refuse the MERGE, not just the module.

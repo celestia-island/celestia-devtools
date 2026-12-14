@@ -344,6 +344,7 @@ class test_relocated_prose_and_the_skip_lane:
         MUT:398-spaced-path-reds -- spelling it as a non-space run again makes this a skip again.
         """
         diff = "diff --git a/tests/my component.test.ts b/tests/my component.test.ts\n" "--- a/tests/my component.test.ts\n" "+++ b/tests/my component.test.ts\n" "@@ -1,0 +1,1 @@\n" "+// measured: this catches the clamp\n"
+        assert comment_gate._header_paths("diff --git a/tests/my component.test.ts b/tests/my component.test.ts") == ("tests/my component.test.ts", "tests/my component.test.ts")
         report = comment_gate.check_diff(diff)
         assert report.scanned_lines == 1
         assert [claim.path for claim in report.claims] == ["tests/my component.test.ts"]
@@ -578,6 +579,24 @@ class test_relocated_prose_and_the_skip_lane:
         quoted = NL.join(["diff --git a/tests/x.test.ts b/tests/x.test.ts", "--- a/tests/x.test.ts", "+++ b/tests/x.test.ts", "@@ -1,0 +1,2 @@", "+diff --git a/fake b/fake", "+// measured: real claim", ""])
         assert [new for _old, new in comment_gate.iter_diff_files(quoted)] == ["tests/x.test.ts"]
 
+    def test_a_hunk_body_is_consumed_by_count_so_a_header_shaped_pair_stays_content(self):
+        """#398 round 11 S0: a modified line whose old text starts with two dashes and new text with two pluses reads as --- and +++.
+
+        By shape the pair is a GNU file header. Cutting there made the rest of
+        the hunk belong to a bogus file, and both walkers dropped a new
+        unanchored claim where master refused. A @@ header declares how many
+        lines its body has; the body is consumed by that count, so nothing
+        inside it is ever read as a header. The existing hunk-state pin only
+        exercises a NON-adjacent pair; this is the adjacent one.
+        MUT:398-hunk-body-count -- dropping the by-count consumption (cutting at the pair) makes this a skip and reds the test.
+        """
+        NL = chr(10)
+        adjacent = NL.join(["diff --git a/tests/test_thing.py b/tests/test_thing.py", "--- a/tests/test_thing.py", "+++ b/tests/test_thing.py", "@@ -1 +1 @@", "--- old marker", "+++ new marker", "@@ -3,0 +4 @@ def test_x():", "+    # never returns here", ""])
+        assert len(comment_gate.split_diff_sections(adjacent)) == 1
+        report = comment_gate.check_diff(adjacent)
+        assert [(claim_.path, claim_.line) for claim_ in report.claims] == [("tests/test_thing.py", 4)]
+        assert (not report.ok) and (report.skipped is None)
+
     def test_a_section_that_names_no_path_keeps_the_later_files_aligned(self):
         """#398 round 10 S0 (all three lanes): a path-less section must still advance the walkers once.
 
@@ -594,7 +613,10 @@ class test_relocated_prose_and_the_skip_lane:
         binary_first = NL.join(["diff --git assets/logo.bin assets/logo.bin", "Binary files a/assets/logo.bin and b/assets/logo.bin differ", ""]) + claim
         mode_first = NL.join(["diff --git assets/logo.bin assets/logo.bin", "old mode 100644", "new mode 100755", ""]) + claim
         quoted_in_message = NL.join(["From 0000 Mon Sep 17 00:00:00 2001", "Subject: parser", "", "diff --git is how git writes a header.", "---", " tests/test_x.py | 1 +", "", ""]) + claim
+
         for name, diff in (("binary", binary_first), ("mode-only", mode_first), ("quoted-in-message", quoted_in_message)):
+            assert (None, None) in list(comment_gate.iter_diff_files(diff)), name
+            assert None not in comment_gate._diff_new_paths(diff), name
             report = comment_gate.check_diff(diff)
             assert [(claim_.path, claim_.line) for claim_ in report.claims] == [("tests/test_x.py", 1)], (name, [c.path for c in report.claims])
             assert (not report.ok) and (report.skipped is None), name
@@ -671,7 +693,7 @@ class test_relocated_prose_and_the_skip_lane:
         those as file headers is reachable on real git output (measured: a
         deleted "--- measured: this catches it" row), and it made the merge
         chain find no test file while master refused a new unanchored claim.
-        MUT:398-hunk-state -- dropping the in_hunk guard in iter_diff_files makes both assertions fail.
+        MUT:398-hunk-state -- dropping the hunk break in _section_paths makes both assertions fail.
         """
         NL = chr(10)
         plus_shaped = NL.join(["diff --git a/tests/x.test.ts b/tests/x.test.ts", "index 1..2 100644", "--- a/tests/x.test.ts", "+++ b/tests/x.test.ts", "@@ -1 +1,3 @@", " expect(1).toBe(1);", "+++ shifted marker", "+// measured: a new unanchored claim", ""])
@@ -684,7 +706,7 @@ class test_relocated_prose_and_the_skip_lane:
     def test_a_deletion_never_surfaces_dev_null_as_a_path(self):
         """#398 round 4 S3: --- /dev/null and +++ /dev/null are markers, not paths.
 
-        MUT:398-dev-null -- dropping the /dev/null fold in iter_diff_files makes the first assertion contain /dev/null and reds the test.
+        MUT:398-dev-null -- dropping the /dev/null fold in _section_paths makes the first assertion contain /dev/null and reds the test.
         """
         gone = _diff(_hunk("-// measured: this catches it" + chr(10), start = 1, count = 0, old_count = 1)).replace("+++ b/a.test.ts", "+++ /dev/null")
         assert comment_gate._diff_new_paths(gone) == ["a.test.ts"]

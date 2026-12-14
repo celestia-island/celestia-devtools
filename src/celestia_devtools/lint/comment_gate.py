@@ -160,7 +160,7 @@ _HTML_COMMENT = re.compile(r"^\s*<!--")
 
 _TEST_NAME = re.compile(r"(?:\.(?:test|spec)\.[^/]+$)|(?:_test\.[^/]+$)|(?:(?:^|/)test_[^/]+$)", re.IGNORECASE)
 _TEST_SEGMENTS = frozenset({"test", "tests", "__tests__", "spec", "specs"})
-_HUNK_HEADER = re.compile(r"^@@ -\d+(?:,\d+)? \+(?P<start>\d+)(?:,\d+)? @@")
+_HUNK_HEADER = re.compile(r"^@@ -(?P<old_start>\d+)(?:,(?P<old_count>\d+))? \+(?P<start>\d+)(?:,(?P<new_count>\d+))? @@")
 
 def _decode_git_quoted(word: str) -> str:
     """The bytes inside a git-quoted header word, decoded as the UTF-8 they are.
@@ -1106,13 +1106,25 @@ def split_diff_sections(diff: str) -> list[list[str]]:
     current: list[str] | None = None
 
     lines = diff.splitlines()
+    #: Lines still owed to the hunk body the last @@ header declared. A hunk
+    #: line always carries a one-character prefix, so inside the body a removed
+    #: line whose text starts with two dashes reads as --- and an added line
+    #: whose text starts with two pluses reads as +++; the pair is
+    #: indistinguishable from a GNU file header by shape alone, and cutting
+    #: there made both walkers drop the rest of the hunk (#398 round 11, S0).
+    #: The count the header declares is the only reliable boundary, so the body
+    #: is consumed by count and nothing inside it is ever read as a header.
+    owed = 0
     #: True while the lines after a diff --git header are still that section's
-    #: header (its index/similarity/rename lines and its own ---/+++ labels); a
-    #: GNU diff -ruN section has no diff --git line and starts at its --- label.
+    #: header (index/similarity/rename lines and its own ---/+++ labels); a GNU
+    #: diff -ruN section has no diff --git line and starts at its --- label.
     in_header = False
 
     for i, raw in enumerate(lines):
-        if raw.startswith("diff --git "):
+        if owed > 0:
+            starts = False
+            owed -= 1
+        elif raw.startswith("diff --git "):
             starts = True
             in_header = True
         elif raw.startswith("--- ") and ((i + 1) < len(lines)) and lines[i + 1].startswith("+++ "):
@@ -1128,8 +1140,11 @@ def split_diff_sections(diff: str) -> list[list[str]]:
 
         current.append(raw)
 
-        if _HUNK_HEADER.match(raw):
+        hunk = _HUNK_HEADER.match(raw)
+
+        if hunk:
             in_header = False
+            owed = int(hunk.group("old_count") or "1") + int(hunk.group("new_count") or "1")
 
     return sections
 
@@ -1188,11 +1203,15 @@ def iter_diff_files(diff: str) -> Iterator[tuple[str | None, str | None]]:
         yield _section_paths(section)
 
 def _diff_new_paths(diff: str) -> list[str]:
-    """The NEW-side path of every file the diff touches, in order, deduplicated."""
+    """The NEW-side path of every file the diff touches, in order, deduplicated.
+
+    A path-less section (a mode-only change, a binary file) is skipped: it names no file to read.
+    """
     paths: list[str] = []
 
     for _old, new in iter_diff_files(diff):
-        if new not in paths:
+        # A section that names no path yields None; it is not a file to read.
+        if (new is not None) and (new not in paths):
             paths.append(new)
 
     return paths
@@ -1311,30 +1330,31 @@ def _recount_added_comment_lines(diff: str) -> int:
 
     The walker is handed the WHOLE new-side text of each file (read from git)
     so it can place every line relative to the file's docstring blocks, and
-    that injection — with the section geometry and window arithmetic built on
-    it — is where its count can silently come out zero. This re-derives the
-    count WITHOUT the file text: the raw patch walked once, every ``+`` line
-    of a test file counted when the per-line classifier sees a comment in it OR
-    when the line sits inside a docstring block the hunks themselves open.
+    that injection — with the window arithmetic built on it — is where its
+    count can silently come out zero. This re-derives the count WITHOUT the
+    file text: the raw patch walked once, every ``+`` line of a test file
+    counted when the per-line classifier sees a comment in it OR when the
+    line sits inside a docstring block the hunks themselves open.
 
-    What it shares is stated, not hidden: the classifier (``comment_body``),
-    the docstring state transition (``_doc_state``) and ``is_test_path``, each
-    pinned on its own. A broken opener pattern blinds both roads together, and
-    that is the vocabulary tests' job. What it does NOT share is the walk: the
-    contents injection, the sectioning and the anchor window are not on this
-    road, so a walker that drops a line because of any of them is seen here.
+    What it shares is stated, not hidden: the section cutting
+    (``split_diff_sections``), the per-section path resolution
+    (``_section_paths``), the classifier (``comment_body``), the docstring
+    state transition (``_doc_state``) and ``is_test_path``, each pinned on
+    its own. Sharing the cutting is deliberate: rounds 8 to 11 each found a
+    shape where two readers cutting the diff for themselves disagreed about
+    which file a hunk belonged to, and the disagreement could not be caught
+    from inside. What it does NOT share is the file text and the window
+    arithmetic — a walker that drops a line because of either is seen here.
+    A broken section cut blinds both roads together, and that is the cutting
+    tests' job, not this one's.
 
-    A block the hunks open and never close is counted as one line at least:
-    the hunks cannot place it, and "not zero" is the honest answer when the
-    alternative is vouching for a zero the road could not compute.
-
-    Earlier witnesses were wrong in both directions that matter: one applied a
-    relocation rule of its own (round 3 S0 — a re-indent-only diff recounted 0
-    while the walker judged seven, so a broken walker skipped), and one counted
-    only what the per-line classifier sees (round 3 S1 — a docstring
-    continuation the walker judges went unseen). This one has no rule of its
-    own: it counts what the walker counts, by the walker's own per-line rules,
-    without the file text.
+    Earlier witnesses were wrong in both directions that matter: one applied
+    a relocation rule of its own (round 3 S0 — a re-indent-only diff
+    recounted 0 while the walker judged seven, so a broken walker skipped),
+    and one counted only what the per-line classifier sees (round 3 S1 — a
+    docstring continuation the walker judges went unseen). This one has no
+    rule of its own: it counts what the walker counts, by the walker's own
+    per-line rules, without the file text.
     """
     path: str | None = None
     #: Per file, the docstring state carried ACROSS hunks (a block opened in one
