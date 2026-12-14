@@ -1119,6 +1119,15 @@ def _starts_a_file(raw: str, current: str | None, in_hunk: bool) -> bool:
     this gate is allowed to err in.
     """
 
+    # An UNPARSEABLE diff --git line (git's --no-prefix / mnemonic spelling)
+    # still opens a section wherever it appears: every line of a hunk carries
+    # a one-character prefix, so a line that begins with diff --git is never
+    # content. Round 9's two lanes found that gating the bare arm on "not in
+    # a hunk" left every file after the first unreachable in such a diff, and
+    # the two roads agreed on the same short file list.
+    if raw.startswith("diff --git "):
+        return True
+
     if _header_paths(raw) is not None:
         return True
 

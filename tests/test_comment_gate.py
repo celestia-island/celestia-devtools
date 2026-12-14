@@ -240,7 +240,7 @@ class test_scope:
         assert comment_gate.check_diff(near).claims == ()
 
 class test_relocated_prose_and_the_skip_lane:
-    """#371: a diff that adds no comment line of its own skips LOUDLY, and only when a witness agrees.
+    """#371: a comment-free test diff gets a witnessed skip, never a silent one. MUT:398-shape-b-lane
 
     On master a mechanical rustfmt PR sat blocked on two refusals: a
     re-indented comment was judged as prose the PR wrote (and somebody else's
@@ -556,6 +556,40 @@ class test_relocated_prose_and_the_skip_lane:
         assert [new for _old, new in comment_gate.iter_diff_files(diff)] == ["tests/my b/plain.txt"]
         report = comment_gate.check_diff(diff)
         assert [(claim.path, claim.line) for claim in report.claims] == [("tests/my b/plain.txt", 1)]
+
+    def test_an_unprefixed_multi_file_diff_judges_every_file(self):
+        """#398 round 9 S0 (two lanes): an unprefixed diff must not stop enumerating after its first file.
+
+        Under diff.noprefix the diff --git lines do not parse, so the boundary
+        came from the bare --- arm, which was gated on "not in a hunk". The
+        first file's @@ set that flag and no later file could open: both roads
+        agreed on a one-file list and a new unanchored claim in the second file
+        was skipped where master refused. Any line that begins with diff --git
+        now opens a section, because a hunk line always carries a prefix.
+        MUT:398-noprefix-multi -- gating the bare diff --git arm on "not in a hunk" again makes this a skip and reds the test.
+        """
+        NL = chr(10)
+        unprefixed = NL.join(["diff --git src/app.ts src/app.ts", "--- src/app.ts", "+++ src/app.ts", "@@ -1 +1,2 @@", " base", "+// plain code", "diff --git tests/late_test.py tests/late_test.py", "--- tests/late_test.py", "+++ tests/late_test.py", "@@ -1 +1,2 @@", " base", "+# measured: this catches it", ""])
+        assert [new for _old, new in comment_gate.iter_diff_files(unprefixed)] == ["src/app.ts", "tests/late_test.py"]
+        report = comment_gate.check_diff(unprefixed)
+        assert [(claim.path, claim.line) for claim in report.claims] == [("tests/late_test.py", 2)]
+        assert (not report.ok) and (report.skipped is None)
+        # a diff --git row quoted INSIDE added content carries the + prefix and is content
+        quoted = NL.join(["diff --git a/tests/x.test.ts b/tests/x.test.ts", "--- a/tests/x.test.ts", "+++ b/tests/x.test.ts", "@@ -1,0 +1,2 @@", "+diff --git a/fake b/fake", "+// measured: real claim", ""])
+        assert [new for _old, new in comment_gate.iter_diff_files(quoted)] == ["tests/x.test.ts"]
+
+    def test_a_content_free_copy_names_its_path(self):
+        """#398 round 9 S2: copy from / copy to are read like rename from / rename to, and the arm had no pin.
+
+        A 100% copy has no hunks, so its paths are spelled only on those two
+        lines. Deleting the arm left the whole suite green while the path of a
+        copy into a " b/" directory became its bare leaf.
+        MUT:398-copy-lines -- dropping the copy from/to arms makes the path README.md and reds the test.
+        """
+        NL = chr(10)
+        copied = NL.join(["diff --git a/src/fixture_thing.ts b/tests/my b/COPY.md", "similarity index 100%", "copy from src/fixture_thing.ts", "copy to tests/my b/COPY.md", ""])
+        assert [new for _old, new in comment_gate.iter_diff_files(copied)] == ["tests/my b/COPY.md"]
+        assert comment_gate._diff_new_paths(copied) == ["tests/my b/COPY.md"]
 
     def test_a_content_free_rename_names_its_path(self):
         """#398 round 6 S2: a 100% rename has no ---/+++ lines, so git spells its paths on rename from/to.
