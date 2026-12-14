@@ -292,7 +292,7 @@ def shim_integrity(main: str) -> list[str]:
         if not marks:
             return None
         i = marks[-1]
-        store = [k for k, part in enumerate(parts) if part == ".pnpm"]
+        store = [k for k in range(1, len(parts)) if parts[k] == ".pnpm" and parts[k - 1] == "node_modules"]
         if store and store[0] + 2 < len(parts) and parts[store[0] + 2] == "node_modules":
             i = store[0] + 2
         j = i + 1
@@ -365,10 +365,10 @@ def shim_integrity(main: str) -> list[str]:
         the path is not under a store at all.
         """
         parts = os.path.normpath(path).replace(os.sep, "/").split("/")
-        try:
-            i = parts.index(".pnpm")
-        except ValueError:
+        marks = [k for k in range(1, len(parts)) if parts[k] == ".pnpm" and parts[k - 1] == "node_modules"]
+        if not marks:
             return None
+        i = marks[0]
         if i + 3 >= len(parts) or parts[i + 2] != "node_modules":
             return None
         held = parts[i + 3]
