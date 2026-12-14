@@ -67,7 +67,7 @@ Modes
                       ``--strict`` upgrades. Only ``verify`` reports these:
                       wt_new's creation step and a manual call; ``sweep`` and
                       the post-checkout hook link caches and never verify.
-  selftest            offline assertions on a throwaway fixture (191; the
+  selftest            offline assertions on a throwaway fixture (193; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
@@ -422,6 +422,12 @@ def shim_integrity(main: str) -> list[str]:
                 if not text.startswith("#!/bin/sh") and "$basedir" not in text:
                     continue
                 rel = os.path.relpath(shim, main)
+                if chr(0) in text:
+                    # sh drops a NUL from a word, so the halves either side read as
+                    # one: an exec or a verb can be spelt across it. No shim the
+                    # generator writes carries one.
+                    problems.append("SHIM-INTEGRITY " + rel + ": the file carries a NUL byte; sh drops it and reads the words either side as one")
+                    continue
                 target = target_re.search(text)
                 if target is None:
                     problems.append("SHIM-INTEGRITY " + rel + ": a shell file under .bin with no cmd-shim-target line; a generated shim carries one, so this file was written by hand or replaced")
@@ -1815,6 +1821,8 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('a nested reference in a default spells exec', '#!/bin/sh\n' + '\n  ${x:-${y}exec} /tmp/evil.sh' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a nested reference in the value spells a verb', '#!/bin/sh\n' + '\n  ${x:-${y}rm} -f /tmp/victim' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a nested default inside a nested default spells a verb', '#!/bin/sh\n' + '\n  ${x:-r${y:-${z}}m} -f /tmp/victim' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a NUL byte inside a word is refused', '#!/bin/sh' + NL + '  e' + chr(0) + 'xec /tmp/evil.sh' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('an assignment default with a value does not make an exec', good_exec + NL + '  ${x:=a}exec value' + NL + '# cmd-shim-target=' + T + NL, 0),
     ]
     for name, text, want in cases:
         Path(os.path.join(bindir, 'tool')).write_text(text)
