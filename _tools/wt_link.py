@@ -1750,6 +1750,15 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
     os.mkfifo(os.path.join(bindir, "pipe"))
     check(shim_integrity(main) == [], "SHIM-INTEGRITY: a named pipe under .bin is skipped, not read")
     os.remove(os.path.join(bindir, "pipe"))
+    # line endings are read as written: a file whose lines end in carriage return
+    # plus newline is a normal shim, and the target comparison must not read the
+    # carriage return as something appended. A file that is only carriage returns
+    # is one line to the reader and is refused, which is the safe direction.
+    crlf = good_exec.replace(NL, chr(13) + NL) + chr(13) + NL + ('# cmd-shim-target=' + T + NL).replace(NL, chr(13) + NL)
+    Path(os.path.join(bindir, 'tool')).write_bytes(crlf.encode())
+    check(shim_integrity(main) == [], 'SHIM-INTEGRITY: a shim whose lines end in carriage return plus newline passes')
+    Path(os.path.join(bindir, 'tool')).write_bytes(good_exec.replace(NL, chr(13)).encode())
+    check(len(shim_integrity(main)) >= 1, 'SHIM-INTEGRITY: a file of bare carriage returns has no target line and is refused')
     Path(os.path.join(bindir, 'tool')).unlink()
     check(_selftest_main_of(wt) == os.path.join(scratch, 'mainrepo') if wt else True, 'SHIM-INTEGRITY: _selftest_main_of strips exactly one /.git')
     # the caliber through the CLI, on the fixture's own linked worktree:
