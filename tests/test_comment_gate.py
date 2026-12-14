@@ -387,6 +387,21 @@ class test_relocated_prose_and_the_skip_lane:
         bare = diff.replace("     " + q3 + chr(10), "     x = 1" + chr(10)).replace("     prose one" + chr(10), "")
         assert comment_gate._recount_added_comment_lines(bare) == 0
 
+    def test_the_witness_ignores_removed_lines(self):
+        """#398 round 4: a removal is not an addition.
+
+        A mutation that treats a minus line as a plus line left every test
+        green, so the branch was unowned. It is pinned here: the same text
+        removed and not re-added must count as zero, and the same text moved
+        (removed and re-added) must count as one.
+        MUT:398-witness-removals -- renaming the removal's prefix to + makes the first assertion 1 and reds the test.
+        """
+        NL = chr(10)
+        only_removal = NL.join(["diff --git a/a.test.ts b/a.test.ts", "--- a/a.test.ts", "+++ b/a.test.ts", "@@ -1,1 +1,0 @@", "-// measured: this catches it", ""])
+        assert comment_gate._recount_added_comment_lines(only_removal) == 0
+        moved = NL.join(["diff --git a/a.test.ts b/a.test.ts", "--- a/a.test.ts", "+++ b/a.test.ts", "@@ -1,0 +1,1 @@", "+    // measured: this catches it", ""])
+        assert comment_gate._recount_added_comment_lines(moved) == 1
+
     def test_the_recount_is_order_free(self):
         """#398 round 1 S1 / round 2 S1: git lists a moved block's additions before its removals, so a count that decides while walking disagrees with the walker.
 

@@ -1293,7 +1293,6 @@ def _recount_added_comment_lines(diff: str) -> int:
     without the file text.
     """
     path: str | None = None
-    in_hunk = False
     #: Per file, the docstring state carried ACROSS hunks (a block opened in one
     #: hunk and closed in a later one is the ordinary shape).
     state: dict[str, tuple[str, str]] = {}
@@ -1308,14 +1307,9 @@ def _recount_added_comment_lines(diff: str) -> int:
         if _header_paths(raw) is not None:
             path = files[file_index][1] if file_index < len(files) else None
             file_index += 1
-            in_hunk = False
             continue
 
         if _HUNK_HEADER.match(raw):
-            in_hunk = True
-            continue
-
-        if not in_hunk:
             continue
 
         prefix, body = raw[:1], raw[1:]
