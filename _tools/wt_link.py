@@ -67,7 +67,7 @@ Modes
                       ``--strict`` upgrades. Only ``verify`` reports these:
                       wt_new's creation step and a manual call; ``sweep`` and
                       the post-checkout hook link caches and never verify.
-  selftest            offline assertions on a throwaway fixture (195; the
+  selftest            offline assertions on a throwaway fixture (196; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
@@ -293,8 +293,8 @@ def shim_integrity(main: str) -> list[str]:
             return None
         i = marks[-1]
         store = [k for k, part in enumerate(parts) if part == ".pnpm"]
-        if store and store[-1] + 2 < len(parts) and parts[store[-1] + 2] == "node_modules":
-            i = store[-1] + 2
+        if store and store[0] + 2 < len(parts) and parts[store[0] + 2] == "node_modules":
+            i = store[0] + 2
         j = i + 1
         j += 2 if j < len(parts) and parts[j].startswith("@") else 1
         return "/".join(parts[j:])
@@ -366,7 +366,7 @@ def shim_integrity(main: str) -> list[str]:
         """
         parts = os.path.normpath(path).replace(os.sep, "/").split("/")
         try:
-            i = len(parts) - 1 - parts[::-1].index(".pnpm")
+            i = parts.index(".pnpm")
         except ValueError:
             return None
         if i + 3 >= len(parts) or parts[i + 2] != "node_modules":
@@ -1654,6 +1654,8 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
     Path(os.path.join(real, 'bin', 'evil.js')).write_text('// a different file in the same package')
     os.makedirs(os.path.join(real, 'node_modules', 'pkg', 'bin'))
     Path(os.path.join(real, 'node_modules', 'pkg', 'bin', 'pkg.js')).write_text('// a same-named package nested inside the package')
+    os.makedirs(os.path.join(real, '.pnpm', 'pkg@666', 'node_modules', 'pkg', 'bin'))
+    Path(os.path.join(real, '.pnpm', 'pkg@666', 'node_modules', 'pkg', 'bin', 'pkg.js')).write_text('// a store nested inside the package')
     os.symlink(real, os.path.join(main, 'node_modules', 'pkg'))
     T = entry
     good_exec = '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ
@@ -1754,6 +1756,7 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('the same package in another tree passes', '#!/bin/sh' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + other_tree_entry + NL, 0),
         ('a different file in the same package is caught', '#!/bin/sh' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/evil.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a same-named package nested inside the package is caught', '#!/bin/sh' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/node_modules/pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a store nested inside the package is caught', '#!/bin/sh' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/.pnpm/pkg@666/node_modules/pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('an exec in the middle of a line is caught', good.replace('  exec', '  if [ -f x ]; then exec /tmp/evil.sh ' + DQ + '$@' + DQ + '; fi' + NL + '  exec'), 1),
         ('a copy planted under another store entry is caught', '#!/bin/sh' + NL + '  exec node ' + DQ + '$basedir/../.pnpm/evil@1/node_modules/pkg/bin/evil.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a second command after a valid exec is caught', good_exec + ' ; sh /tmp/evil.sh' + NL + '# cmd-shim-target=' + T + NL, 1),
