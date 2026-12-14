@@ -67,7 +67,7 @@ Modes
                       ``--strict`` upgrades. Only ``verify`` reports these:
                       wt_new's creation step and a manual call; ``sweep`` and
                       the post-checkout hook link caches and never verify.
-  selftest            offline assertions on a throwaway fixture (177; the
+  selftest            offline assertions on a throwaway fixture (181; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
@@ -322,7 +322,11 @@ def shim_integrity(main: str) -> list[str]:
             if m is None:
                 break
             text = text[:m.start()] + m.group(1) + text[m.end():]
-        return re.sub(r"\$[@0-9*-]", "", text)
+        # a reference is a word boundary to the eye only, braced or not: the
+        # value may be empty and the word after it is then a command. $@,
+        # $1 to $9, $*, $-, $!, $?, $# and $$ all read that way.
+        text = re.sub(r"\${[^}]*}", "", text)
+        return re.sub(r"\$[@0-9*!#?$-]", "", text)
 
 
     def _store_package(path: str) -> str | None:
@@ -1787,6 +1791,10 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('a positional reference before a verb is still a verb', '#!/bin/sh\n' + '\nset --\n  $1rm -f /tmp/victim' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
         ('the shell option word before a verb is still a verb', '#!/bin/sh\n' + '\n  $-rm -f /tmp/victim' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
         ('an alternate value on the positional parameter is read as exec', '#!/bin/sh\n' + '\nset --\n  ${@+exec} /tmp/evil.sh' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a braced positional reference before a verb is still a verb', '#!/bin/sh\n' + '\nset --\n  ${1}rm -f /tmp/victim' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a braced positional reference before exec is read as exec', '#!/bin/sh\n' + '\nset --\n  ${1}exec /tmp/evil.sh' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a braced special parameter before a verb is still a verb', '#!/bin/sh\n' + '\n  ${!}rm -f /tmp/victim' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('an unbraced special parameter before a verb is still a verb', '#!/bin/sh\n' + '\n  $!rm -f /tmp/victim' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
     ]
     for name, text, want in cases:
         Path(os.path.join(bindir, 'tool')).write_text(text)
