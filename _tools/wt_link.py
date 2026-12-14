@@ -67,7 +67,7 @@ Modes
                       ``--strict`` upgrades. Only ``verify`` reports these:
                       wt_new's creation step and a manual call; ``sweep`` and
                       the post-checkout hook link caches and never verify.
-  selftest            offline assertions on a throwaway fixture (193; the
+  selftest            offline assertions on a throwaway fixture (194; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
@@ -279,6 +279,17 @@ def shim_integrity(main: str) -> list[str]:
             return parts[i + 1] + "/" + parts[i + 2]
         return parts[i + 1]
 
+
+    def _rel_in_package(path: str) -> str | None:
+        """The path inside the package a node_modules path names, scope skipped."""
+        parts = os.path.normpath(path).replace(os.sep, "/").split("/")
+        marks = [i for i, part in enumerate(parts) if part == "node_modules"]
+        if not marks:
+            return None
+        i = marks[-1]
+        j = i + 1
+        j += 2 if j < len(parts) and parts[j].startswith("@") else 1
+        return "/".join(parts[j:])
 
     def _resolve_entry(raw: str, here: str) -> str:
         # The path token of a well-shaped exec line, with the generator's
@@ -565,7 +576,8 @@ def shim_integrity(main: str) -> list[str]:
                             # under the entry but outside the package (a nested
                             # node_modules/evil/) is not the package's copy.
                             if (_store_package(got_real) == _package_name(want)
-                                    and _package_name(got_real) == _package_name(want)):
+                                    and _package_name(got_real) == _package_name(want)
+                                    and _rel_in_package(got_real) == _rel_in_package(want_real)):
                                 continue
                             problems.append(
                                 "SHIM-INTEGRITY " + rel + ": execs " + got + " but its "
@@ -1630,6 +1642,7 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
     os.makedirs(bindir)
     entry = os.path.join(real, 'bin', 'pkg.js')
     Path(entry).write_text('// entry')
+    Path(os.path.join(real, 'bin', 'evil.js')).write_text('// a different file in the same package')
     os.symlink(real, os.path.join(main, 'node_modules', 'pkg'))
     T = entry
     good_exec = '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ
@@ -1728,6 +1741,7 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         # the package tolerance: same package through a store is bookkeeping, a
         # same-named copy outside any store is a plant
         ('the same package in another tree passes', '#!/bin/sh' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + other_tree_entry + NL, 0),
+        ('a different file in the same package is caught', '#!/bin/sh' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/evil.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('an exec in the middle of a line is caught', good.replace('  exec', '  if [ -f x ]; then exec /tmp/evil.sh ' + DQ + '$@' + DQ + '; fi' + NL + '  exec'), 1),
         ('a copy planted under another store entry is caught', '#!/bin/sh' + NL + '  exec node ' + DQ + '$basedir/../.pnpm/evil@1/node_modules/pkg/bin/evil.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a second command after a valid exec is caught', good_exec + ' ; sh /tmp/evil.sh' + NL + '# cmd-shim-target=' + T + NL, 1),
