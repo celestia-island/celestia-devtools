@@ -255,10 +255,20 @@ def _header_paths(raw: str) -> tuple[str, str] | None:
 
         return _unquote_path(rest[: close + 1]), _unquote_path(rest[close + 1:].lstrip())
 
-    sep = rest.rfind(" b/")
+    # Both words bare. git writes exactly one space between them, and for an
+    # unrenamed file the two paths are identical — so the separator is the one
+    # space at which the old word (minus its a/) equals the new word (minus its
+    # b/). Searching from the right instead split a path that CONTAINS " b/"
+    # (tests/my b/plain.txt) at the wrong place and the merge chain skipped the
+    # file (#398 round 3, S1). A rename has no such space; it falls back to the
+    # rightmost candidate, which is the only reading left.
+    candidates = [i for i in range(len(rest)) if rest.startswith(" ", i) and rest.startswith("b/", i + 1)]
+    same_path = [i for i in candidates if (rest[2:i] == rest[i + 3:]) and rest.startswith("a/")]
 
-    if sep < 0:
+    if not candidates:
         return None
+
+    sep = same_path[0] if same_path else candidates[-1]
 
     return _unquote_path(rest[:sep]), _unquote_path(rest[sep + 1:])
 
@@ -281,7 +291,9 @@ def _new_file_path(raw: str) -> str | None:
     if not raw.startswith("+++ "):
         return None
 
-    return _unquote_path(raw[4:])
+    # git ends a spaced path's +++ line with a tab (it marks the absence of a
+    # newline in the old file); it is not part of the path.
+    return _unquote_path(raw[4:].rstrip(chr(9)))
 
 @dataclass(frozen = True)
 class claim:

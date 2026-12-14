@@ -381,7 +381,7 @@ class test_relocated_prose_and_the_skip_lane:
         MUT:398-witness-docstring -- dropping the was_inside arm makes this 0 and reds the test.
         """
         q3 = chr(34) * 3
-        diff = ("diff --git a/tests/x_test.py b/tests/x_test.py" + chr(10) + "--- a/tests/x_test.py" + chr(10) + "+++ b/tests/x_test.py" + chr(10) + "@@ -2,2 +2,3 @@" + chr(10) + "     prose one" + chr(10) + "+    measured: this catches the reload" + chr(10) + "     " + q3 + chr(10))
+        diff = "diff --git a/tests/x_test.py b/tests/x_test.py" + chr(10) + "--- a/tests/x_test.py" + chr(10) + "+++ b/tests/x_test.py" + chr(10) + "@@ -2,2 +2,3 @@" + chr(10) + "     prose one" + chr(10) + "+    measured: this catches the reload" + chr(10) + "     " + q3 + chr(10)
         assert comment_gate._recount_added_comment_lines(diff) == 1
         # the same line OUTSIDE any docstring is a code line and counts for nothing
         bare = diff.replace("     " + q3 + chr(10), "     x = 1" + chr(10)).replace("     prose one" + chr(10), "")
@@ -458,6 +458,29 @@ class test_relocated_prose_and_the_skip_lane:
         report = comment_gate.check_diff(diff)
         assert len(report.claims) == 1
         assert (not report.ok) and report.problems and (report.skipped is None)
+
+    def test_a_bare_path_containing_b_slash_splits_at_the_real_separator(self):
+        """#398 round 3 S1: a path may itself contain " b/", and the header has exactly one separating space.
+
+        For an unrenamed file the two words name the same path, so the
+        separator is the one space where old[2:] equals new[2:]. Searching
+        from the right split tests/my b/plain.txt into "tests/my b/plain.txt
+        b/tests/my" and "plain.txt", and the merge chain then found no test
+        file and skipped the gate.
+        MUT:398-b-slash-path -- reverting to rfind makes the first assertion mis-split and reds the test.
+        """
+        assert comment_gate._header_paths("diff --git a/tests/my b/plain.txt b/tests/my b/plain.txt") == ("tests/my b/plain.txt", "tests/my b/plain.txt")
+        assert comment_gate._header_paths("diff --git a/tests/my b/x/y.test.ts b/tests/my b/x/y.test.ts") == ("tests/my b/x/y.test.ts", "tests/my b/x/y.test.ts")
+        # a rename has no such space and still falls back to the rightmost one
+        assert comment_gate._header_paths("diff --git a/old name.py b/new name.py") == ("old name.py", "new name.py")
+
+    def test_the_new_file_word_drops_gits_trailing_tab(self):
+        """#398 round 3 S3: git ends a spaced path's +++ line with a tab; it is not part of the path.
+
+        MUT:398-plus-plus-tab -- keeping the tab makes the first assertion see a trailing tab and reds the test.
+        """
+        assert comment_gate._new_file_path("+++ b/src/my app/clamp.test.ts" + chr(9)) == "src/my app/clamp.test.ts"
+        assert comment_gate._new_file_path("+++ b/x.test.ts") == "x.test.ts"
 
     def test_a_bare_header_path_still_parses(self):
         # The spelling every repository uses for an ASCII path, unchanged.
