@@ -488,7 +488,6 @@ def _gate_entry_re(token: str) -> "re.Pattern[str]":
 COMMENT_WAIVER_ENTRY_RE = _gate_entry_re("comment-gate-waiver")
 ARTIFACT_WAIVER_ENTRY_RE = _gate_entry_re("artifact-gate-waiver")
 
-
 #: A reason shorter than this is not a reason: "ok", "meh" and "n/a" all pass a
 #: bare non-empty test, and a waiver channel whose bar is that low is a mute
 #: button. The floor matches the signed file's ``basis:`` field, for the same
@@ -1244,7 +1243,10 @@ def comment_gate_problems(repo: str, pr: int, head: str, *, branch: str = "", ru
 
     A PR that touches no test file is a *skip*, announced on stdout: the gate
     has nothing to judge there, and a silent pass would make the green line
-    mean nothing.
+    mean nothing. So is a PR that touches test files but adds no comment line
+    of its own (#371 — a formatting-only change): the scanner reports that skip
+    only when an independent re-count of the diff agrees, and it is announced
+    the same way here rather than printed as a green "all anchored".
     """
     # py-style-ok: no-block-imports: imported here, not at module scope, so the
     # merge gate keeps its import time down; the same lazy contract as core/cli.py.
@@ -1296,6 +1298,10 @@ def comment_gate_problems(repo: str, pr: int, head: str, *, branch: str = "", ru
     # the scanner: none of its lines need file text, so the hunk-only walk is the
     # correct and complete judgement, not a degraded one.
     report = comment_gate.check_diff(diff_text, root = root, rev = head)
+
+    if report.skipped:
+        print(f"⏭️  {COMMENT_GATE_CATEGORY}: {report.skipped}")
+
     # BOTH halves of the verdict, not just the claims: the scanner also refuses
     # "zero scanned comment lines" and "zero vocabulary hits", and those are its
     # defence against a mis-typed pattern reading as green. Forwarding only
@@ -1662,9 +1668,28 @@ def _fetch_command(head: str, branch: str) -> str:
     return f"git fetch origin refs/heads/{shlex.quote(branch)}" if branch else f"git fetch origin {shlex.quote(head)}"
 
 def _diff_paths(diff_text: str) -> list[str]:
-    """The new-side paths a unified diff touches."""
-    pattern = re.compile(r"^diff --git a/(?P<old>.+?) b/(?P<new>.+)$")
-    return [match.group("new") for match in (pattern.match(line) for line in diff_text.splitlines()) if match]
+    """The new-side paths a unified diff touches, in either git spelling.
+
+    This function's answer is what decides whether the comment gate runs: the
+    caller reads an empty list as "this PR touches no test file" and skips the
+    whole gate. So it reads the SAME file list the scanner does — the scanner's
+    own iter_diff_files, which takes the unambiguous --- a/<old> / +++ b/<new>
+    lines as the authority and falls back to the diff --git split only when
+    they are absent. Three rounds of #398 each found a header shape a
+    diff --git-only parser got wrong (quoted non-ASCII, a space, and a rename
+    into a path containing " b/"), and every one of them skipped the gate here
+    where master ran it.
+    """
+    # py-style-ok: no-block-imports: forwarded lazily, same contract as the other gates.
+    from celestia_devtools.lint.comment_gate import iter_diff_files
+
+    paths: list[str] = []
+
+    for _old, new in iter_diff_files(diff_text):
+        if (new is not None) and (new not in paths):
+            paths.append(new)
+
+    return paths
 
 ARTIFACT_GATE_CATEGORY = "artifact-drift"
 
@@ -1787,7 +1812,7 @@ def _pr_file_list(repo: str, pr: int, *, runner = None, include_previous: bool =
                 # copy exception reds the copied-entry test.
                 moved = entry.get("status") != "copied"
 
-                if moved and isinstance(previous, str) and previous and previous != entry.get("filename"):
+                if moved and isinstance(previous, str) and previous and (previous != entry.get("filename")):
                     paths.append(previous)
 
         if len(files) < 100:
