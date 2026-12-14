@@ -595,8 +595,10 @@ class test_relocated_prose_and_the_skip_lane:
         # the refusal names the way out, like the truncated-diff refusal beside it
         assert any("comment-gate-waiver:" in problem for problem in report.problems), report.problems
         assert any("covers every comment-gate refusal" in problem for problem in report.problems), report.problems
+        assert any("merge chain can release it" in problem.lower() for problem in report.problems), report.problems
+        assert any("local run has no PR body" in problem for problem in report.problems), report.problems
         # the false exit is absent too: a split-off PR meets the identical refusal
-        assert not any("split that change out" in problem.lower() for problem in report.problems), report.problems
+        assert not any("split" in problem.lower() for problem in report.problems), report.problems
         # a content-free rename into a test path is NOT hidden content: it still skips
         pure = NL.join(["diff --git a/src/f.ts b/tests/my b/R.md", "similarity index 100%", "rename from src/f.ts", "rename to tests/my b/R.md", ""])
         assert comment_gate.check_diff(pure).skipped is not None
