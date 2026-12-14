@@ -1203,12 +1203,22 @@ def iter_diff_files(diff: str) -> Iterator[tuple[str, str]]:
         # rightmost " b/", so a rename into such a path reported no test file
         # and the merge chain announced "no test-file changes" over a diff that
         # moved a test file (#398 round 6, S2).
-        if raw.startswith("rename from "):
-            old_label = _unquote_path(raw[12:].rstrip(chr(9)))
-            continue
+        for prefix, setter in (("rename from ", "old"), ("rename to ", "new"), ("copy from ", "old"), ("copy to ", "new")):
+            if not raw.startswith(prefix):
+                continue
 
-        if raw.startswith("rename to "):
-            new_label = _unquote_path(raw[10:].rstrip(chr(9)))
+            label = _unquote_path(raw[len(prefix):].rstrip(chr(9)))
+
+            if setter == "old":
+                old_label = label
+            else:
+                new_label = label
+
+            break
+        else:
+            label = None
+
+        if label is not None:
             continue
 
         if raw.startswith("--- "):
@@ -1412,10 +1422,11 @@ def _recount_added_comment_lines(diff: str) -> int:
         if (comment_body(content) is not None) or was_inside:
             total += 1
 
-    for opened, _quote in state.values():
-        if opened:
-            total = max(total, 1)
-
+    # No floor for a block the hunks leave open: every line that OPENS such a
+    # block is itself a comment line the classifier sees, so a non-zero total
+    # is already guaranteed whenever any of them is added. A "at least one"
+    # guard here would be a branch no diff can reach — round 7's mutation lane
+    # proved it by deleting it and watching the whole suite stay green.
     return total
 
 def check_diff(diff: str, *, root: str | Path | None = None, rev: str | None = None) -> report:

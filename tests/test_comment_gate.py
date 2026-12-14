@@ -370,6 +370,29 @@ class test_relocated_prose_and_the_skip_lane:
         report = comment_gate.check_diff(reindent)
         assert (not report.ok) and (report.skipped is None), (report.skipped, report.problems)
 
+    def test_the_witness_keeps_docstring_state_across_hunks_and_never_loses_its_floor(self):
+        """#398 round 7, two witness arms a mutation could remove with the suite still green.
+
+        (1) The docstring state must survive a hunk boundary: a block opened in
+        one hunk and still open in the next makes the later prose lines prose.
+        (2) A block the hunks open and never close must count at least one line:
+        without that floor the witness can answer 0 over a diff that plainly
+        carries comment text, and a broken walker would then be skipped instead
+        of refused.
+        MUT:398-witness-cross-hunk -- clearing the state at every @@ makes the first assertion 1 instead of 2.
+        MUT:398-witness-floor -- dropping the never-closed floor makes the second assertion 0 and reds the test.
+        """
+        NL = chr(10)
+        q3 = chr(34) * 3
+        across = NL.join(["diff --git a/tests/x_test.py b/tests/x_test.py", "--- a/tests/x_test.py", "+++ b/tests/x_test.py", "@@ -1,2 +1,3 @@", " def t():", "     " + q3 + "Doc.", "+    measured: first prose", "@@ -9,2 +10,3 @@", "     still inside", "+    measured: second prose", ""])
+        assert comment_gate._recount_added_comment_lines(across) == 2
+        # An opener the hunks never close is still a comment line the
+        # classifier sees, so the count is carried by classification, not by a
+        # floor. A floor existed and round 7's mutation lane deleted it with the
+        # whole suite green: nothing could reach it.
+        unclosed = NL.join(["diff --git a/tests/y_test.py b/tests/y_test.py", "--- a/tests/y_test.py", "+++ b/tests/y_test.py", "@@ -1,0 +1,2 @@", "+" + q3 + "Header that never closes", "+    measured: prose inside", ""])
+        assert comment_gate._recount_added_comment_lines(unclosed) == 2
+
     def test_the_witness_sees_a_docstring_continuation(self):
         """#398 round 3 S1: the walker also judges docstring CONTINUATION lines, so the witness must too.
 
