@@ -411,7 +411,7 @@ def shim_integrity(main: str) -> list[str]:
                 if target is None:
                     problems.append("SHIM-INTEGRITY " + rel + ": a shell file under .bin with no cmd-shim-target line; a generated shim carries one, so this file was written by hand or replaced")
                     continue
-                if not text.rstrip().endswith(target.group(0)):
+                if not text.rstrip().endswith(target.group(0).rstrip(chr(13))):
                     problems.append("SHIM-INTEGRITY " + rel + ": the cmd-shim-target line is not its last line; something was appended after generation")
                 declared = target.group(1).strip()
                 if not declared.startswith(os.sep):
@@ -458,7 +458,7 @@ def shim_integrity(main: str) -> list[str]:
                 states = _unclosed_quote(joined)
                 lines = [raw for k, raw in enumerate(joined.split(NL)) if exec_word.search(_strip_comment(raw, states[k]))]
 
-                body = joined[: joined.rstrip().rfind(target.group(0))]
+                body = joined[: joined.rstrip().rfind(target.group(0).rstrip(chr(13)))]
 
                 for n, line in enumerate(body.split(NL), 1):
                     stripped = line.strip(" " + chr(9))
@@ -493,8 +493,8 @@ def shim_integrity(main: str) -> list[str]:
                 if not lines:
                     problems.append("SHIM-INTEGRITY " + rel + ": a shim that execs nothing")
                 for line in lines:
-                    m = exec_shape.match(line.strip())
-                    if m is None and not line.strip().startswith("exec"):
+                    m = exec_shape.match(line.strip(" " + chr(9)).rstrip(chr(13)))
+                    if m is None and not line.strip(" " + chr(9)).startswith("exec"):
                         # the exec sits inside a control construct (then ... exec); the
                         # generator never writes one, so the line is not in shape
                         problems.append("SHIM-INTEGRITY " + rel + ": an exec outside the generator shape (" + line.strip()[:60] + ")")
@@ -1696,14 +1696,16 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('a form feed before a hash does not hide a verb', good_exec + NL + '  ' + chr(12) + '#;/bin/rm -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a vertical tab before a hash does not hide an exec', good_exec + NL + '  ' + chr(11) + '#;exec /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a vertical tab before a hash does not hide a verb', good_exec + NL + '  ' + chr(11) + '#;/bin/rm -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
-        ('a a no-break space before a hash does not hide an exec', good_exec + NL + '  ' + chr(160) + '#;exec /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
-        ('a a no-break space before a hash does not hide a verb', good_exec + NL + '  ' + chr(160) + '#;/bin/rm -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
-        ('a a line separator before a hash does not hide an exec', good_exec + NL + '  ' + chr(0x2028) + '#;exec /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
-        ('a a line separator before a hash does not hide a verb', good_exec + NL + '  ' + chr(0x2028) + '#;/bin/rm -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
-        ('a a carriage return before a hash does not hide an exec', good_exec + NL + '  ' + chr(13) + '#;exec /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
-        ('a a carriage return before a hash does not hide a verb', good_exec + NL + '  ' + chr(13) + '#;/bin/rm -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a no-break space before a hash does not hide an exec', good_exec + NL + '  ' + chr(160) + '#;exec /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a no-break space before a hash does not hide a verb', good_exec + NL + '  ' + chr(160) + '#;/bin/rm -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a line separator before a hash does not hide an exec', good_exec + NL + '  ' + chr(0x2028) + '#;exec /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a line separator before a hash does not hide a verb', good_exec + NL + '  ' + chr(0x2028) + '#;/bin/rm -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a carriage return before a hash does not hide an exec', good_exec + NL + '  ' + chr(13) + '#;exec /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a carriage return before a hash does not hide a verb', good_exec + NL + '  ' + chr(13) + '#;/bin/rm -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a space before a hash is a comment', good_exec + NL + '  #;exec /tmp/evil.sh ' + DQ + '\$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 0),
         ('a tab before a hash is a comment', good_exec + NL + '  \t#;exec /tmp/evil.sh ' + DQ + '\$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 0),
+        ('a byte order mark before a hash does not hide an exec', good_exec + NL + '  ' + chr(0xFEFF) + '#;exec /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a byte order mark before a hash does not hide a verb', good_exec + NL + '  ' + chr(0xFEFF) + '#;/bin/rm -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
     ]
     for name, text, want in cases:
         Path(os.path.join(bindir, 'tool')).write_text(text)
