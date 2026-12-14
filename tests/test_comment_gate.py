@@ -612,7 +612,10 @@ class test_relocated_prose_and_the_skip_lane:
         report = comment_gate.check_diff(cc)
         assert (not report.ok) and (report.skipped is None)
         assert any("combined" in problem for problem in report.problems), report.problems
-        assert any("comment-gate-waiver:" in problem for problem in report.problems), report.problems
+        # A combined diff reaches this gate only through the local lanes (--diff, --base),
+        # which have no PR body, so a waiver is an exit nobody can take: name the real one.
+        assert any("feed it the two-way diff" in problem for problem in report.problems), report.problems
+        assert not any("comment-gate-waiver:" in problem for problem in report.problems), report.problems
 
     def test_the_file_lane_splits_on_lf_too(self):
         """#398 round 15 S2: the --file corpus lane reads a file with the same line semantics as the diff.
