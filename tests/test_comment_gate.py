@@ -579,6 +579,21 @@ class test_relocated_prose_and_the_skip_lane:
         quoted = NL.join(["diff --git a/tests/x.test.ts b/tests/x.test.ts", "--- a/tests/x.test.ts", "+++ b/tests/x.test.ts", "@@ -1,0 +1,2 @@", "+diff --git a/fake b/fake", "+// measured: real claim", ""])
         assert [new for _old, new in comment_gate.iter_diff_files(quoted)] == ["tests/x.test.ts"]
 
+    def test_a_combined_merge_diff_is_refused_not_skipped(self):
+        """#398 round 17 S0: a combined diff spells its hunks with @@@ and prefixes a line per parent.
+
+        Neither the hunk matcher nor the walker reads that shape, but the
+        enumerator still finds the file - so the two roads agreed on a zero the
+        walker never computed, and a diff that DOES add a comment line to a
+        test file was skipped where master refused. Refuse instead of guessing.
+        MUT:398-combined-diff -- dropping the combined-diff guard turns this into a skip and reds the test.
+        """
+        NL = chr(10)
+        cc = NL.join(["diff --cc tests/x_test.py", "index 111..222", "--- a/tests/x_test.py", "+++ b/tests/x_test.py", "@@@ -1,5 -1,5 +1,6 @@@", "  context", "++# never silently pass", ""])
+        report = comment_gate.check_diff(cc)
+        assert (not report.ok) and (report.skipped is None)
+        assert any("combined" in problem for problem in report.problems), report.problems
+
     def test_the_file_lane_splits_on_lf_too(self):
         """#398 round 15 S2: the --file corpus lane reads a file with the same line semantics as the diff.
 

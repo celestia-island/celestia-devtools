@@ -1435,6 +1435,16 @@ def check_diff(diff: str, *, root: str | Path | None = None, rev: str | None = N
     """
     claims, hits, scanned, notes = scan_diff(diff, contents = _new_side_contents(diff, root = root, rev = rev))
     problems = list(notes)
+
+    # A combined (merge) diff spells its hunks with @@@ and prefixes a line
+    # with one column per parent, so neither the hunk matcher nor the walker
+    # reads it. The enumerator still finds the file, so the two roads can
+    # agree on a zero the walker never computed - a refusal became a skip
+    # (#398 round 17, S0). Refuse instead of guessing: master refuses such a
+    # diff too, and a guess could hide a claim.
+    if any(line.startswith("@@@ ") or line.startswith("diff --cc ") or line.startswith("diff --combined ") for line in diff.split(chr(10))):
+        problems.append("this is a combined (merge) diff - the gate reads two-way diffs only and refuses rather than guess at a multi-parent hunk")
+
     skipped: str | None = None
 
     if scanned == 0:
