@@ -316,10 +316,12 @@ def shim_integrity(main: str) -> list[str]:
         return held if held == name.replace("+", "/") else None
 
     def _strip_comment(line: str) -> str:
-        """The code part of a line: a # outside quotes starts a comment.
+        """The code part of a line: a # that starts a word begins a comment.
 
-        A # inside quotes is data. Cutting at the first # regardless would let
-        `echo '#'; rm -f victim` hide its second command.
+        sh reads # as a comment only at the start of a word. Mid-word it is
+        data: x=1#;exec ... runs the exec, so cutting at that # would hide it
+        from both the exec scan and the verb scan. A # inside quotes is data
+        as well.
         """
         q: str | None = None
         for i, ch in enumerate(line):
@@ -329,8 +331,10 @@ def shim_integrity(main: str) -> list[str]:
             elif ch == chr(34) or ch == chr(39):
                 q = ch
             elif ch == "#":
-                return line[:i]
+                if i == 0 or line[i - 1] in " \t;|&()":
+                    return line[:i]
         return line
+
     def _same_bytes(a: str, b: str) -> bool:
         """Whether two paths name the same file on disk, whatever symlinks spell them.
 
@@ -1632,6 +1636,10 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('a file nested in the package dir but outside the package is caught', '#!/bin/sh' + NL + '  exec node ' + DQ + main + '/node_modules/.pnpm/pkg@1.0.0/node_modules/pkg/node_modules/evil/x.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a scoped package reached through another tree passes', '#!/bin/sh' + NL + '  exec node ' + DQ + scoped_here + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + scoped_other + NL, 0),
         ('a plain shim without the argument list passes', good.replace(' ' + DQ + '$@' + DQ, '') + NL + '# cmd-shim-target=' + T + NL, 0),
+        ('a hash mid-word does not hide what follows', good_exec + NL + 'x=1#;exec /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a hash mid-word does not hide a verb', good_exec + NL + 'x=1#;/bin/rm -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a hash at word start is a comment', good_exec + NL + '  # exec /tmp/evil.sh' + NL + '# cmd-shim-target=' + T + NL, 0),
+        ('the generator parameter expansion with a hash passes', good_exec + NL + '  rest=${rest#*:}' + NL + '# cmd-shim-target=' + T + NL, 0),
     ]
     for name, text, want in cases:
         Path(os.path.join(bindir, 'tool')).write_text(text)
