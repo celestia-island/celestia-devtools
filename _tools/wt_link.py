@@ -312,7 +312,13 @@ def shim_integrity(main: str) -> list[str]:
                 continue
             out.append(ch)
             i += 1
-        return "".join(out)
+        text = "".join(out)
+        # a default value is syntax, not a word: ${x:-exec} spells exec
+        while True:
+            m = re.search(r"\${[^:{}]*:-([^}]*)}", text)
+            if m is None:
+                return text
+            text = text[:m.start()] + m.group(1) + text[m.end():]
 
 
     def _store_package(path: str) -> str | None:
@@ -426,7 +432,7 @@ def shim_integrity(main: str) -> list[str]:
                 if os.path.exists(want_real) and os.sep + ".pnpm" + os.sep not in want_real + os.sep:
                     problems.append("SHIM-INTEGRITY " + rel + ": its cmd-shim-target line names " + want + ", which resolves to " + want_real + " outside the pnpm store")
                     continue
-                exec_word = re.compile(r"(?<![\w./$])exec(?![\w-])")
+                exec_word = re.compile(r"(?<![\w./$-])exec(?![\w-])")
                 # A backslash at the end of a line joins it to the next with
                 # nothing in between: sh deletes both, so a word split across the
                 # join is one word, and reading the halves as separate words would
@@ -445,7 +451,9 @@ def shim_integrity(main: str) -> list[str]:
                     joined_parts.append(pending)
                 joined = NL.join(joined_parts)
                 # The target line is the generator's own record and comes last; the exec scan reads the body before it, so a package whose name carries -exec is not refused for its own bookkeeping.
-                body = joined[: joined.rstrip().rfind(target.group(0).rstrip(chr(13)))]
+                # The target line is the generator's own record only when it stands on its own line. A backslash on the line above joins it to that line, and sh runs whatever follows the target there, so the cut is made only at a line start and otherwise the whole text is scanned.
+                cut = joined.rstrip().rfind(target.group(0).rstrip(chr(13)))
+                body = joined[:cut] if cut == 0 or joined[cut - 1] == NL else joined
 
                 lines = [raw for raw in body.split(NL) if exec_word.search(_word_text(raw))]
 
@@ -1718,6 +1726,8 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('a default value spelling a verb is still a verb', '#!/bin/sh' + NL + '  ' + chr(36) + '{x:-rm} -f /tmp/victim' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a relative entry is refused: the generator writes a basedir path', '#!/bin/sh' + NL + '  exec node ' + DQ + '../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a package whose name carries a dash is not refused for its own target line', '#!/bin/sh' + NL + '  exec node ' + DQ + '$basedir/../some-exec/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + dash_entry + NL, 0),
+        ('a package whose name carries a dash passes, with the NODE_PATH line the generator writes', '#!/bin/sh' + NL + '  export NODE_PATH="' + chr(36) + 'basedir_abs/../.pnpm/some-exec@1.0.0/node_modules/some-exec/node_modules"' + NL + '  exec node ' + DQ + chr(36) + 'basedir_abs/../some-exec/bin/pkg.js' + DQ + ' ' + DQ + chr(36) + '@' + DQ + NL + '# cmd-shim-target=' + dash_entry + NL, 0),
+        ('a target line joined to the line above is not a record: its tail is scanned', '#!/bin/sh' + NL + '  exec node ' + DQ + chr(36) + 'basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + chr(36) + '@' + DQ + NL + 'evil' + chr(92) + NL + '# cmd-shim-target=' + T + '; /bin/rm -f /tmp/victim' + NL, 1),
     ]
     for name, text, want in cases:
         Path(os.path.join(bindir, 'tool')).write_text(text)
