@@ -579,6 +579,23 @@ class test_relocated_prose_and_the_skip_lane:
         quoted = NL.join(["diff --git a/tests/x.test.ts b/tests/x.test.ts", "--- a/tests/x.test.ts", "+++ b/tests/x.test.ts", "@@ -1,0 +1,2 @@", "+diff --git a/fake b/fake", "+// measured: real claim", ""])
         assert [new for _old, new in comment_gate.iter_diff_files(quoted)] == ["tests/x.test.ts"]
 
+    def test_a_gnu_label_with_a_timestamp_names_its_path(self):
+        """#398 round 15 S2: a GNU diff -ruN label carries a TAB and a timestamp; the path ends at the first TAB.
+
+        Only the +++ word's cut was pinned. The --- label carries the same
+        suffix and is the old side of every section it opens.
+        MUT:398-gnu-label-tab -- reverting the --- label's cut reds the test.
+        """
+        NL = chr(10)
+        TAB = chr(9)
+        gnu = NL.join(["--- tests/x_test.py" + TAB + "2024-01-01 00:00:00.000000000 +0000", "+++ tests/x_test.py" + TAB + "2024-01-02 00:00:00.000000000 +0000", "@@ -1,0 +1,1 @@", "+# measured: this catches it", ""])
+        assert comment_gate.iter_diff_files(gnu) and list(comment_gate.iter_diff_files(gnu)) == [("tests/x_test.py", "tests/x_test.py")]
+        report = comment_gate.check_diff(gnu)
+        assert [(claim_.path, claim_.line) for claim_ in report.claims] == [("tests/x_test.py", 1)]
+        # a GNU deletion: the old label is the only side that names the file
+        gone = NL.join(["--- tests/gone_test.py" + TAB + "2024-01-01 00:00:00.000000000 +0000", "+++ /dev/null" + TAB + "2024-01-02 00:00:00.000000000 +0000", "@@ -1,1 +1,0 @@", "-# measured: gone", ""])
+        assert comment_gate._diff_new_paths(gone) == ["tests/gone_test.py"]
+
     def test_a_crlf_diff_keeps_its_paths_clean(self):
         """#398 round 14 S2: a CRLF-terminated diff keeps its trailing CR under an LF-only split.
 
