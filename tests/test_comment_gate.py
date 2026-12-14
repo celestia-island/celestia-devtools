@@ -369,6 +369,58 @@ class test_relocated_prose_and_the_skip_lane:
             report = comment_gate.check_diff(diff)
             assert (report.scanned_lines, len(report.claims)) == (1, 1), (report.scanned_lines, [c.line for c in report.claims])
 
+    def test_the_recount_ignores_removals_and_non_test_files(self):
+        """#398 round 2, the two recount filters that no test pinned.
+
+        M1 (count minus lines too) and M4 (drop the test-path filter) both left
+        the suite green, so a broken walker over a deletion-shaped diff or a
+        non-test diff would skip where the gate must refuse. Both filters are
+        pinned here through the one place their answer reaches the verdict.
+        MUT:398-recount-removals -- counting minus lines makes the first assertion see 1 and reds the test.
+        MUT:398-recount-test-path -- dropping the test-path filter makes the second assertion see 1 and reds the test.
+        """
+        removal_only = _diff(_hunk("-// measured: this catches it" + chr(10), start = 1, count = 0, old_count = 1))
+        assert comment_gate._recount_added_comment_lines(removal_only) == 0
+        non_test = "diff --git a/a.ts b/a.ts" + chr(10) + "--- a/a.ts" + chr(10) + "+++ b/a.ts" + chr(10) + "@@ -1,0 +1,1 @@" + chr(10) + "+// measured: this catches it" + chr(10)
+        assert comment_gate._recount_added_comment_lines(non_test) == 0
+
+    def test_the_skip_is_never_set_beside_a_refusal(self):
+        """#398 round 2 M5/M6: the skip must be the WHOLE verdict.
+
+        A diff that leaves a docstring open produces zero scanned lines AND a
+        refusal; the walker is right to refuse, and a skip line printed beside
+        it would misstate the verdict in the CLI and in the merge chain.
+        MUT:398-skip-whole-verdict -- dropping the no-other-problems guard sets skipped beside the refusal and reds this test.
+        """
+        # The shape that reaches both arms at once: a Python test file whose
+        # hunk-only walk cannot place line 1 (a refusal) and whose one added
+        # line is not a comment (zero scanned, re-count zero).
+        diff = "diff --git a/tests/x_test.py b/tests/x_test.py" + chr(10) + "--- a/tests/x_test.py" + chr(10) + "+++ b/tests/x_test.py" + chr(10) + "@@ -5,0 +5,1 @@" + chr(10) + "+x = 1" + chr(10)
+        report = comment_gate.check_diff(diff)
+        assert (report.scanned_lines == 0) and report.problems
+        assert report.skipped is None, (report.skipped, report.problems)
+
+    def test_a_quoted_new_file_path_is_read_on_the_new_file_lane(self):
+        """#398 round 2 M9: a NEW file spells its path only on the plus-plus-plus line, quoted when non-ASCII.
+
+        MUT:398-quoted-new-file -- reverting the new-file reader to a bare word makes the path unread and reds this test.
+        """
+        bs = chr(92)
+        word = bs + "346" + bs + "265" + bs + "213_clamp_test.py"
+        quoted = chr(34) + "b/tests/" + word + chr(34)
+        assert comment_gate._new_file_path("+++ " + quoted) == "tests/" + chr(0x6D4B) + "_clamp_test.py"
+        assert comment_gate._new_file_path("+++ b/tests/plain_test.py") == "tests/plain_test.py"
+
+    def test_the_shape_a_pins_refuse_rather_than_only_listing(self):
+        """#398 round 2 M13: the shape-A pins asserted the claim list but not the verdict.
+
+        MUT:398-shape-a-verdict -- adding a shape-A refusal arm beside the claims leaves the claim list intact; the ok and problems assertions here are what go red.
+        """
+        diff = _single_hunk("-// measured on the 0.55 line: the clamp does not run" + chr(10) + "+    // measured on the 0.55 line: the clamp does not run" + chr(10), start = 1, count = 1, old_count = 1)
+        report = comment_gate.check_diff(diff)
+        assert len(report.claims) == 1
+        assert (not report.ok) and report.problems and (report.skipped is None)
+
     def test_a_bare_header_path_still_parses(self):
         # The spelling every repository uses for an ASCII path, unchanged.
         assert comment_gate._header_paths("diff --git a/tests/x.test.ts b/tests/x.test.ts") == ("tests/x.test.ts", "tests/x.test.ts")

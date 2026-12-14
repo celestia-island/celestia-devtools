@@ -2078,6 +2078,27 @@ class test_comment_gate_plumbing:
         out = capsys.readouterr().out
         assert "nothing to judge" in out and "independent re-count" in out
 
+    def test_a_quoted_test_path_reaches_the_comment_gate(self, capsys):
+        """#398 round 2 M12: _diff_paths is what decides whether the comment gate runs.
+
+        A git-quoted test path used to come back as no path at all, and this
+        function's caller read that as "no test file in this PR" and skipped the
+        whole gate. The pin lives HERE, not only in the scanner, because this is
+        the seam where the skip is decided.
+        MUT:398-pr-gate-quoted-path -- reverting _diff_paths to a bare-only pattern makes the gate skip and reds this test.
+        """
+        bs = chr(92)
+        q = chr(34)
+        name = bs + "346" + bs + "265" + bs + "213.test.ts"
+        body = "@@ -1,0 +1,1 @@" + chr(10) + "+// measured: this pin catches the reload" + chr(10)
+        quoted = "diff --git " + q + "a/packages/vue/src/" + name + q + " " + q + "b/packages/vue/src/" + name + q + chr(10) + "--- " + q + "a/packages/vue/src/" + name + q + chr(10) + "+++ " + q + "b/packages/vue/src/" + name + q + chr(10) + body
+        pr, _diff = _comment_pr(body, filename = "packages/vue/src/plain.test.ts")
+        runner = diff_runner(pr, quoted)
+        assert _gate("o/r", 1, "a" * 40, allow_cjk = False, do_merge = False, runner = runner) == 1
+        out = capsys.readouterr()
+        assert "no test-file changes" not in out.out
+        assert "MERGE REFUSED" in out.err
+
     def test_the_scanner_refusals_reach_the_merge_chain(self, capsys):
         """Zero-hit / zero-scanned refusals must refuse the MERGE, not just the module.
 
