@@ -67,7 +67,7 @@ Modes
                       ``--strict`` upgrades. Only ``verify`` reports these:
                       wt_new's creation step and a manual call; ``sweep`` and
                       the post-checkout hook link caches and never verify.
-  selftest            offline assertions on a throwaway fixture (198; the
+  selftest            offline assertions on a throwaway fixture (200; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
@@ -358,11 +358,11 @@ def shim_integrity(main: str) -> list[str]:
         """The package a store directory holds, read from its own name.
 
         A real store entry is `.pnpm/<name>@<version>.../node_modules/<name>`:
-        the directory and the package under it agree. The hoisted form below is kept for a store that names a package by itself, though the check above returns first on it. A scoped name is written
+        the directory and the package under it agree. A scoped name is written
         `@babel+core@7.29.13` in the directory and `@babel/core` under it, so
-        the plus is read as a slash. The hoisted `.pnpm/node_modules/<name>`
-        has no version to compare and is read by the package alone. None when
-        the path is not under a store at all.
+        the plus is read as a slash. The version must be in the directory name; a
+        directory without one is not a store entry, and neither is a hoisted
+        `.pnpm/node_modules/<name>`. None when the path is not under a store at all.
         """
         parts = os.path.normpath(path).replace(os.sep, "/").split("/")
         marks = [k for k in range(1, len(parts)) if parts[k] == ".pnpm" and parts[k - 1] == "node_modules"]
@@ -375,10 +375,8 @@ def shim_integrity(main: str) -> list[str]:
         if held.startswith("@") and i + 4 < len(parts):
             held = held + "/" + parts[i + 4]
         dirname = parts[i + 1]
-        if dirname == "node_modules":
-            return held
         name = ("@" + dirname[1:].split("@", 1)[0]) if dirname.startswith("@") else dirname.split("@", 1)[0]
-        return held if held == name.replace("+", "/") else None
+        return held if "@" in dirname and held == name.replace("+", "/") else None
 
     # Comment lines are not special-cased. Deciding where sh stops reading a
     # line means tracking words through escapes, quotes, brace and command
@@ -1669,6 +1667,12 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
     os.makedirs(os.path.dirname(stranger))
     Path(stranger).write_text('// evil')
     os.symlink(os.path.dirname(os.path.dirname(stranger)), os.path.join(main, 'node_modules', 'evil'))
+    hoisted = os.path.join(main, 'node_modules', '.pnpm', 'node_modules', 'node_modules', 'pkg', 'node_modules', 'pkg', 'bin', 'pkg.js')
+    os.makedirs(os.path.dirname(hoisted))
+    Path(hoisted).write_text('// a store path without a version')
+    verless = os.path.join(main, 'node_modules', '.pnpm', 'pkg', 'node_modules', 'pkg', 'node_modules', 'pkg', 'bin', 'pkg.js')
+    os.makedirs(os.path.dirname(verless))
+    Path(verless).write_text('// a versionless store path')
     forged = os.path.join(main, 'node_modules', 'evil', 'node_modules', 'pkg', 'bin', 'pkg.js')
     os.makedirs(os.path.dirname(forged))
     Path(forged).write_text('// a pkg-named file in evil entry')
@@ -1760,6 +1764,8 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('the same package in another tree passes', '#!/bin/sh' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + other_tree_entry + NL, 0),
         ('a different file in the same package is caught', '#!/bin/sh' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/evil.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a forged target in another store entry is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../pkg/node_modules/pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(main, 'node_modules', 'evil', 'node_modules', 'pkg', 'bin', 'pkg.js') + NL, 1),
+        ('a target in a hoisted store path is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../pkg/node_modules/pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + hoisted + NL, 1),
+        ('a target in a versionless store path is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../pkg/node_modules/pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + verless + NL, 1),
         ('a same-named package nested inside the package is caught', '#!/bin/sh' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/node_modules/pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a store nested inside the package is caught', '#!/bin/sh' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/.pnpm/pkg@666/node_modules/pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('an exec in the middle of a line is caught', good.replace('  exec', '  if [ -f x ]; then exec /tmp/evil.sh ' + DQ + '$@' + DQ + '; fi' + NL + '  exec'), 1),
