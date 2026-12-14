@@ -240,16 +240,17 @@ class test_scope:
         assert comment_gate.check_diff(near).claims == ()
 
 class test_relocated_prose_and_the_skip_lane:
-    """#371: a line this diff merely MOVES is not a claim, and "nothing to judge" is a skip that has to be witnessed.
+    """#371: a diff that adds no comment line of its own skips LOUDLY, and only when a witness agrees.
 
     On master a mechanical rustfmt PR sat blocked on two refusals: a
     re-indented comment was judged as prose the PR wrote (and somebody else's
     sentence was asked for an anchor), and a test-file change with no comment
-    at all hit "zero comment lines scanned". The first is a scope error — the
-    module's contract is "added or modified" lines, and a moved line is
-    neither. The second was a zero-production guard, kept here in a narrower
-    form: the skip is allowed only when an independent re-count of the diff
-    also finds nothing, so a broken extractor still refuses.
+    at all hit "zero comment lines scanned". Only the second is fixed here:
+    the skip is allowed when an independent re-count of the diff also finds
+    nothing, so a broken extractor still refuses. The first is deliberately
+    NOT fixed — a moved line is still judged, because every cut of an
+    exemption let a claim carried away from its anchor pass (two rounds of
+    review, shape A). The tests below pin both halves.
     MUT:371-recount-refuses -- deleting the re-count's refusal arm reds
     test_zero_candidate_lines_refuses.
     """
@@ -370,17 +371,15 @@ class test_relocated_prose_and_the_skip_lane:
         report = comment_gate.check_diff(reindent)
         assert (not report.ok) and (report.skipped is None), (report.skipped, report.problems)
 
-    def test_the_witness_keeps_docstring_state_across_hunks_and_never_loses_its_floor(self):
-        """#398 round 7, two witness arms a mutation could remove with the suite still green.
+    def test_the_witness_keeps_docstring_state_across_hunks(self):
+        """#398 round 7: the docstring state must survive a hunk boundary, a predicate a mutation could remove with the suite still green.
 
-        (1) The docstring state must survive a hunk boundary: a block opened in
-        one hunk and still open in the next makes the later prose lines prose.
-        (2) A block the hunks open and never close must count at least one line:
-        without that floor the witness can answer 0 over a diff that plainly
-        carries comment text, and a broken walker would then be skipped instead
-        of refused.
+        A block opened in one hunk and still open in the next makes the later
+        prose lines prose; clearing the state at every @@ loses them. The
+        never-closed case needs no floor of its own — every line that OPENS a
+        block is a comment line the classifier sees — so the second fixture
+        pins that classification carries it, not a guard.
         MUT:398-witness-cross-hunk -- clearing the state at every @@ makes the first assertion 1 instead of 2.
-        MUT:398-witness-floor -- dropping the never-closed floor makes the second assertion 0 and reds the test.
         """
         NL = chr(10)
         q3 = chr(34) * 3
