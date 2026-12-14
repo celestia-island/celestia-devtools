@@ -289,6 +289,32 @@ def shim_integrity(main: str) -> list[str]:
             raw = os.path.join(here, raw)
         return os.path.normpath(raw)
 
+    def _word_text(line: str) -> str:
+        """The line as sh spells its words: backslashes and quote characters gone.
+
+        A backslash inside a word is a quoting character, not a character of the
+        word: sh reads r backslash m as rm and e backslash x e c as exec, and
+        quotes do the same, so e quote x quote ec is exec too. The scans read
+        this text to decide whether the line carries an exec or a verb, and the
+        shape test still reads the original, because a shim that spells its own
+        words with quotes does not look like what the generator writes.
+        """
+        out: list[str] = []
+        i = 0
+        while i < len(line):
+            ch = line[i]
+            if ch == chr(92) and i + 1 < len(line):
+                out.append(line[i + 1])
+                i += 2
+                continue
+            if ch == chr(39) or ch == chr(34):
+                i += 1
+                continue
+            out.append(ch)
+            i += 1
+        return "".join(out)
+
+
     def _store_package(path: str) -> str | None:
         """The package a store directory holds, read from its own name.
 
@@ -418,7 +444,7 @@ def shim_integrity(main: str) -> list[str]:
                 if pending:
                     joined_parts.append(pending)
                 joined = NL.join(joined_parts)
-                lines = [raw for raw in joined.split(NL) if exec_word.search(raw)]
+                lines = [raw for raw in joined.split(NL) if exec_word.search(_word_text(raw))]
 
                 body = joined[: joined.rstrip().rfind(target.group(0).rstrip(chr(13)))]
 
@@ -426,7 +452,7 @@ def shim_integrity(main: str) -> list[str]:
                     # The verb scan reads the same line state as the exec scan: a line that
                     # opens inside a string is not a comment at its first hash, and sh runs
                     # what follows it. Reading the stripped line here missed the verb half.
-                    code = line
+                    code = _word_text(line)
                     if not code:
                         continue
                     hit = never.search(code)
@@ -1654,7 +1680,7 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('a command substitution before a hash does not hide an exec', good_exec + NL + 'x=$(true)#;exec /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('an escaped separator before a hash does not hide a verb', good_exec + NL + 'x=1\\ #;/bin/rm -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a continuation joins the lines before the hash is read', good_exec + NL + 'x=1\\' + NL + '#;exec /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
-        ('a comment line ending in a backslash does not continue', good_exec + NL + '  # note ' + chr(92) + NL + '  exec /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a comment line ending in a backslash joins the next line and is reported', good_exec + NL + '  # note ' + chr(92) + NL + '  exec /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a leading hash inside a string opened on an earlier line is data', '#!/bin/sh' + NL + 'x=' + SQ + NL + "#'; exec /tmp/evil.sh " + DQ + '$@' + DQ + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a form feed before a hash does not hide an exec', good_exec + NL + '  ' + chr(12) + '#;exec /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a form feed before a hash does not hide a verb', good_exec + NL + '  ' + chr(12) + '#;/bin/rm -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
@@ -1677,6 +1703,9 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('a verb behind a double-quoted string from an earlier line is caught', '#!/bin/sh' + NL + 'x=' + DQ + NL + '#' + DQ + '; /bin/rm -f /tmp/victim' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a word split by a line continuation does not hide an exec', '#!/bin/sh' + NL + '  exe' + chr(92) + NL + 'c /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a word split by a line continuation does not hide a verb', '#!/bin/sh' + NL + '  r' + chr(92) + NL + 'm -f /tmp/victim' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a backslash inside a word does not hide an exec', '#!/bin/sh' + NL + '  e' + chr(92) + 'xec /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a backslash inside a word does not hide a verb', '#!/bin/sh' + NL + '  r' + chr(92) + 'm -' + chr(92) + 'f /tmp/victim' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('quotes inside a word spell the same word', '#!/bin/sh' + NL + '  e' + SQ + 'x' + SQ + 'ec /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
     ]
     for name, text, want in cases:
         Path(os.path.join(bindir, 'tool')).write_text(text)
