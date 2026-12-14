@@ -1106,28 +1106,44 @@ def split_diff_sections(diff: str) -> list[list[str]]:
     current: list[str] | None = None
 
     lines = diff.splitlines()
-    #: Lines still owed to the hunk body the last @@ header declared. A hunk
-    #: line always carries a one-character prefix, so inside the body a removed
-    #: line whose text starts with two dashes reads as --- and an added line
-    #: whose text starts with two pluses reads as +++; the pair is
-    #: indistinguishable from a GNU file header by shape alone, and cutting
-    #: there made both walkers drop the rest of the hunk (#398 round 11, S0).
-    #: The count the header declares is the only reliable boundary, so the body
-    #: is consumed by count and nothing inside it is ever read as a header.
-    owed = 0
+    #: Lines still owed to the hunk body the last @@ header declared, one counter
+    #: per side. A context line is a line of BOTH sides, so it pays down both;
+    #: summing the two declared counts double-counted it and the body never
+    #: ended, swallowing every later file on a diff that carries context
+    #: (#398 round 12, S0 — found by two lanes; the test fixtures were all -U0,
+    #: which is why the suite could not see it). A hunk line always carries a
+    #: one-character prefix, so inside the body a removed line whose text starts
+    #: with two dashes reads as --- and an added one as +++; the count the header
+    #: declares is the only reliable boundary, and nothing inside it is a header.
+    owed_old = 0
+    owed_new = 0
     #: True while the lines after a diff --git header are still that section's
     #: header (index/similarity/rename lines and its own ---/+++ labels); a GNU
     #: diff -ruN section has no diff --git line and starts at its --- label.
+    #: A hunk body line that reads as --- lands in the else arm, which zeroes the
+    #: counters only when the body is already exhausted, so it never opens a file.
     in_header = False
 
     for i, raw in enumerate(lines):
-        if owed > 0:
+        in_body = (owed_old > 0) or (owed_new > 0)
+
+        if in_body:
             starts = False
-            owed -= 1
+            prefix = raw[:1]
+
+            if prefix == " ":
+                owed_old -= 1
+                owed_new -= 1
+            elif prefix == "-":
+                owed_old -= 1
+            elif prefix == "+":
+                owed_new -= 1
+            else:
+                owed_old = owed_new = 0
         elif raw.startswith("diff --git "):
             starts = True
             in_header = True
-        elif raw.startswith("--- ") and ((i + 1) < len(lines)) and lines[i + 1].startswith("+++ "):
+        elif raw.startswith("--- "):
             starts = not in_header
         else:
             starts = False
@@ -1144,7 +1160,8 @@ def split_diff_sections(diff: str) -> list[list[str]]:
 
         if hunk:
             in_header = False
-            owed = int(hunk.group("old_count") or "1") + int(hunk.group("new_count") or "1")
+            owed_old = int(hunk.group("old_count") or "1")
+            owed_new = int(hunk.group("new_count") or "1")
 
     return sections
 

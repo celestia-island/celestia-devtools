@@ -570,14 +570,50 @@ class test_relocated_prose_and_the_skip_lane:
         MUT:398-noprefix-multi -- gating the bare diff --git arm on "not in a hunk" again makes this a skip and reds the test.
         """
         NL = chr(10)
-        unprefixed = NL.join(["diff --git src/app.ts src/app.ts", "--- src/app.ts", "+++ src/app.ts", "@@ -1 +1,2 @@", " base", "+// plain code", "diff --git tests/late_test.py tests/late_test.py", "--- tests/late_test.py", "+++ tests/late_test.py", "@@ -1 +1,2 @@", " base", "+# measured: this catches it", ""])
+        unprefixed = NL.join(["diff --git src/app.ts src/app.ts", "--- src/app.ts", "+++ src/app.ts", "@@ -0,0 +1 @@", "+// plain code", "diff --git tests/late_test.py tests/late_test.py", "--- tests/late_test.py", "+++ tests/late_test.py", "@@ -0,0 +1 @@", "+# measured: this catches it", ""])
         assert [new for _old, new in comment_gate.iter_diff_files(unprefixed)] == ["src/app.ts", "tests/late_test.py"]
         report = comment_gate.check_diff(unprefixed)
-        assert [(claim.path, claim.line) for claim in report.claims] == [("tests/late_test.py", 2)]
+        assert [(claim.path, claim.line) for claim in report.claims] == [("tests/late_test.py", 1)]
         assert (not report.ok) and (report.skipped is None)
         # a diff --git row quoted INSIDE added content carries the + prefix and is content
         quoted = NL.join(["diff --git a/tests/x.test.ts b/tests/x.test.ts", "--- a/tests/x.test.ts", "+++ b/tests/x.test.ts", "@@ -1,0 +1,2 @@", "+diff --git a/fake b/fake", "+// measured: real claim", ""])
         assert [new for _old, new in comment_gate.iter_diff_files(quoted)] == ["tests/x.test.ts"]
+
+    def test_a_context_bearing_diff_keeps_every_file(self):
+        """#398 round 12 S0 (three lanes): git's default -U3 diff carries context lines, and every fixture here was -U0.
+
+        A hunk header's two counts each INCLUDE the context lines, so summing
+        them over-counts the body by exactly that many; the body then never
+        ended, the next diff --git line was eaten as content, and a multi-file
+        diff collapsed to one section. The merge chain reads GitHub's -U3 diff,
+        so it skipped the whole gate where master refused. The body is now
+        consumed per side: a context line pays down both counts.
+        MUT:398-context-body -- summing the two counts again makes this a skip and reds the test.
+        """
+        NL = chr(10)
+        two_files = NL.join(["diff --git a/src/app.ts b/src/app.ts", "--- a/src/app.ts", "+++ b/src/app.ts", "@@ -1,3 +1,3 @@", " keep", "-old", "+new", " tail", "diff --git a/tests/test_x.py b/tests/test_x.py", "--- a/tests/test_x.py", "+++ b/tests/test_x.py", "@@ -1,0 +1,1 @@", "+# measured: this catches it", ""])
+        assert [new for _old, new in comment_gate.iter_diff_files(two_files)] == ["src/app.ts", "tests/test_x.py"]
+        report = comment_gate.check_diff(two_files)
+        assert [(claim_.path, claim_.line) for claim_ in report.claims] == [("tests/test_x.py", 1)]
+        assert (not report.ok) and (report.skipped is None)
+        # a claim added inside a context-bearing hunk is judged at its file line
+        inside = NL.join(["diff --git a/tests/test_x.py b/tests/test_x.py", "--- a/tests/test_x.py", "+++ b/tests/test_x.py", "@@ -1,3 +1,4 @@", " a", " b", "-c", "+c", "+ # measured: this catches it", " d", ""])
+        assert [(claim_.path, claim_.line) for claim_ in comment_gate.check_diff(inside).claims] == [("tests/test_x.py", 4)]
+
+    def test_a_no_newline_marker_inside_a_hunk_does_not_open_a_section(self):
+        """#398 round 12: the backslash marker annotates the line before it; it carries no hunk prefix and must not open a file.
+
+        git writes the marker after the last line of a side that lacks a trailing
+        newline. It has no one-character prefix, so it is not content; it must
+        not be read as a header either. The counters are only zeroed when the
+        body is already exhausted, so a marker mid-body leaves the file intact.
+        MUT:398-no-newline-marker -- making an unprefixed line open a section reds the test.
+        """
+        NL = chr(10)
+        marker = chr(92) + " No newline at end of file"
+        d = NL.join(["diff --git a/tests/test_x.py b/tests/test_x.py", "--- a/tests/test_x.py", "+++ b/tests/test_x.py", "@@ -1 +1 @@", "-old", marker, "+new", marker, "diff --git a/tests/y.py b/tests/y.py", "--- a/tests/y.py", "+++ b/tests/y.py", "@@ -1,0 +1,1 @@", "+# measured: y", ""])
+        assert [new for _old, new in comment_gate.iter_diff_files(d)] == ["tests/test_x.py", "tests/y.py"]
+        assert [(claim_.path, claim_.line) for claim_ in comment_gate.check_diff(d).claims] == [("tests/y.py", 1)]
 
     def test_a_hunk_body_is_consumed_by_count_so_a_header_shaped_pair_stays_content(self):
         """#398 round 11 S0: a modified line whose old text starts with two dashes and new text with two pluses reads as --- and +++.
