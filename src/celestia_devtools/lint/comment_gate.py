@@ -1099,15 +1099,28 @@ def iter_diff_files(diff: str) -> Iterator[tuple[str, str]]:
     itself contain `` b/``, so no left- or right-anchored split is right for
     every header (three rounds of #398 each found a shape the previous split
     got wrong). The ``--- a/<old>`` and ``+++ b/<new>`` lines that follow
-    are not ambiguous — each names exactly one path — so they are the
-    authority when present, and the ``diff --git`` split is only the fallback
-    for a header with no such lines (a mode-only change, a binary patch).
+    name exactly one path each and are the authority when present; the
+    ``diff --git`` split is only the fallback for a header with no such lines
+    (a mode-only change, a binary patch).
+
+    **Hunk state is what makes "the authority" true.** A patch's own content
+    is prefixed by one character, so a removed line whose text starts with
+    ``-- `` appears as ``--- …`` and an added line whose text starts with
+    ``++ `` appears as ``+++ …``. Reading those as file headers is not a
+    theoretical worry: measured on real ``git diff`` output, a deleted
+    ``--- measured: this catches it`` row inside a hunk was taken as the new
+    path, the merge chain then found no test file, and a master REFUSAL
+    became a green skip on a diff that adds a new unanchored claim. So the
+    walker tracks ``in_hunk``: it opens at ``@@``, closes at the next
+    ``diff --git``, and no line between ``@@`` and the next file boundary is
+    ever read as a header.
 
     A ``--- /dev/null`` (new file) or ``+++ /dev/null`` (deletion) yields the
     other side for both, so a caller never sees ``/dev/null`` as a path.
     """
     old = new = None
     old_label = new_label = None
+    in_hunk = False
 
     def flush() -> Iterator[tuple[str, str]]:
         o = old_label if old_label is not None else old
@@ -1129,6 +1142,16 @@ def iter_diff_files(diff: str) -> Iterator[tuple[str, str]]:
             yield from flush()
             old, new = paths
             old_label = new_label = None
+            in_hunk = False
+            continue
+
+        if _HUNK_HEADER.match(raw):
+            in_hunk = True
+            continue
+
+        if in_hunk:
+            # Inside a hunk every line is content (prefixed by one character);
+            # none of them is a header, however much it looks like one.
             continue
 
         if raw.startswith("--- "):

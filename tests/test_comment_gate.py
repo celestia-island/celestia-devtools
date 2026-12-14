@@ -373,19 +373,41 @@ class test_relocated_prose_and_the_skip_lane:
     def test_the_witness_sees_a_docstring_continuation(self):
         """#398 round 3 S1: the walker also judges docstring CONTINUATION lines, so the witness must too.
 
-        A hunk that adds one prose line inside an already-open docstring adds
-        no line the per-line classifier sees. An earlier witness answered 0
-        there while the walker judged 1, so a broken walker skipped where
-        master refused — the same family as the re-indent S0, one layer down.
-        The witness now carries the docstring state across hunks itself.
-        MUT:398-witness-docstring -- dropping the was_inside arm makes this 0 and reds the test.
+        A hunk that adds prose inside a docstring adds no line the per-line
+        classifier sees. An earlier witness answered 0 there while the walker
+        judged 1, so a broken walker skipped where master refused.
+
+        The fixture is a block that OPENS AND CLOSES inside the shown lines, so
+        the never-closed floor cannot be what makes the count non-zero: the
+        count above zero is the docstring-state arm itself. Round 5's mutation
+        lane proved that distinction was missing — the previous fixture used a
+        never-closed block, so the pin owned the floor and not the arm.
+        MUT:398-witness-docstring -- dropping the was_inside arm makes the first assertion 0 and reds the test.
         """
         q3 = chr(34) * 3
-        diff = "diff --git a/tests/x_test.py b/tests/x_test.py" + chr(10) + "--- a/tests/x_test.py" + chr(10) + "+++ b/tests/x_test.py" + chr(10) + "@@ -2,2 +2,3 @@" + chr(10) + "     prose one" + chr(10) + "+    measured: this catches the reload" + chr(10) + "     " + q3 + chr(10)
-        assert comment_gate._recount_added_comment_lines(diff) == 1
-        # the same line OUTSIDE any docstring is a code line and counts for nothing
-        bare = diff.replace("     " + q3 + chr(10), "     x = 1" + chr(10)).replace("     prose one" + chr(10), "")
-        assert comment_gate._recount_added_comment_lines(bare) == 0
+        NL = chr(10)
+        closed = NL.join(["diff --git a/tests/x_test.py b/tests/x_test.py", "--- a/tests/x_test.py", "+++ b/tests/x_test.py", "@@ -1,3 +1,5 @@", " def t():", "     " + q3 + "Doc.", "+    measured: this catches one", "+    measured: this catches two", "     " + q3, "     assert 1", ""])
+        assert comment_gate._recount_added_comment_lines(closed) == 2
+        # the same lines OUTSIDE any docstring are code and count for nothing
+        outside = NL.join(["diff --git a/tests/x_test.py b/tests/x_test.py", "--- a/tests/x_test.py", "+++ b/tests/x_test.py", "@@ -1,3 +1,5 @@", " def t():", "     x = 1", "+    y = 1", "+    z = 1", "     assert x", "     return x", ""])
+        assert comment_gate._recount_added_comment_lines(outside) == 0
+
+    def test_the_witness_does_not_let_removed_or_context_lines_carry_state(self):
+        """#398 round 5 S2: the witness's two line-class guards, each with its own observable effect.
+
+        A REMOVED line must not drive the docstring state (a removed opener
+        would make later plain code look like prose) and a CONTEXT line must
+        not be counted (it is not something this diff adds). Both mutations
+        leave the old fixture green; each changes one probe below.
+        MUT:398-witness-minus-state -- letting a removed line update the state makes the first probe 1 and reds the test.
+        MUT:398-witness-context-count -- dropping the plus-only guard makes the second probe 1 and reds the test.
+        """
+        NL = chr(10)
+        q3 = chr(34) * 3
+        minus_opens = NL.join(["diff --git a/tests/x_test.py b/tests/x_test.py", "--- a/tests/x_test.py", "+++ b/tests/x_test.py", "@@ -1,2 +1,2 @@", "-    " + q3 + "Doc.", "+    plain code 1", "     x = 1", "     y = 2", ""])
+        assert comment_gate._recount_added_comment_lines(minus_opens) == 0
+        context_comment = NL.join(["diff --git a/tests/a.test.ts b/tests/a.test.ts", "--- a/tests/a.test.ts", "+++ b/tests/a.test.ts", "@@ -1,2 +1,2 @@", "-// measured: gone", " // measured: kept context", " expect(1).toBe(1);", ""])
+        assert comment_gate._recount_added_comment_lines(context_comment) == 0
 
     def test_the_witness_ignores_removed_lines(self):
         """#398 round 4: a removal is not an addition.
@@ -512,6 +534,24 @@ class test_relocated_prose_and_the_skip_lane:
         assert [new for _old, new in comment_gate.iter_diff_files(diff)] == ["tests/my b/plain.txt"]
         report = comment_gate.check_diff(diff)
         assert [(claim.path, claim.line) for claim in report.claims] == [("tests/my b/plain.txt", 1)]
+
+    def test_a_hunk_line_shaped_like_a_header_is_not_a_header(self):
+        """#398 round 5 S0: inside a hunk every line is content, prefixed by one character.
+
+        A removed line whose text starts with two dashes arrives as --- and an
+        added line whose text starts with two pluses arrives as +++. Reading
+        those as file headers is reachable on real git output (measured: a
+        deleted "--- measured: this catches it" row), and it made the merge
+        chain find no test file while master refused a new unanchored claim.
+        MUT:398-hunk-state -- dropping the in_hunk guard in iter_diff_files makes both assertions fail.
+        """
+        NL = chr(10)
+        plus_shaped = NL.join(["diff --git a/tests/x.test.ts b/tests/x.test.ts", "index 1..2 100644", "--- a/tests/x.test.ts", "+++ b/tests/x.test.ts", "@@ -1 +1,3 @@", " expect(1).toBe(1);", "+++ shifted marker", "+// measured: a new unanchored claim", ""])
+        assert [new for _old, new in comment_gate.iter_diff_files(plus_shaped)] == ["tests/x.test.ts"]
+        report = comment_gate.check_diff(plus_shaped)
+        assert [(claim.path, claim.line) for claim in report.claims] == [("tests/x.test.ts", 3)]
+        minus_shaped = NL.join(["diff --git a/tests/y_test.sql b/tests/y_test.sql", "deleted file mode 100644", "--- a/tests/y_test.sql", "+++ /dev/null", "@@ -1,2 +0,0 @@", "--- measured: this catches it", "-select 1;", ""])
+        assert [new for _old, new in comment_gate.iter_diff_files(minus_shaped)] == ["tests/y_test.sql"]
 
     def test_a_deletion_never_surfaces_dev_null_as_a_path(self):
         """#398 round 4 S3: --- /dev/null and +++ /dev/null are markers, not paths.
