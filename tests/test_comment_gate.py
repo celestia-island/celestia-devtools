@@ -579,6 +579,23 @@ class test_relocated_prose_and_the_skip_lane:
         quoted = NL.join(["diff --git a/tests/x.test.ts b/tests/x.test.ts", "--- a/tests/x.test.ts", "+++ b/tests/x.test.ts", "@@ -1,0 +1,2 @@", "+diff --git a/fake b/fake", "+// measured: real claim", ""])
         assert [new for _old, new in comment_gate.iter_diff_files(quoted)] == ["tests/x.test.ts"]
 
+    def test_the_file_lane_splits_on_lf_too(self):
+        """#398 round 15 S2: the --file corpus lane reads a file with the same line semantics as the diff.
+
+        A form feed inside a test file shifted every line number after it under
+        str.splitlines(), so the anchor window was measured against the wrong
+        lines. The lane now splits on LF alone, like the diff and the git-read
+        file text: the form-feed line is ONE line, so a claim on the line after
+        it keeps its real number.
+        MUT:398-file-lane-lf -- going back to str.splitlines() shifts the claim to line 4 and reds the test.
+        """
+        FF = chr(12)
+        NL = chr(10)
+        text = NL.join(["# MUT:anchor", "x" + FF + "y", "# measured: a claim two lines below its anchor", ""])
+        claims, hits = comment_gate.scan_file("tests/x_test.py", text)
+        assert hits == 1, hits
+        assert [claim.line for claim in claims] == [3], [claim.line for claim in claims]
+
     def test_a_gnu_label_with_a_timestamp_names_its_path(self):
         """#398 round 15 S2: a GNU diff -ruN label carries a TAB and a timestamp; the path ends at the first TAB.
 
