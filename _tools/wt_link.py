@@ -401,25 +401,20 @@ def shim_integrity(main: str) -> list[str]:
                     problems.append("SHIM-INTEGRITY " + rel + ": its cmd-shim-target line names " + want + ", which resolves to " + want_real + " outside the pnpm store")
                     continue
                 exec_word = re.compile(r"(?<![\w./$-])exec(?![\w-])")
-                # A comment ends at the physical line, so a backslash inside one
-                # does not continue it: a comment line ending in a backslash
-                # followed by an exec line runs that exec. Joining first would make
-                # the two one comment and hide it, so only a line that is not a
-                # comment takes part in a join.
+                # A backslash at the end of a line joins it to the next with
+                # nothing in between: sh deletes both, so a word split across the
+                # join is one word, and reading the halves as separate words would
+                # hide an exec told over two lines.
                 joined_parts: list[str] = []
                 pending = ""
                 for raw in text.split(NL):
-                    if raw.lstrip(" " + chr(9)).startswith("#"):
-                        joined_parts.append(pending + raw)
-                        pending = ""
-                        continue
                     if pending:
                         raw = pending + raw
+                        pending = ""
                     if raw.endswith(chr(92)):
-                        pending = raw[:-1] + " "
+                        pending = raw[:-1]
                     else:
                         joined_parts.append(raw)
-                        pending = ""
                 if pending:
                     joined_parts.append(pending)
                 joined = NL.join(joined_parts)
@@ -1680,6 +1675,8 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('a comment that names an exec is reported, the cost of never skipping', good_exec + NL + '  # the generator does not exec here' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a verb behind a string opened on an earlier line is caught', '#!/bin/sh' + NL + 'x=' + SQ + NL + '#' + SQ + '; /bin/rm -f /tmp/victim' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a verb behind a double-quoted string from an earlier line is caught', '#!/bin/sh' + NL + 'x=' + DQ + NL + '#' + DQ + '; /bin/rm -f /tmp/victim' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a word split by a line continuation does not hide an exec', '#!/bin/sh' + NL + '  exe' + chr(92) + NL + 'c /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a word split by a line continuation does not hide a verb', '#!/bin/sh' + NL + '  r' + chr(92) + NL + 'm -f /tmp/victim' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
     ]
     for name, text, want in cases:
         Path(os.path.join(bindir, 'tool')).write_text(text)
