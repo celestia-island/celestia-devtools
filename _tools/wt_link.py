@@ -67,7 +67,7 @@ Modes
                       ``--strict`` upgrades. Only ``verify`` reports these:
                       wt_new's creation step and a manual call; ``sweep`` and
                       the post-checkout hook link caches and never verify.
-  selftest            offline assertions on a throwaway fixture (169; the
+  selftest            offline assertions on a throwaway fixture (177; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
@@ -322,7 +322,7 @@ def shim_integrity(main: str) -> list[str]:
             if m is None:
                 break
             text = text[:m.start()] + m.group(1) + text[m.end():]
-        return text.replace("$@", "")
+        return re.sub(r"\$[@0-9*-]", "", text)
 
 
     def _store_package(path: str) -> str | None:
@@ -1782,6 +1782,11 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('an alternate value spelling exec is still an exec', '#!/bin/sh\n' + '\nx=1\n  ${x:+exec} /tmp/evil.sh "$@"' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a positional reference before exec is not a word boundary', '#!/bin/sh\n' + '\nset --\n  $@exec /tmp/evil.sh "$@"' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
         ('an alternate value spelling a verb is still a verb', '#!/bin/sh\n' + '\n  ${PATH:+rm} -f /tmp/victim' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a positional reference before exec is read as exec', '#!/bin/sh\n' + '\nset --\n  $1exec /tmp/evil.sh' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('the shell option word before exec is read as exec', '#!/bin/sh\n' + '\n  $-exec /tmp/evil.sh' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a positional reference before a verb is still a verb', '#!/bin/sh\n' + '\nset --\n  $1rm -f /tmp/victim' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('the shell option word before a verb is still a verb', '#!/bin/sh\n' + '\n  $-rm -f /tmp/victim' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('an alternate value on the positional parameter is read as exec', '#!/bin/sh\n' + '\nset --\n  ${@+exec} /tmp/evil.sh' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
     ]
     for name, text, want in cases:
         Path(os.path.join(bindir, 'tool')).write_text(text)
