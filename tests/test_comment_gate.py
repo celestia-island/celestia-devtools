@@ -535,6 +535,24 @@ class test_relocated_prose_and_the_skip_lane:
         report = comment_gate.check_diff(diff)
         assert [(claim.path, claim.line) for claim in report.claims] == [("tests/my b/plain.txt", 1)]
 
+    def test_a_content_free_rename_names_its_path(self):
+        """#398 round 6 S2: a 100% rename has no ---/+++ lines, so git spells its paths on rename from/to.
+
+        Without those lines the diff --git fallback split the bare new word at
+        its rightmost " b/" and the merge chain announced "no test-file
+        changes" over a diff that moved a test file into a path containing
+        " b/". Each rename line names exactly one path and is unambiguous.
+        MUT:398-rename-lines -- dropping the rename from/to arms makes the path README.md and reds the test.
+        """
+        NL = chr(10)
+        pure = NL.join(["diff --git a/src/fixture_thing.ts b/tests/my b/README.md", "similarity index 100%", "rename from src/fixture_thing.ts", "rename to tests/my b/README.md", ""])
+        assert [new for _old, new in comment_gate.iter_diff_files(pure)] == ["tests/my b/README.md"]
+        assert comment_gate._diff_new_paths(pure) == ["tests/my b/README.md"]
+        with_hunks = NL.join(["diff --git a/tests/old name.py b/tests/my b/new_test.py", "similarity index 95%", "rename from tests/old name.py", "rename to tests/my b/new_test.py", "--- a/tests/old name.py", "+++ b/tests/my b/new_test.py", "@@ -1,0 +1,1 @@", "+# measured: this catches it", ""])
+        assert [new for _old, new in comment_gate.iter_diff_files(with_hunks)] == ["tests/my b/new_test.py"]
+        report = comment_gate.check_diff(with_hunks)
+        assert [(claim.path, claim.line) for claim in report.claims] == [("tests/my b/new_test.py", 1)]
+
     def test_a_hunk_line_shaped_like_a_header_is_not_a_header(self):
         """#398 round 5 S0: inside a hunk every line is content, prefixed by one character.
 

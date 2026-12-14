@@ -1154,6 +1154,20 @@ def iter_diff_files(diff: str) -> Iterator[tuple[str, str]]:
             # none of them is a header, however much it looks like one.
             continue
 
+        # A pure rename (similarity 100%) has NO ---/+++ lines and no hunks: git
+        # spells its paths on its own two lines, each naming exactly one path.
+        # Without them the diff --git fallback splits a bare rename at the
+        # rightmost " b/", so a rename into such a path reported no test file
+        # and the merge chain announced "no test-file changes" over a diff that
+        # moved a test file (#398 round 6, S2).
+        if raw.startswith("rename from "):
+            old_label = _unquote_path(raw[12:].rstrip(chr(9)))
+            continue
+
+        if raw.startswith("rename to "):
+            new_label = _unquote_path(raw[10:].rstrip(chr(9)))
+            continue
+
         if raw.startswith("--- "):
             old_label = _unquote_path(raw[4:].rstrip(chr(9)))
             continue
