@@ -1445,6 +1445,20 @@ def check_diff(diff: str, *, root: str | Path | None = None, rev: str | None = N
     if any(line.startswith("@@@ ") or line.startswith("diff --cc ") or line.startswith("diff --combined ") for line in diff.split(chr(10))):
         problems.append("this is a combined (merge) diff - the gate reads two-way diffs only and refuses rather than guess at a multi-parent hunk")
 
+    # A test file can change in a way the diff never prints: a binary file, or a
+    # path marked -diff / binary by a .gitattributes edit. Both roads then count
+    # zero visible lines and agree, and the skip would call it 'nothing to judge'
+    # when the content that changed could carry a claim (#398 round 18, S0).
+    for section in split_diff_sections(diff):
+        _old_path, new_path = _section_paths(section)
+
+        if (new_path is None) or (not is_test_path(new_path)):
+            continue
+
+        if any(line.startswith(chr(66) + 'inary files ') or line.startswith(chr(71) + 'IT binary patch') for line in section):
+            problems.append(f'{new_path}: a test file changed in a way the diff does not print (binary, or a -diff attribute) - the gate cannot judge it; refusing')
+            break
+
     skipped: str | None = None
 
     if scanned == 0:

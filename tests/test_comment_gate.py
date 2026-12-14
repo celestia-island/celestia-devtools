@@ -579,6 +579,23 @@ class test_relocated_prose_and_the_skip_lane:
         quoted = NL.join(["diff --git a/tests/x.test.ts b/tests/x.test.ts", "--- a/tests/x.test.ts", "+++ b/tests/x.test.ts", "@@ -1,0 +1,2 @@", "+diff --git a/fake b/fake", "+// measured: real claim", ""])
         assert [new for _old, new in comment_gate.iter_diff_files(quoted)] == ["tests/x.test.ts"]
 
+    def test_a_test_file_changed_unprintably_is_refused_not_skipped(self):
+        """#398 round 18 S0: a test file can change in a way the diff never prints (binary, or a -diff attribute).
+
+        Both roads then count zero visible lines and agree, and the skip would
+        call it "nothing to judge" when the hidden content could carry a claim.
+        A test-path section carrying a binary marker is refused.
+        MUT:398-binary-test -- dropping the binary guard turns this into a skip and reds the test.
+        """
+        NL = chr(10)
+        hidden = NL.join(["diff --git a/.gitattributes b/.gitattributes", "new file mode 100644", "--- /dev/null", "+++ b/.gitattributes", "@@ -0,0 +1,1 @@", "+tests/rendered_test.py -diff", "diff --git a/tests/rendered_test.py b/tests/rendered_test.py", "index 1..2 100644", "--- a/tests/rendered_test.py", "+++ b/tests/rendered_test.py", "Binary files a/tests/rendered_test.py and b/tests/rendered_test.py differ", ""])
+        report = comment_gate.check_diff(hidden)
+        assert (not report.ok) and (report.skipped is None)
+        assert any("cannot judge" in problem for problem in report.problems), report.problems
+        # a content-free rename into a test path is NOT hidden content: it still skips
+        pure = NL.join(["diff --git a/src/f.ts b/tests/my b/R.md", "similarity index 100%", "rename from src/f.ts", "rename to tests/my b/R.md", ""])
+        assert comment_gate.check_diff(pure).skipped is not None
+
     def test_a_combined_merge_diff_is_refused_not_skipped(self):
         """#398 round 17 S0: a combined diff spells its hunks with @@@ and prefixes a line per parent.
 
