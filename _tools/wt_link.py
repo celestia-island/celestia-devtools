@@ -339,8 +339,6 @@ def shim_integrity(main: str) -> list[str]:
             return os.path.samefile(a, b)
         except OSError:
             return False
-    dq = chr(34)
-    sq = chr(39)
     NL = chr(10)
     target_re = re.compile(r"^# cmd-shim-target=(.*)$", re.M)
 
