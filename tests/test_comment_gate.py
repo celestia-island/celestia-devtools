@@ -370,6 +370,23 @@ class test_relocated_prose_and_the_skip_lane:
         report = comment_gate.check_diff(reindent)
         assert (not report.ok) and (report.skipped is None), (report.skipped, report.problems)
 
+    def test_the_witness_sees_a_docstring_continuation(self):
+        """#398 round 3 S1: the walker also judges docstring CONTINUATION lines, so the witness must too.
+
+        A hunk that adds one prose line inside an already-open docstring adds
+        no line the per-line classifier sees. An earlier witness answered 0
+        there while the walker judged 1, so a broken walker skipped where
+        master refused — the same family as the re-indent S0, one layer down.
+        The witness now carries the docstring state across hunks itself.
+        MUT:398-witness-docstring -- dropping the was_inside arm makes this 0 and reds the test.
+        """
+        q3 = chr(34) * 3
+        diff = ("diff --git a/tests/x_test.py b/tests/x_test.py" + chr(10) + "--- a/tests/x_test.py" + chr(10) + "+++ b/tests/x_test.py" + chr(10) + "@@ -2,2 +2,3 @@" + chr(10) + "     prose one" + chr(10) + "+    measured: this catches the reload" + chr(10) + "     " + q3 + chr(10))
+        assert comment_gate._recount_added_comment_lines(diff) == 1
+        # the same line OUTSIDE any docstring is a code line and counts for nothing
+        bare = diff.replace("     " + q3 + chr(10), "     x = 1" + chr(10)).replace("     prose one" + chr(10), "")
+        assert comment_gate._recount_added_comment_lines(bare) == 0
+
     def test_the_recount_is_order_free(self):
         """#398 round 1 S1 / round 2 S1: git lists a moved block's additions before its removals, so a count that decides while walking disagrees with the walker.
 

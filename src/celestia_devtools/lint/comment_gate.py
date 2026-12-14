@@ -1215,31 +1215,40 @@ def _collect_diff(workspace: str | Path, base: str | None, rev_range: str | None
     return probe.stdout, []
 
 def _recount_added_comment_lines(diff: str) -> int:
-    """An independent re-count of the comment lines this diff ADDS to test files.
+    """A second opinion on how many comment lines this diff adds to test files.
 
-    Deliberately dumb: the raw patch walked once, with no hunk geometry, no
-    sections, no docstring state and none of the walker's bookkeeping. Every
-    ``+`` line of a test file counts when ``comment_body`` sees a comment in
-    its content — every one, moved or not, because that is exactly the set the
-    walker judges. An earlier cut subtracted lines whose text the same file had
-    lost (a leftover of the relocation rule this PR dropped), and on a
-    re-indent-only diff that made the witness blind: the re-count said 0 while
-    the walker judged seven, so a BROKEN walker skipped where master refused
-    (#398 round 3 S0, measured on chest #3020). The witness has one job — to
-    disagree when the walker misses a line — and it cannot do it while applying
-    a rule of its own.
+    The walker is handed the WHOLE new-side text of each file (read from git)
+    so it can place every line relative to the file's docstring blocks, and
+    that injection — with the section geometry and window arithmetic built on
+    it — is where its count can silently come out zero. This re-derives the
+    count WITHOUT the file text: the raw patch walked once, every ``+`` line
+    of a test file counted when the per-line classifier sees a comment in it OR
+    when the line sits inside a docstring block the hunks themselves open.
 
-    What it is independent OF is the point: ``scan_diff`` produces
-    ``scanned_lines`` through a long state machine, and the one failure that
-    matters is that number silently coming out zero. This re-derives it by a
-    road that does not go through the walker. What it SHARES is stated rather
-    than hidden — the per-line classifier (``comment_body``) and
-    ``is_test_path``, each pinned on its own (``test_comment_forms_are_seen``,
-    ``test_test_paths``). It therefore witnesses a broken walker; a broken
-    opener pattern is those tests' job, not this one's.
+    What it shares is stated, not hidden: the classifier (``comment_body``),
+    the docstring state transition (``_doc_state``) and ``is_test_path``, each
+    pinned on its own. A broken opener pattern blinds both roads together, and
+    that is the vocabulary tests' job. What it does NOT share is the walk: the
+    contents injection, the sectioning and the anchor window are not on this
+    road, so a walker that drops a line because of any of them is seen here.
+
+    A block the hunks open and never close is counted as one line at least:
+    the hunks cannot place it, and "not zero" is the honest answer when the
+    alternative is vouching for a zero the road could not compute.
+
+    Earlier witnesses were wrong in both directions that matter: one applied a
+    relocation rule of its own (round 3 S0 — a re-indent-only diff recounted 0
+    while the walker judged seven, so a broken walker skipped), and one counted
+    only what the per-line classifier sees (round 3 S1 — a docstring
+    continuation the walker judges went unseen). This one has no rule of its
+    own: it counts what the walker counts, by the walker's own per-line rules,
+    without the file text.
     """
     path: str | None = None
     in_hunk = False
+    #: Per file, the docstring state carried ACROSS hunks (a block opened in one
+    #: hunk and closed in a later one is the ordinary shape).
+    state: dict[str, tuple[str, str]] = {}
     total = 0
 
     for raw in diff.splitlines():
@@ -1264,11 +1273,27 @@ def _recount_added_comment_lines(diff: str) -> int:
 
         prefix, body = raw[:1], raw[1:]
 
-        if (path is None) or (prefix != "+") or not is_test_path(path):
+        if (path is None) or (prefix not in ("+", " ", "-")) or not is_test_path(path):
             continue
 
-        if comment_body(_content(body)) is not None:
+        if prefix == "-":
+            continue
+
+        content = _content(body)
+        opened, quote = state.get(path, ("", ""))
+        was_inside = bool(opened)
+        opened, quote = _doc_state(content, opened, quote)
+        state[path] = (opened, quote)
+
+        if prefix != "+":
+            continue
+
+        if (comment_body(content) is not None) or was_inside:
             total += 1
+
+    for opened, _quote in state.values():
+        if opened:
+            total = max(total, 1)
 
     return total
 
