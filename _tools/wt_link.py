@@ -316,25 +316,18 @@ def shim_integrity(main: str) -> list[str]:
         return held if held == name.replace("+", "/") else None
 
     def _strip_comment(line: str) -> str:
-        """The code part of a line: a # that starts a word begins a comment.
+        """The code part of a line: only a line whose first word is # is a comment.
 
-        sh reads # as a comment only at the start of a word. Mid-word it is
-        data: x=1#;exec ... runs the exec, so cutting at that # would hide it
-        from both the exec scan and the verb scan. A # inside quotes is data
-        as well.
+        sh reads # as a comment at the start of a word, and deciding that
+        would mean tracking words through escapes, line continuations and
+        $( ), $(( )) and ${ } nesting. Getting it most of the way right leaves
+        x=1\\ #;exec ... reading as a comment while sh runs the exec. So a line
+        is a comment only when its first non-blank character is #, and a #
+        anywhere else stays data. Over this workspace that reads 205 lines
+        carrying a mid-line # and none of them also carries a verb or an exec.
         """
-        q: str | None = None
-        for i, ch in enumerate(line):
-            if q is not None:
-                if ch == q:
-                    q = None
-            elif ch == chr(34) or ch == chr(39):
-                q = ch
-            elif ch == "#":
-                if i == 0 or line[i - 1] in " \t;|&()":
-                    return line[:i]
-        return line
-
+        stripped = line.lstrip()
+        return "" if stripped.startswith("#") else line
     def _same_bytes(a: str, b: str) -> bool:
         """Whether two paths name the same file on disk, whatever symlinks spell them.
 
@@ -415,7 +408,12 @@ def shim_integrity(main: str) -> list[str]:
                 if os.path.exists(want_real) and os.sep + ".pnpm" + os.sep not in want_real + os.sep:
                     problems.append("SHIM-INTEGRITY " + rel + ": its cmd-shim-target line names " + want + ", which resolves to " + want_real + " outside the pnpm store")
                     continue
-                body = text[: text.rstrip().rfind(target.group(0))]
+                exec_word = re.compile(r"(?<![\w./$-])exec(?![\w-])")
+                joined = text.replace(chr(92) + NL, " ")
+                lines = [raw for raw in joined.split(NL) if exec_word.search(_strip_comment(raw))]
+
+                body = joined[: joined.rstrip().rfind(target.group(0))]
+
                 for n, line in enumerate(body.split(NL), 1):
                     stripped = line.strip()
                     if not stripped or stripped.startswith("#"):
@@ -425,7 +423,6 @@ def shim_integrity(main: str) -> list[str]:
                     if hit:
                         problems.append("SHIM-INTEGRITY " + rel + ": line " + str(n) + " runs " + hit.group(1) + "; a package shim never does (" + stripped[:60] + ")")
                         break
-                exec_word = re.compile(r"(?<![\w./$-])exec(?![\w-])")
                 # Each exec line is held to the generator shape as a whole. The forms
                 # were measured over 2165 real shims in this workspace: exec, an
                 # optional interpreter (node, node.exe, or a quoted $basedir/node),
@@ -443,7 +440,10 @@ def shim_integrity(main: str) -> list[str]:
                     r"^exec(?: +(?:node(?:\.exe)?|[\"\']\$basedir(?:_win)?/node(?:\.exe)?[\"\'])?)?"
                     r" +[\"']([^\"']+)[\"']"
                     r"(?: +[\"']\$@[\"'])? *$")
-                lines = [raw for raw in text.split(NL) if exec_word.search(_strip_comment(raw))]
+                # A trailing backslash joins the next physical line, so the join
+                # happens before anything is read: a line ending in \ followed by
+                # #;exec ... is one line to sh, and splitting it first would make
+                # the second half look like a comment.
                 if not lines:
                     problems.append("SHIM-INTEGRITY " + rel + ": a shim that execs nothing")
                 for line in lines:
@@ -1640,6 +1640,10 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('a hash mid-word does not hide a verb', good_exec + NL + 'x=1#;/bin/rm -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a hash at word start is a comment', good_exec + NL + '  # exec /tmp/evil.sh' + NL + '# cmd-shim-target=' + T + NL, 0),
         ('the generator parameter expansion with a hash passes', good_exec + NL + '  rest=${rest#*:}' + NL + '# cmd-shim-target=' + T + NL, 0),
+        ('an escaped separator before a hash does not hide an exec', good_exec + NL + 'x=1\\ #;exec /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a command substitution before a hash does not hide an exec', good_exec + NL + 'x=$(true)#;exec /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('an escaped separator before a hash does not hide a verb', good_exec + NL + 'x=1\\ #;/bin/rm -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a continuation joins the lines before the hash is read', good_exec + NL + 'x=1\\' + NL + '#;exec /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
     ]
     for name, text, want in cases:
         Path(os.path.join(bindir, 'tool')).write_text(text)
