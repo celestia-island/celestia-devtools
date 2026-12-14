@@ -580,7 +580,7 @@ class test_relocated_prose_and_the_skip_lane:
         assert [new for _old, new in comment_gate.iter_diff_files(quoted)] == ["tests/x.test.ts"]
 
     def test_a_test_file_changed_unprintably_is_refused_not_skipped(self):
-        """#398 round 18 S0: a test file can change in a way the diff never prints (binary, or a -diff attribute).
+        """#398 round 18 S0: a test file can change in a way the diff never prints (binary, or a -diff attribute). MUT:398-binary-test
 
         Both roads then count zero visible lines and agree, and the skip would
         call it "nothing to judge" when the hidden content could carry a claim.
