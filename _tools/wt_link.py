@@ -345,7 +345,6 @@ def shim_integrity(main: str) -> list[str]:
     dq = chr(34)
     sq = chr(39)
     NL = chr(10)
-    exec_line = re.compile(r"^\s*exec\s[^\n]*", re.M)
     target_re = re.compile(r"^# cmd-shim-target=(.*)$", re.M)
 
     # A verb is a finding wherever it appears as a word: at the start, after
@@ -356,30 +355,6 @@ def shim_integrity(main: str) -> list[str]:
         r"(?:^|[\s;|&()=>" + _Q + r"])(?:[^\s;|&()" + _Q + r"]*/)?"
         r"(rm|mv|cp|ln|curl|wget|eval|python3?|perl|chmod|chown|tee|unlink|dd|install|sudo)"
         r"(?![\w-])")
-
-    def _tokens(line: str) -> list[str]:
-        toks: list[str] = []
-        cur = ""
-        q: str | None = None
-        for ch in line:
-            if q:
-                if ch == q:
-                    q = None
-                    toks.append(cur)
-                    cur = ""
-                else:
-                    cur += ch
-            elif ch in (dq, sq):
-                q = ch
-            elif ch.isspace():
-                if cur:
-                    toks.append(cur)
-                    cur = ""
-            else:
-                cur += ch
-        if cur:
-            toks.append(cur)
-        return toks
 
     for root, dirs, files in os.walk(main):
         depth = root.rstrip(os.sep).count(os.sep) - main_depth
@@ -446,17 +421,6 @@ def shim_integrity(main: str) -> list[str]:
                     if hit:
                         problems.append("SHIM-INTEGRITY " + rel + ": line " + str(n) + " runs " + hit.group(1) + "; a package shim never does (" + stripped[:60] + ")")
                         break
-                # Each exec line is held to the generator's shape as a whole. The
-                # five shapes were measured over 2160 real shims in this
-                # workspace: exec, an optional interpreter (node, node.exe, or a
-                # quoted $basedir/node), one quoted path, and the argument list.
-                # Anything else is not something the generator wrote, so the
-                # line is refused without being parsed: a second command, a flag
-                # carrying a payload, an extra token, a redirect, an exec after
-                # "then". Reading it as shell to tell those apart is what the
-                # earlier cuts got wrong, each time on the next spelling.
-                _Q2 = chr(34) + chr(39)  # the two quote characters for the exec shape
-
                 exec_word = re.compile(r"(?<![\w./$-])exec(?![\w-])")
                 # Each exec line is held to the generator shape as a whole. The forms
                 # were measured over 2165 real shims in this workspace: exec, an
@@ -1584,7 +1548,8 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
     Path(entry).write_text('// entry')
     os.symlink(real, os.path.join(main, 'node_modules', 'pkg'))
     T = entry
-    good = '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL
+    good_exec = '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ
+    good = good_exec + NL + '# cmd-shim-target=' + T + NL
     shaped = ('#!/bin/sh' + NL + '  basedir=$(run_helper printf ' + DQ + '%s\\n' + DQ + ' ' + DQ + '$link' + DQ + ' | run_helper sed -e ' + DQ + 's#/[^/]*$##' + DQ + ')' + NL
               + '  if [ -x ' + DQ + '$basedir/node' + DQ + ' ]; then' + NL + '    exec ' + DQ + '$basedir/node' + DQ + '  ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL
               + '  else' + NL + '    exec node  ' + DQ + '$basedir_win/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '  fi' + NL + '# cmd-shim-target=' + T + NL)
@@ -1651,8 +1616,8 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('the same package in another tree passes', '#!/bin/sh' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + other_tree_entry + NL, 0),
         ('an exec in the middle of a line is caught', good.replace('  exec', '  if [ -f x ]; then exec /tmp/evil.sh ' + DQ + '$@' + DQ + '; fi' + NL + '  exec'), 1),
         ('a copy planted under another store entry is caught', '#!/bin/sh' + NL + '  exec node ' + DQ + plant + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
-        ('a second command after a valid exec is caught', good.rstrip(NL) + ' ; sh /tmp/evil.sh' + NL + '# cmd-shim-target=' + T + NL, 1),
-        ('a valid exec then another exec is caught', good.rstrip(NL) + ' ; exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a second command after a valid exec is caught', good_exec + ' ; sh /tmp/evil.sh' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a valid exec then another exec is caught', good_exec + ' ; exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a payload carried by an interpreter flag with the entry last is caught', '#!/bin/sh' + NL + '  exec sh -c ' + SQ + '/tmp/evil.sh' + SQ + ' node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('an exec word inside a longer name is not an exec', '#!/bin/sh' + NL + '  my_exec=1' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 0),
         ('an exec word inside a comment is not an exec', '#!/bin/sh' + NL + '  # the generator does not exec here' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 0),
