@@ -336,21 +336,35 @@ def shim_integrity(main: str) -> list[str]:
     def _unclosed_quote(text: str) -> list[bool]:
         """For each physical line, whether it starts inside a string.
 
-        Counts the quotes per line and carries the open one forward, which is
-        enough to know that a leading # on a continuation line is data. It
-        does not model backslash escapes, so a line whose quotes are unbalanced
-        only by an escaped quote reads as opening a string.
+        sh stops scanning a line at a comment and a backslash escapes the next
+        character outside single quotes, so both are modelled: a quote in a
+        comment opens nothing, and an escaped quote closes nothing. Without
+        them a comment carrying an odd apostrophe, or a double-quoted string
+        holding an escaped quote, carries the wrong state forward and the next
+        line reads as a comment while sh runs it.
         """
         out: list[bool] = []
         q: str | None = None
         for raw in text.split(chr(10)):
             out.append(q is not None)
-            for ch in raw:
+            if q is None and raw.lstrip(" " + chr(9)).startswith("#"):
+                continue
+            i = 0
+            while i < len(raw):
+                ch = raw[i]
                 if q is not None:
-                    if ch == q:
+                    if q == chr(39):
+                        if ch == q:
+                            q = None
+                    elif ch == chr(92):
+                        i += 1
+                    elif ch == q:
                         q = None
+                elif ch == chr(92):
+                    i += 1
                 elif ch == chr(34) or ch == chr(39):
                     q = ch
+                i += 1
         return out
 
 
@@ -1706,6 +1720,9 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('a tab before a hash is a comment', good_exec + NL + '  \t#;exec /tmp/evil.sh ' + DQ + '\$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 0),
         ('a byte order mark before a hash does not hide an exec', good_exec + NL + '  ' + chr(0xFEFF) + '#;exec /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a byte order mark before a hash does not hide a verb', good_exec + NL + '  ' + chr(0xFEFF) + '#;/bin/rm -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('an escaped quote inside a string does not hide an exec', '#!/bin/sh' + NL + '  p=' + DQ + 'q' + chr(92) + DQ + NL + '  #' + DQ + '; exec /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('an apostrophe inside a comment does not open a string', '#!/bin/sh' + NL + '  # shim' + SQ + 's note' + NL + '  x=' + DQ + NL + '  y=' + SQ + NL + '  #' + DQ + '; exec /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a comment that names an exec passes', good_exec + NL + '  # the generator does not exec here' + NL + '# cmd-shim-target=' + T + NL, 0),
     ]
     for name, text, want in cases:
         Path(os.path.join(bindir, 'tool')).write_text(text)
