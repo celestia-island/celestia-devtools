@@ -1105,7 +1105,12 @@ def split_diff_sections(diff: str) -> list[list[str]]:
     sections: list[list[str]] = []
     current: list[str] | None = None
 
-    lines = diff.splitlines()
+    # Split on LF alone, the way git does. str.splitlines() also ends a line
+    # at FF, VT, NEL, LS and PS, so a hunk line carrying one of those was cut
+    # into a prefix-less fragment; that fragment landed in the else arm below,
+    # zeroed the hunk-body counters mid-body, and a later removed line shaped
+    # like --- opened a bogus section (#398 round 13, S0).
+    lines = diff.split(chr(10))
     #: Lines still owed to the hunk body the last @@ header declared, one counter
     #: per side. A context line is a line of BOTH sides, so it pays down both;
     #: summing the two declared counts double-counted it and the body never
@@ -1124,7 +1129,7 @@ def split_diff_sections(diff: str) -> list[list[str]]:
     #: counters only when the body is already exhausted, so it never opens a file.
     in_header = False
 
-    for i, raw in enumerate(lines):
+    for raw in lines:
         in_body = (owed_old > 0) or (owed_new > 0)
 
         if in_body:
@@ -1269,7 +1274,7 @@ def _new_side_contents(diff: str, *, root: str | Path | None, rev: str | None) -
             continue
 
         if probe.returncode == 0:
-            contents[path] = probe.stdout.splitlines()
+            contents[path] = probe.stdout.split(chr(10))
 
     return contents
 

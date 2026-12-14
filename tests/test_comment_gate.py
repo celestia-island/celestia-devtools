@@ -579,6 +579,22 @@ class test_relocated_prose_and_the_skip_lane:
         quoted = NL.join(["diff --git a/tests/x.test.ts b/tests/x.test.ts", "--- a/tests/x.test.ts", "+++ b/tests/x.test.ts", "@@ -1,0 +1,2 @@", "+diff --git a/fake b/fake", "+// measured: real claim", ""])
         assert [new for _old, new in comment_gate.iter_diff_files(quoted)] == ["tests/x.test.ts"]
 
+    def test_a_hunk_line_carrying_a_form_feed_is_one_line(self):
+        """#398 round 13 S0: git ends a line with LF only; str.splitlines() also ends one at FF, VT, NEL, LS and PS.
+
+        A hunk line carrying a form feed was cut into a prefix-less fragment,
+        which landed in the else arm, zeroed the hunk-body counters mid-body,
+        and let a later removed line shaped like --- open a bogus section. Both
+        walkers then answered zero and a master refusal became a skip.
+        MUT:398-lf-only-split -- going back to str.splitlines() reds the test.
+        """
+        NL = chr(10)
+        with_ff = NL.join(["diff --git a/tests/query_test.sql b/tests/query_test.sql", "--- a/tests/query_test.sql", "+++ b/tests/query_test.sql", "@@ -1,2 +1,3 @@", " keep" + chr(12), "--- measured: old row", "+// measured: this catches the reload", ""])
+        assert len(comment_gate.split_diff_sections(with_ff)) == 1
+        report = comment_gate.check_diff(with_ff)
+        assert [(claim_.path, claim_.line) for claim_ in report.claims] == [("tests/query_test.sql", 2)]
+        assert (not report.ok) and (report.skipped is None)
+
     def test_a_context_bearing_diff_keeps_every_file(self):
         """#398 round 12 S0 (three lanes): git's default -U3 diff carries context lines, and every fixture here was -U0.
 
