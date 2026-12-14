@@ -594,6 +594,8 @@ class test_relocated_prose_and_the_skip_lane:
         assert any("cannot judge" in problem for problem in report.problems), report.problems
         # the refusal names the way out, like the truncated-diff refusal beside it
         assert any("comment-gate-waiver:" in problem for problem in report.problems), report.problems
+        # and it does not offer the false one: a split-off PR meets the identical refusal
+        assert not any("split that change out" in problem.lower() for problem in report.problems), report.problems
         # a content-free rename into a test path is NOT hidden content: it still skips
         pure = NL.join(["diff --git a/src/f.ts b/tests/my b/R.md", "similarity index 100%", "rename from src/f.ts", "rename to tests/my b/R.md", ""])
         assert comment_gate.check_diff(pure).skipped is not None
@@ -612,8 +614,9 @@ class test_relocated_prose_and_the_skip_lane:
         report = comment_gate.check_diff(cc)
         assert (not report.ok) and (report.skipped is None)
         assert any("combined" in problem for problem in report.problems), report.problems
-        # A combined diff reaches this gate only through the local lanes (--diff, --base),
-        # which have no PR body, so a waiver is an exit nobody can take: name the real one.
+        # A combined diff reaches this gate only through the --diff lane (the git lanes run
+        # plain git diff, which never emits @@@), and that lane has no PR body, so a
+        # waiver is an exit nobody can take: name the real one.
         assert any("feed it the two-way diff" in problem for problem in report.problems), report.problems
         assert not any("comment-gate-waiver:" in problem for problem in report.problems), report.problems
 
