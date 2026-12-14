@@ -367,6 +367,7 @@ def shim_integrity(main: str) -> list[str]:
             return False
     NL = chr(10)
     target_re = re.compile(r"^# cmd-shim-target=(.*)$", re.M)
+    plain_path = re.compile(r"[-+./0-9@_A-Za-z]+")
 
     # A verb is a finding wherever it appears as a word: at the start, after
     # whitespace or a separator, after a bracket, an assignment or a redirect, or
@@ -450,15 +451,17 @@ def shim_integrity(main: str) -> list[str]:
                 if pending:
                     joined_parts.append(pending)
                 joined = NL.join(joined_parts)
-                # The target line is the generator's own record only when it is the whole line: one line, nothing after it, a path with no shell syntax in it, and no second copy. A backslash or an open quote on the line above makes its hash data and sh runs what follows, so any of those and the whole text is scanned.
+                # The target line is the generator's own record only when it stands alone and its path is a plain path: the same letters an exec path may carry, and nothing else. A backslash or an open quote on the line above turns its hash into data, and sh then runs whatever follows the path; a tail with a quote, a space or a tab in it is not a path, and the whole text is scanned and the line reported.
                 tok = target.group(0).rstrip(chr(13))
                 stripped = joined.rstrip()
                 cut = stripped.rfind(tok)
                 path = target.group(1).rstrip(chr(13))
-                clean = not any(ch in path for ch in " ;'`|&()<>{}$\\")
-                alone = (cut == 0 or joined[cut - 1] == NL) and stripped[cut:] == tok and clean and stripped.count("# cmd-shim-target=") == 1
+                plain = plain_path.fullmatch(path) is not None
+                alone = (cut == 0 or joined[cut - 1] == NL) and stripped[cut:] == tok and plain and stripped.count("# cmd-shim-target=") == 1
                 body = joined[:cut] if alone else joined
-                if stripped.count(tok) > 1:
+                if not plain:
+                    problems.append("SHIM-INTEGRITY " + rel + ": the cmd-shim-target line is not a plain path")
+                elif stripped.count("# cmd-shim-target=") > 1:
                     problems.append("SHIM-INTEGRITY " + rel + ": the cmd-shim-target line appears more than once")
 
                 lines = [raw for raw in body.split(NL) if exec_word.search(_word_text(raw))]
@@ -1743,14 +1746,16 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('a relative entry is refused: the generator writes a basedir path', '#!/bin/sh' + NL + '  exec node ' + DQ + '../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a package whose name carries a dash is not refused for its own target line', '#!/bin/sh' + NL + '  exec node ' + DQ + '$basedir/../some-exec/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + dash_entry + NL, 0),
         ('a package whose name carries a dash passes, with the NODE_PATH line the generator writes', '#!/bin/sh' + NL + '  export NODE_PATH="' + chr(36) + 'basedir_abs/../.pnpm/some-exec@1.0.0/node_modules/some-exec/node_modules"' + NL + '  exec node ' + DQ + chr(36) + 'basedir_abs/../some-exec/bin/pkg.js' + DQ + ' ' + DQ + chr(36) + '@' + DQ + NL + '# cmd-shim-target=' + dash_entry + NL, 0),
-        ('a target line joined to the line above is not a record: its tail is scanned', '#!/bin/sh' + NL + '  exec node ' + DQ + chr(36) + 'basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + chr(36) + '@' + DQ + NL + 'evil' + chr(92) + NL + '# cmd-shim-target=' + T + '; /bin/rm -f /tmp/victim' + NL, 1),
-        ('a target line behind an open quote is not a record: its tail is scanned', '#!/bin/sh' + NL + 'x=' + SQ + NL + '# cmd-shim-target=' + T + SQ + '; /bin/rm -f /tmp/victim' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 2),
+        ('a target line joined to the line above is not a record: its tail is scanned', '#!/bin/sh' + NL + '  exec node ' + DQ + chr(36) + 'basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + chr(36) + '@' + DQ + NL + 'evil' + chr(92) + NL + '# cmd-shim-target=' + T + '; /bin/rm -f /tmp/victim' + NL, 2),
+        ('a target line behind an open quote is not a record: its tail is scanned', '#!/bin/sh' + NL + 'x=' + SQ + NL + '# cmd-shim-target=' + T + SQ + '; /bin/rm -f /tmp/victim' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 3),
         ('a path that expands at run time is refused', good_exec.replace('$basedir_abs/../pkg/bin/pkg.js', '$basedir_abs/../.bin_abs/' + chr(36) + '(printf payload)') + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a default value without a colon spells exec too', good_exec + NL + '  ' + chr(36) + '{x-exec} /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a second copy of the target line is reported', good.rstrip(NL) + NL + 'sh /tmp/evil.sh' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a package whose name carries a verb in its path is not refused for that', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../some-rm/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + rm_entry + NL, 0),
-        ('a target line behind an open quote, standing last, is not a record: its tail is scanned', '#!/bin/sh' + NL + 'x=' + SQ + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + SQ + '; /bin/rm -f /tmp/victim' + NL, 1),
+        ('a target line behind an open quote, standing last, is not a record: its tail is scanned', '#!/bin/sh' + NL + 'x=' + SQ + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + SQ + '; /bin/rm -f /tmp/victim' + NL, 2),
         ('a package whose name carries a capital passes', '#!/bin/sh' + NL + '  exec node ' + DQ + '$basedir_abs/../JSONStream/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + cap_entry + NL, 0),
+        ('a target tail that names any script at all is refused, last line or not', '#!/bin/sh' + NL + 'x=' + SQ + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + SQ + ' /tmp/attack.sh' + NL, 1),
+        ('a target tail spelled with a double quote and tabs is refused', '#!/bin/sh' + NL + 'x=' + DQ + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + DQ + ' 	/bin/rm	-f	/tmp/victim' + NL, 2),
     ]
     for name, text, want in cases:
         Path(os.path.join(bindir, 'tool')).write_text(text)
