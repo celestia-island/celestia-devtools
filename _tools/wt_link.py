@@ -475,13 +475,15 @@ def shim_integrity(main: str) -> list[str]:
                 body = joined[: joined.rstrip().rfind(target.group(0).rstrip(chr(13)))]
 
                 for n, line in enumerate(body.split(NL), 1):
-                    stripped = line.strip(" " + chr(9))
-                    if not stripped or stripped.startswith("#"):
+                    # The verb scan reads the same line state as the exec scan: a line that
+                    # opens inside a string is not a comment at its first hash, and sh runs
+                    # what follows it. Reading the stripped line here missed the verb half.
+                    code = _strip_comment(line, states[n - 1])
+                    if not code:
                         continue
-                    code = _strip_comment(line)
                     hit = never.search(code)
                     if hit:
-                        problems.append("SHIM-INTEGRITY " + rel + ": line " + str(n) + " runs " + hit.group(1) + "; a package shim never does (" + stripped[:60] + ")")
+                        problems.append("SHIM-INTEGRITY " + rel + ": line " + str(n) + " runs " + hit.group(1) + "; a package shim never does (" + code.strip(" " + chr(9))[:60] + ")")
                         break
                 # Each exec line is held to the generator shape as a whole. The forms
                 # were measured over 2165 real shims in this workspace: exec, an
@@ -1723,6 +1725,8 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('an escaped quote inside a string does not hide an exec', '#!/bin/sh' + NL + '  p=' + DQ + 'q' + chr(92) + DQ + NL + '  #' + DQ + '; exec /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('an apostrophe inside a comment does not open a string', '#!/bin/sh' + NL + '  # shim' + SQ + 's note' + NL + '  x=' + DQ + NL + '  y=' + SQ + NL + '  #' + DQ + '; exec /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a comment that names an exec passes', good_exec + NL + '  # the generator does not exec here' + NL + '# cmd-shim-target=' + T + NL, 0),
+        ('a verb behind a string opened on an earlier line is caught', '#!/bin/sh' + NL + 'x=' + SQ + NL + '#' + SQ + '; /bin/rm -f /tmp/victim' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a verb behind a double-quoted string from an earlier line is caught', '#!/bin/sh' + NL + 'x=' + DQ + NL + '#' + DQ + '; /bin/rm -f /tmp/victim' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
     ]
     for name, text, want in cases:
         Path(os.path.join(bindir, 'tool')).write_text(text)
