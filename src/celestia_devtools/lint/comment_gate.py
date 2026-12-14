@@ -215,8 +215,6 @@ def _unquote_path(word: str) -> str:
 #: were wrong in opposite directions -- a bare-only pattern dropped every quoted
 #: path (round 1 S2), a non-space-run pattern dropped every spaced path (round
 #: 2 S0) -- each time turning a master refusal into a skip.
-_NEW_FILE = re.compile(r'^\+\+\+ (?P<path>.+)$')
-
 def _header_paths(raw: str) -> tuple[str, str] | None:
     """Split a `diff --git` line into ``(old, new)``, in either git spelling.
 
@@ -1220,26 +1218,29 @@ def _recount_added_comment_lines(diff: str) -> int:
     """An independent re-count of the comment lines this diff ADDS to test files.
 
     Deliberately dumb: the raw patch walked once, with no hunk geometry, no
-    sections, no docstring state and none of the walker's bookkeeping. A `+`
-    line of a test file counts when `comment_body` sees a comment in its
-    content and its text is not one the same file lost (the relocation rule,
-    re-derived here from the `-` lines rather than shared with the walker).
+    sections, no docstring state and none of the walker's bookkeeping. Every
+    ``+`` line of a test file counts when ``comment_body`` sees a comment in
+    its content — every one, moved or not, because that is exactly the set the
+    walker judges. An earlier cut subtracted lines whose text the same file had
+    lost (a leftover of the relocation rule this PR dropped), and on a
+    re-indent-only diff that made the witness blind: the re-count said 0 while
+    the walker judged seven, so a BROKEN walker skipped where master refused
+    (#398 round 3 S0, measured on chest #3020). The witness has one job — to
+    disagree when the walker misses a line — and it cannot do it while applying
+    a rule of its own.
 
-    What it is independent OF is the point: `scan_diff` produces
-    `scanned_lines` through a long state machine, and the one failure that
+    What it is independent OF is the point: ``scan_diff`` produces
+    ``scanned_lines`` through a long state machine, and the one failure that
     matters is that number silently coming out zero. This re-derives it by a
     road that does not go through the walker. What it SHARES is stated rather
-    than hidden — the per-line classifier (`comment_body`) and `is_test_path`,
-    each pinned on its own (``test_comment_forms_are_seen``,
+    than hidden — the per-line classifier (``comment_body``) and
+    ``is_test_path``, each pinned on its own (``test_comment_forms_are_seen``,
     ``test_test_paths``). It therefore witnesses a broken walker; a broken
     opener pattern is those tests' job, not this one's.
     """
     path: str | None = None
     in_hunk = False
-    #: Per test file, every added ``+`` line in patch order, kept with the file
-    #: it belongs to so the count can be settled AFTER the walk.
-    added: list[tuple[str, str]] = []
-    lost: dict[str, set[str]] = {}
+    total = 0
 
     for raw in diff.splitlines():
         header = _header_paths(raw)
@@ -1263,29 +1264,10 @@ def _recount_added_comment_lines(diff: str) -> int:
 
         prefix, body = raw[:1], raw[1:]
 
-        if (path is None) or (prefix not in ("+", "-")) or not is_test_path(path):
+        if (path is None) or (prefix != "+") or not is_test_path(path):
             continue
 
-        content = _content(body)
-
-        if prefix == "-":
-            if content.strip():
-                lost.setdefault(path, set()).add(content.strip())
-
-            continue
-
-        added.append((path, content))
-
-    # Settled AFTER the walk, and this is the whole point of the second road:
-    # git lists the additions of a block moved up a file BEFORE its removals, so
-    # a count that decides while walking calls those lines new prose and
-    # disagrees with the walker, which has the whole diff — the disagreement then
-    # refuses the very formatting change this gate exists to allow (#398 round 1
-    # S1, measured on a real `git diff`).
-    total = 0
-
-    for file, content in added:
-        if (comment_body(content) is not None) and (content.strip() not in lost.get(file, set())):
+        if comment_body(_content(body)) is not None:
             total += 1
 
     return total

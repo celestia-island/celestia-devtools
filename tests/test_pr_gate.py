@@ -2076,7 +2076,7 @@ class test_comment_gate_plumbing:
         runner = diff_runner(pr, diff)
         assert _gate("o/r", 1, "a" * 40, allow_cjk = False, do_merge = False, runner = runner) == 0
         out = capsys.readouterr().out
-        assert "nothing to judge" in out and "independent re-count" in out
+        assert ("nothing to judge" in out) and ("independent re-count" in out)
 
     def test_a_quoted_test_path_reaches_the_comment_gate(self, capsys):
         """#398 round 2 M12: _diff_paths is what decides whether the comment gate runs.

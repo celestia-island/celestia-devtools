@@ -354,16 +354,37 @@ class test_relocated_prose_and_the_skip_lane:
         assert comment_gate._header_paths('diff --git "a/old name.py" b/new name.py') == ("old name.py", "new name.py")
         assert comment_gate._header_paths('diff --git a/bare name.py "b/quoted name.py"') == ("bare name.py", "quoted name.py")
 
+    def test_the_witness_counts_every_added_comment_line(self, monkeypatch):
+        """#398 round 3 S0: the witness must count what the walker judges — every added comment line, moved or not.
+
+        A re-indent-only diff has added comment lines whose text the same file
+        lost. An earlier witness subtracted those (a leftover of the dropped
+        relocation rule), answered 0 where the walker judges N, and so SKIPPED
+        when the walker was broken — the one case it exists for. The fixture is
+        that shape in miniature; chest #3020 is the real instance.
+        MUT:398-witness-subtracts-moved -- making the re-count drop lines whose text was removed makes the stubbed run skip and reds this test.
+        """
+        reindent = _single_hunk("-// measured on the 0.55 line: the clamp does not run\n+    // measured on the 0.55 line: the clamp does not run\n", start = 1, count = 1, old_count = 1)
+        assert comment_gate._recount_added_comment_lines(reindent) == 1
+        monkeypatch.setattr(comment_gate, "scan_diff", lambda diff, contents = None: ([], 0, 0, []))
+        report = comment_gate.check_diff(reindent)
+        assert (not report.ok) and (report.skipped is None), (report.skipped, report.problems)
+
     def test_the_recount_is_order_free(self):
         """#398 round 1 S1 / round 2 S1: git lists a moved block's additions before its removals, so a count that decides while walking disagrees with the walker.
 
-        Both orders must give the re-count the same answer; the verdict on a
-        moved claim is the walker's (judged), and the witness must not flip it.
-        MUT:398-recount-order -- deciding the count inside the walk makes the addition-first order recount 1 and reds this test.
+        Both orders must give the re-count the same answer, and that answer is
+        the number of added comment lines — one here, moved or not. Round 3
+        found the witness still subtracting "lines the file lost", a leftover of
+        the dropped relocation rule: on a re-indent-only diff it answered 0
+        while the walker judged seven, so a broken walker skipped where master
+        refused (S0, measured on chest #3020). The witness counts what the
+        walker judges, nothing else.
+        MUT:398-recount-order -- deciding the count inside the walk, or subtracting removed text again, changes one of the two answers and reds this test.
         """
         down = _diff(_hunk("-// measured: the clamp does not run\n", start = 1, count = 0, old_count = 1), _hunk("+// measured: the clamp does not run\n", start = 60, count = 1))
         up = _diff(_hunk("+// measured: the clamp does not run\n", start = 3, count = 1), _hunk("-// measured: the clamp does not run\n", start = 60, count = 0, old_count = 1))
-        assert comment_gate._recount_added_comment_lines(down) == comment_gate._recount_added_comment_lines(up) == 0
+        assert comment_gate._recount_added_comment_lines(down) == comment_gate._recount_added_comment_lines(up) == 1
 
         for diff in (down, up):
             report = comment_gate.check_diff(diff)
@@ -408,7 +429,7 @@ class test_relocated_prose_and_the_skip_lane:
         bs = chr(92)
         word = bs + "346" + bs + "265" + bs + "213_clamp_test.py"
         quoted = chr(34) + "b/tests/" + word + chr(34)
-        assert comment_gate._new_file_path("+++ " + quoted) == "tests/" + chr(0x6D4B) + "_clamp_test.py"
+        assert comment_gate._new_file_path("+++ " + quoted) == ("tests/" + chr(0x6D4B) + "_clamp_test.py")
         assert comment_gate._new_file_path("+++ b/tests/plain_test.py") == "tests/plain_test.py"
 
     def test_the_shape_a_pins_refuse_rather_than_only_listing(self):
