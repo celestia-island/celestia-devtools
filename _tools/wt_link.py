@@ -444,7 +444,10 @@ def shim_integrity(main: str) -> list[str]:
                     if pending:
                         raw = pending + raw
                         pending = ""
-                    if raw.endswith(chr(92)):
+                    # a line continues only when it ends in an odd run of backslashes: an even run
+                    # escapes its own last one and the newline ends the line, as sh reads it
+                    run = len(raw) - len(raw.rstrip(chr(92)))
+                    if run % 2 == 1:
                         pending = raw[:-1]
                     else:
                         joined_parts.append(raw)
@@ -1756,6 +1759,8 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('a package whose name carries a capital passes', '#!/bin/sh' + NL + '  exec node ' + DQ + '$basedir_abs/../JSONStream/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + cap_entry + NL, 0),
         ('a target tail that names any script at all is refused, last line or not', '#!/bin/sh' + NL + 'x=' + SQ + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + SQ + ' /tmp/attack.sh' + NL, 1),
         ('a target tail spelled with a double quote and tabs is refused', '#!/bin/sh' + NL + 'x=' + DQ + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + DQ + ' 	/bin/rm	-f	/tmp/victim' + NL, 2),
+        ('an even run of backslashes ends the line, and the exec after it is read', '#!/bin/sh' + NL + 'a=b' + chr(92) * 2 + NL + '  exec node /tmp/attack.js ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('an even run of backslashes ends the line, and the verb after it is read', '#!/bin/sh' + NL + 'a=b' + chr(92) * 2 + NL + '  /bin/rm -f /tmp/victim' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
     ]
     for name, text, want in cases:
         Path(os.path.join(bindir, 'tool')).write_text(text)
