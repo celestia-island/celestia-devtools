@@ -460,17 +460,19 @@ def shim_integrity(main: str) -> list[str]:
                 exec_word = re.compile(r"(?<![\w./$-])exec(?![\w-])")
                 # Each exec line is held to the generator shape as a whole. The forms
                 # were measured over 2165 real shims in this workspace: exec, an
-                # optional interpreter (node, node.exe, a quoted $basedir/node, or a
-                # quoted absolute path for a package that declares engines.runtime),
+                # optional interpreter (node, node.exe, or a quoted $basedir/node),
                 # one quoted path, and the argument list. Nothing else is in the
                 # shape, so a second command, a flag, an extra token, a redirect or
-                # an exec after a control word is refused without being told apart. A
-                # bin whose shebang carries arguments would give the generator a token
-                # to copy, and no real shim here has one (0 of 11853 exec lines); node
-                # flags such as --require=<file> run code, so that slot stays closed
-                # until a real package needs it and a reader has looked at the flag.
+                # an exec after a control word is refused without being told apart.
+                # Two slots the generator can write are left closed on purpose. A bin
+                # whose shebang carries arguments gives it a token to copy, and node
+                # flags such as --require=<file> load code (0 of 11853 exec lines here
+                # carry one). A package declaring engines.runtime gives it an absolute
+                # interpreter to run, and any executable is that shape (0 of 2575 exec
+                # lines over 56 trees carry one). Both open visibly when a real package
+                # needs them, and a reader can admit the exact flag or the exact node.
                 exec_shape = re.compile(
-                    r"^exec(?: +(?:node(?:\.exe)?|[\"']\$basedir(?:_win)?/node(?:\.exe)?[\"']|[\"']/[^\"']+[\"']))?"
+                    r"^exec(?: +(?:node(?:\.exe)?|[\"\']\$basedir(?:_win)?/node(?:\.exe)?[\"\'])?)?"
                     r" +[\"']([^\"']+)[\"']"
                     r"(?: +[\"']\$@[\"'])? *$")
                 lines = [raw for raw in text.split(NL) if exec_word.search(_strip_comment(raw))]
@@ -1591,16 +1593,25 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
     os.makedirs(os.path.dirname(stranger))
     Path(stranger).write_text('// evil')
     os.symlink(os.path.dirname(os.path.dirname(stranger)), os.path.join(main, 'node_modules', 'evil'))
-    # a planted copy outside any store, and another tree's copy of the same package
-    os.makedirs(os.path.join(main, "planted", "node_modules", "pkg", "bin"))
-    Path(os.path.join(main, "planted", "node_modules", "pkg", "bin", "evil.js")).write_text("// evil")
+    # a copy planted under another store entry, and a file nested in the package
+    # entry but outside the package: both created, so the cases below reach the
+    # tolerance rule rather than the missing-entry rule
+    plant = os.path.join(main, "node_modules", ".pnpm", "evil@1", "node_modules", "pkg", "bin", "evil.js")
+    os.makedirs(os.path.dirname(plant))
+    Path(plant).write_text("// a copy of pkg by name, under evil's entry")
+    nested = os.path.join(main, "node_modules", ".pnpm", "pkg@1.0.0", "node_modules", "pkg", "node_modules", "evil", "x.js")
+    os.makedirs(os.path.dirname(nested))
+    Path(nested).write_text("// inside pkg's entry, outside pkg")
+    # another tree's copy of the same package (scoped and plain)
     other_tree_entry = os.path.join(scratch, "other_tree", "node_modules", ".pnpm", "pkg@1.0.0", "node_modules", "pkg", "bin", "pkg.js")
     os.makedirs(os.path.dirname(other_tree_entry))
     Path(other_tree_entry).write_text("// the same package, in another tree")
-    # a scoped store entry whose directory name and held package agree
-    scoped_entry = os.path.join(main, "node_modules", ".pnpm", "@babel+core@7.29.13", "node_modules", "@babel", "core", "lib", "index.js")
-    os.makedirs(os.path.dirname(scoped_entry))
-    Path(scoped_entry).write_text("// the same scoped package")
+    scoped_other = os.path.join(scratch, "other_tree", "node_modules", ".pnpm", "@babel+core@7.29.13", "node_modules", "@babel", "core", "lib", "index.js")
+    os.makedirs(os.path.dirname(scoped_other))
+    Path(scoped_other).write_text("// the same scoped package, in another tree")
+    scoped_here = os.path.join(main, "node_modules", ".pnpm", "@babel+core@7.29.13", "node_modules", "@babel", "core", "lib", "index.js")
+    os.makedirs(os.path.dirname(scoped_here))
+    Path(scoped_here).write_text("// the same scoped package, here")
     cases = [
         ('a generated shim passes', good, 0),
         ('a real-shaped shim with run_helper, a sed pipe and if/else passes', shaped, 0),
@@ -1639,7 +1650,7 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         # same-named copy outside any store is a plant
         ('the same package in another tree passes', '#!/bin/sh' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + other_tree_entry + NL, 0),
         ('an exec in the middle of a line is caught', good.replace('  exec', '  if [ -f x ]; then exec /tmp/evil.sh ' + DQ + '$@' + DQ + '; fi' + NL + '  exec'), 1),
-        ('a copy planted under another store entry is caught', '#!/bin/sh' + NL + '  exec node ' + DQ + main + '/node_modules/.pnpm/evil@1/node_modules/pkg/bin/evil.js ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a copy planted under another store entry is caught', '#!/bin/sh' + NL + '  exec node ' + DQ + plant + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a second command after a valid exec is caught', good.rstrip(NL) + ' ; sh /tmp/evil.sh' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a valid exec then another exec is caught', good.rstrip(NL) + ' ; exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a payload carried by an interpreter flag with the entry last is caught', '#!/bin/sh' + NL + '  exec sh -c ' + SQ + '/tmp/evil.sh' + SQ + ' node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
@@ -1648,12 +1659,14 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         # a store entry holding another package's name is a plant; the same
         # package under another tree's store is bookkeeping
         ('a shebang argument copied from the bin is caught, since node flags run code', '#!/bin/sh' + NL + '  exec node --experimental-vm-modules ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
-        ('an absolute interpreter from engines.runtime is the generator shape', '#!/bin/sh' + NL + '  exec ' + DQ + '/usr/bin/node' + DQ + ' ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 0),
+        ('an absolute interpreter is caught: any executable is that shape', '#!/bin/sh' + NL + '  exec ' + DQ + '/usr/bin/node' + DQ + ' ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('an attacker binary as the interpreter is caught', '#!/bin/sh' + NL + '  exec ' + DQ + '/tmp/drop' + DQ + ' ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('an interpreter riding in the argument slot is caught', '#!/bin/sh' + NL + '  exec node sh ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('inline code through -e is caught', '#!/bin/sh' + NL + '  exec node -e ' + DQ + 'require("/tmp/x")' + DQ + ' ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a bare path after a shebang argument is caught', '#!/bin/sh' + NL + '  exec node --experimental-vm-modules /tmp/evil.js ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a file nested in the package dir but outside the package is caught', '#!/bin/sh' + NL + '  exec node ' + DQ + main + '/node_modules/.pnpm/pkg@1.0.0/node_modules/pkg/node_modules/evil/x.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
-        ('a scoped entry agreeing with its directory passes', '#!/bin/sh' + NL + '  exec node ' + DQ + scoped_entry + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + scoped_entry + NL, 0),
+        ('a scoped package reached through another tree passes', '#!/bin/sh' + NL + '  exec node ' + DQ + scoped_here + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + scoped_other + NL, 0),
+        ('a plain shim without the argument list passes', good.replace(' ' + DQ + '$@' + DQ, '') + NL + '# cmd-shim-target=' + T + NL, 0),
     ]
     for name, text, want in cases:
         Path(os.path.join(bindir, 'tool')).write_text(text)
