@@ -67,7 +67,7 @@ Modes
                       ``--strict`` upgrades. Only ``verify`` reports these:
                       wt_new's creation step and a manual call; ``sweep`` and
                       the post-checkout hook link caches and never verify.
-  selftest            offline assertions on a throwaway fixture (60; the
+  selftest            offline assertions on a throwaway fixture (167; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
@@ -325,7 +325,7 @@ def shim_integrity(main: str) -> list[str]:
         """The package a store directory holds, read from its own name.
 
         A real store entry is `.pnpm/<name>@<version>.../node_modules/<name>`:
-        the directory and the package under it agree. A scoped name is written
+        the directory and the package under it agree. The hoisted form below is kept for a store that names a package by itself, though the check above returns first on it. A scoped name is written
         `@babel+core@7.29.13` in the directory and `@babel/core` under it, so
         the plus is read as a slash. The hoisted `.pnpm/node_modules/<name>`
         has no version to compare and is read by the package alone. None when
@@ -433,7 +433,7 @@ def shim_integrity(main: str) -> list[str]:
                 if os.path.exists(want_real) and os.sep + ".pnpm" + os.sep not in want_real + os.sep:
                     problems.append("SHIM-INTEGRITY " + rel + ": its cmd-shim-target line names " + want + ", which resolves to " + want_real + " outside the pnpm store")
                     continue
-                exec_word = re.compile(r"(?<![\w./$-])exec(?![\w-])")
+                exec_word = re.compile(r"(?<![\w./$@+-])exec(?![\w-])")
                 # A backslash at the end of a line joins it to the next with
                 # nothing in between: sh deletes both, so a word split across the
                 # join is one word, and reading the halves as separate words would
@@ -1638,6 +1638,12 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
     cap_entry = os.path.join(main, "node_modules", ".pnpm", "JSONStream@1.3.5", "node_modules", "JSONStream", "bin", "pkg.js")
     os.makedirs(os.path.dirname(cap_entry))
     Path(cap_entry).write_text("// a package with a capital")
+    # a scoped package whose name carries exec, reached the way the generator writes it
+    scoped_exec_entry = os.path.join(main, "node_modules", ".pnpm", "@types+exec@1.0.0", "node_modules", "@types", "exec", "bin", "pkg.js")
+    os.makedirs(os.path.dirname(scoped_exec_entry))
+    Path(scoped_exec_entry).write_text("// a scoped package with exec in its name")
+    os.makedirs(os.path.join(main, "node_modules", "@types"), exist_ok=True)
+    os.symlink(os.path.dirname(os.path.dirname(scoped_exec_entry)), os.path.join(main, "node_modules", "@types", "exec"))
     os.symlink(os.path.dirname(os.path.dirname(cap_entry)), os.path.join(main, "node_modules", "JSONStream"))
     # a package whose name carries a never-needed verb
     rm_entry = os.path.join(main, "node_modules", ".pnpm", "some-rm@1.0.0", "node_modules", "some-rm", "bin", "pkg.js")
@@ -1761,6 +1767,7 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('a target tail spelled with a double quote and tabs is refused', '#!/bin/sh' + NL + 'x=' + DQ + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + DQ + ' 	/bin/rm	-f	/tmp/victim' + NL, 2),
         ('an even run of backslashes ends the line, and the exec after it is read', '#!/bin/sh' + NL + 'a=b' + chr(92) * 2 + NL + 'exec node /tmp/attack.js ' + DQ + '$@' + DQ + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
         ('an even run of backslashes ends the line, and the verb after it is read', '#!/bin/sh' + NL + 'ab' + chr(92) * 2 + NL + 'rm -f /tmp/victim' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a scoped package whose name carries exec passes, with the NODE_PATH line the generator writes', '#!/bin/sh\n  export NODE_PATH="$basedir_abs/../.pnpm/@types+exec@1.0.0/node_modules/@types/exec/node_modules"\n  exec node "$basedir_abs/../@types/exec/bin/pkg.js" "$@"\n# cmd-shim-target=' + scoped_exec_entry + NL, 0),
     ]
     for name, text, want in cases:
         Path(os.path.join(bindir, 'tool')).write_text(text)
