@@ -579,6 +579,25 @@ class test_relocated_prose_and_the_skip_lane:
         quoted = NL.join(["diff --git a/tests/x.test.ts b/tests/x.test.ts", "--- a/tests/x.test.ts", "+++ b/tests/x.test.ts", "@@ -1,0 +1,2 @@", "+diff --git a/fake b/fake", "+// measured: real claim", ""])
         assert [new for _old, new in comment_gate.iter_diff_files(quoted)] == ["tests/x.test.ts"]
 
+    def test_a_crlf_diff_keeps_its_paths_clean(self):
+        """#398 round 14 S2: a CRLF-terminated diff keeps its trailing CR under an LF-only split.
+
+        The CR then rode on every header word, so a test path read as
+        tests/x.py\\r, git could not produce the file text, and the gate refused
+        "line 1 is not shown by the patch" where master was green. One trailing
+        CR is stripped per line; a lone CR inside a line is still content.
+        MUT:398-crlf-strip -- dropping the strip puts a CR back on the path and reds the test.
+        """
+        NL = chr(10)
+        lf = NL.join(["diff --git a/tests/test_pr_gate.py b/tests/test_pr_gate.py", "--- a/tests/test_pr_gate.py", "+++ b/tests/test_pr_gate.py", "@@ -1,0 +1,1 @@", "+// measured: x", ""])
+        crlf = lf.replace(NL, chr(13) + NL)
+        assert [new for _old, new in comment_gate.iter_diff_files(crlf)] == ["tests/test_pr_gate.py"]
+        report = comment_gate.check_diff(crlf)
+        assert [(claim_.path, claim_.line) for claim_ in report.claims] == [("tests/test_pr_gate.py", 1)]
+        # a lone CR inside a hunk line is content and must not end the line
+        lone = NL.join(["diff --git a/tests/t.py b/tests/t.py", "--- a/tests/t.py", "+++ b/tests/t.py", "@@ -1,2 +1,3 @@", " a" + chr(13) + "b", "--- measured: old", "+# measured: this catches it", ""])
+        assert len(comment_gate.split_diff_sections(lone)) == 1
+
     def test_a_hunk_line_carrying_a_form_feed_is_one_line(self):
         """#398 round 13 S0: git ends a line with LF only; str.splitlines() also ends one at FF, VT, NEL, LS and PS.
 
@@ -612,6 +631,11 @@ class test_relocated_prose_and_the_skip_lane:
         report = comment_gate.check_diff(two_files)
         assert [(claim_.path, claim_.line) for claim_ in report.claims] == [("tests/test_x.py", 1)]
         assert (not report.ok) and (report.skipped is None)
+        # The same hunk followed by a content-free RENAME: that section carries
+        # no ---/+++ label, so only the per-side count can open it. Under a
+        # single summed counter the body never ends and the rename is lost.
+        then_rename = NL.join(["diff --git a/src/app.ts b/src/app.ts", "--- a/src/app.ts", "+++ b/src/app.ts", "@@ -1,3 +1,3 @@", " keep", "-old", "+new", " tail", "diff --git a/src/old.py b/tests/renamed_test.py", "similarity index 100%", "rename from src/old.py", "rename to tests/renamed_test.py", ""])
+        assert [new for _old, new in comment_gate.iter_diff_files(then_rename)] == ["src/app.ts", "tests/renamed_test.py"]
         # a claim added inside a context-bearing hunk is judged at its file line
         inside = NL.join(["diff --git a/tests/test_x.py b/tests/test_x.py", "--- a/tests/test_x.py", "+++ b/tests/test_x.py", "@@ -1,3 +1,4 @@", " a", " b", "-c", "+c", "+ # measured: this catches it", " d", ""])
         assert [(claim_.path, claim_.line) for claim_ in comment_gate.check_diff(inside).claims] == [("tests/test_x.py", 4)]

@@ -291,9 +291,10 @@ def _new_file_path(raw: str) -> str | None:
     if not raw.startswith("+++ "):
         return None
 
-    # git ends a spaced path's +++ line with a tab (it marks the absence of a
-    # newline in the old file); it is not part of the path.
-    return _unquote_path(raw[4:].rstrip(chr(9)))
+    # The path ends at the first TAB. git ends a spaced path's +++ line with a
+    # bare tab (it marks the absence of a newline in the old file); a GNU
+    # diff -ruN label follows that tab with a timestamp. Neither is the path.
+    return _unquote_path(raw[4:].split(chr(9))[0])
 
 @dataclass(frozen = True)
 class claim:
@@ -547,7 +548,7 @@ def _comment_blocks(lines: Sequence[str], numbers: Sequence[int]) -> list[tuple[
 
 def scan_file(path: str, text: str) -> tuple[list[claim], int]:
     """Scan one whole file's comments (the ``--file`` lane, for corpus probes)."""
-    lines = text.splitlines()
+    lines = [line[:-1] if line.endswith(chr(13)) else line for line in text.split(chr(10))]
     claims: list[claim] = []
     hits = 0
 
@@ -1109,8 +1110,10 @@ def split_diff_sections(diff: str) -> list[list[str]]:
     # at FF, VT, NEL, LS and PS, so a hunk line carrying one of those was cut
     # into a prefix-less fragment; that fragment landed in the else arm below,
     # zeroed the hunk-body counters mid-body, and a later removed line shaped
-    # like --- opened a bogus section (#398 round 13, S0).
-    lines = diff.split(chr(10))
+    # like --- opened a bogus section (#398 round 13, S0). A CRLF diff keeps its
+    # trailing CR under that split; one is stripped per line, and only one, so a
+    # lone CR inside a line is still content.
+    lines = [line[:-1] if line.endswith(chr(13)) else line for line in diff.split(chr(10))]
     #: Lines still owed to the hunk body the last @@ header declared, one counter
     #: per side. A context line is a line of BOTH sides, so it pays down both;
     #: summing the two declared counts double-counted it and the body never
@@ -1192,7 +1195,9 @@ def _section_paths(section: list[str]) -> tuple[str | None, str | None]:
         elif raw.startswith("rename to ") or raw.startswith("copy to "):
             new_label = _unquote_path(raw.split(" ", 2)[2].rstrip(chr(9)))
         elif raw.startswith("--- "):
-            old_label = _unquote_path(raw[4:].rstrip(chr(9)))
+            # A GNU diff -ruN label ends with a TAB and a timestamp; the path
+            # ends at the first TAB.
+            old_label = _unquote_path(raw[4:].split(chr(9))[0])
         elif raw.startswith("+++ "):
             new_label = _new_file_path(raw)
 
@@ -1274,7 +1279,7 @@ def _new_side_contents(diff: str, *, root: str | Path | None, rev: str | None) -
             continue
 
         if probe.returncode == 0:
-            contents[path] = probe.stdout.split(chr(10))
+            contents[path] = [line[:-1] if line.endswith(chr(13)) else line for line in probe.stdout.split(chr(10))]
 
     return contents
 
@@ -1478,7 +1483,7 @@ def check_files(paths: Sequence[str]) -> report:
             continue
 
         file_claims, file_hits = scan_file(path, text)
-        scanned += sum(1 for line in text.splitlines() if comment_body(line) is not None)
+        scanned += sum(1 for line in text.split(chr(10)) if comment_body(line) is not None)
         claims.extend(file_claims)
         hits += file_hits
 
