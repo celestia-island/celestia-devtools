@@ -67,7 +67,7 @@ Modes
                       ``--strict`` upgrades. Only ``verify`` reports these:
                       wt_new's creation step and a manual call; ``sweep`` and
                       the post-checkout hook link caches and never verify.
-  selftest            offline assertions on a throwaway fixture (167; the
+  selftest            offline assertions on a throwaway fixture (169; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
@@ -313,12 +313,16 @@ def shim_integrity(main: str) -> list[str]:
             out.append(ch)
             i += 1
         text = "".join(out)
-        # a default value is syntax, not a word: ${x:-exec} spells exec
+        # a default or an alternate value is syntax, not a word: ${x:-exec}, ${x-exec}
+        # and ${x:+exec} all spell exec. The positional parameters are a word
+        # boundary to the eye only: $@exec is exec on the first argument, so the
+        # reference goes and the word is read.
         while True:
-            m = re.search(r"\${[^:{}]*:?-([^}]*)}", text)
+            m = re.search(r"\${[^:{}]*:?[-+]([^}]*)}", text)
             if m is None:
-                return text
+                break
             text = text[:m.start()] + m.group(1) + text[m.end():]
+        return text.replace("$@", "")
 
 
     def _store_package(path: str) -> str | None:
@@ -1642,6 +1646,12 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
     scoped_exec_entry = os.path.join(main, "node_modules", ".pnpm", "@types+exec@1.0.0", "node_modules", "@types", "exec", "bin", "pkg.js")
     os.makedirs(os.path.dirname(scoped_exec_entry))
     Path(scoped_exec_entry).write_text("// a scoped package with exec in its name")
+    # a package under a scope whose own name is exec: the at sign alone carries the word
+    at_exec_entry = os.path.join(main, "node_modules", ".pnpm", "@exec+tool@1.0.0", "node_modules", "@exec", "tool", "bin", "pkg.js")
+    os.makedirs(os.path.dirname(at_exec_entry))
+    Path(at_exec_entry).write_text("// a package under a scope named exec")
+    os.makedirs(os.path.join(main, "node_modules", "@exec"), exist_ok=True)
+    os.symlink(os.path.dirname(os.path.dirname(at_exec_entry)), os.path.join(main, "node_modules", "@exec", "tool"))
     os.makedirs(os.path.join(main, "node_modules", "@types"), exist_ok=True)
     os.symlink(os.path.dirname(os.path.dirname(scoped_exec_entry)), os.path.join(main, "node_modules", "@types", "exec"))
     os.symlink(os.path.dirname(os.path.dirname(cap_entry)), os.path.join(main, "node_modules", "JSONStream"))
@@ -1702,7 +1712,7 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('a copy planted under another store entry is caught', '#!/bin/sh' + NL + '  exec node ' + DQ + '$basedir/../.pnpm/evil@1/node_modules/pkg/bin/evil.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a second command after a valid exec is caught', good_exec + ' ; sh /tmp/evil.sh' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a valid exec then another exec is caught', good_exec + ' ; exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
-        ('a payload carried by an interpreter flag with the entry last is caught', '#!/bin/sh' + NL + '  exec sh -c ' + SQ + '/tmp/evil.sh' + SQ + ' node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a payload carried by an interpreter flag, entry before the argument list, is caught', '#!/bin/sh' + NL + '  exec sh -c ' + SQ + '/tmp/evil.sh' + SQ + ' node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('an exec word inside a longer name is not an exec', '#!/bin/sh' + NL + '  my_exec=1' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 0),
         ('an exec word inside a comment is reported: never skipping a line costs this', '#!/bin/sh' + NL + '  # the generator does not exec here' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         # a store entry holding another package's name is a plant; the same
@@ -1768,6 +1778,10 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('an even run of backslashes ends the line, and the exec after it is read', '#!/bin/sh' + NL + 'a=b' + chr(92) * 2 + NL + 'exec node /tmp/attack.js ' + DQ + '$@' + DQ + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
         ('an even run of backslashes ends the line, and the verb after it is read', '#!/bin/sh' + NL + 'ab' + chr(92) * 2 + NL + 'rm -f /tmp/victim' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a scoped package whose name carries exec passes, with the NODE_PATH line the generator writes', '#!/bin/sh\n  export NODE_PATH="$basedir_abs/../.pnpm/@types+exec@1.0.0/node_modules/@types/exec/node_modules"\n  exec node "$basedir_abs/../@types/exec/bin/pkg.js" "$@"\n# cmd-shim-target=' + scoped_exec_entry + NL, 0),
+        ('a package under a scope named exec passes: the at sign alone carries the word', '#!/bin/sh\n  export NODE_PATH="$basedir_abs/../.pnpm/@exec+tool@1.0.0/node_modules/@exec/tool/node_modules"\n  exec node "$basedir_abs/../@exec/tool/bin/pkg.js" "$@"\n# cmd-shim-target=' + at_exec_entry + NL, 0),
+        ('an alternate value spelling exec is still an exec', '#!/bin/sh\n' + '\nx=1\n  ${x:+exec} /tmp/evil.sh "$@"' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a positional reference before exec is not a word boundary', '#!/bin/sh\n' + '\nset --\n  $@exec /tmp/evil.sh "$@"' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('an alternate value spelling a verb is still a verb', '#!/bin/sh\n' + '\n  ${PATH:+rm} -f /tmp/victim' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
     ]
     for name, text, want in cases:
         Path(os.path.join(bindir, 'tool')).write_text(text)
