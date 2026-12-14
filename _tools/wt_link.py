@@ -315,59 +315,13 @@ def shim_integrity(main: str) -> list[str]:
         name = ("@" + dirname[1:].split("@", 1)[0]) if dirname.startswith("@") else dirname.split("@", 1)[0]
         return held if held == name.replace("+", "/") else None
 
-    def _strip_comment(line: str, in_string: bool = False) -> str:
-        """The code part of a line: only a line whose first word is # is a comment.
-
-        sh reads # as a comment at the start of a word, and deciding that would
-        mean tracking words through escapes, line continuations and nested
-        expansions. Getting it most of the way right leaves x=1 followed by an
-        escaped space then #;exec reading as a comment while sh runs the exec.
-        So a line is a comment only when its first non-blank character is #,
-        a # anywhere else stays data, and a line that opens inside a string
-        (a quote on an earlier line) is not at the start of a word at all.
-        Over this workspace 205 lines carry a mid-line # and none of them also
-        carries a verb or an exec.
-        """
-        if in_string:
-            return line
-        stripped = line.lstrip(" " + chr(9))
-        return "" if stripped.startswith("#") else line
-
-    def _unclosed_quote(text: str) -> list[bool]:
-        """For each physical line, whether it starts inside a string.
-
-        sh stops scanning a line at a comment and a backslash escapes the next
-        character outside single quotes, so both are modelled: a quote in a
-        comment opens nothing, and an escaped quote closes nothing. Without
-        them a comment carrying an odd apostrophe, or a double-quoted string
-        holding an escaped quote, carries the wrong state forward and the next
-        line reads as a comment while sh runs it.
-        """
-        out: list[bool] = []
-        q: str | None = None
-        for raw in text.split(chr(10)):
-            out.append(q is not None)
-            if q is None and raw.lstrip(" " + chr(9)).startswith("#"):
-                continue
-            i = 0
-            while i < len(raw):
-                ch = raw[i]
-                if q is not None:
-                    if q == chr(39):
-                        if ch == q:
-                            q = None
-                    elif ch == chr(92):
-                        i += 1
-                    elif ch == q:
-                        q = None
-                elif ch == chr(92):
-                    i += 1
-                elif ch == chr(34) or ch == chr(39):
-                    q = ch
-                i += 1
-        return out
-
-
+    # Comment lines are not special-cased. Deciding where sh stops reading a
+    # line means tracking words through escapes, quotes, brace and command
+    # substitution nesting, and every approximation of it that was tried here
+    # left a shape where the check skipped a line sh runs. Reading every line
+    # instead costs nothing on real shims: of 28490 whole-line comments and
+    # 1178 lines carrying a hash across 2166 of them, none also names a verb
+    # or an exec.
     def _same_bytes(a: str, b: str) -> bool:
         """Whether two paths name the same file on disk, whatever symlinks spell them.
 
@@ -469,8 +423,7 @@ def shim_integrity(main: str) -> list[str]:
                 if pending:
                     joined_parts.append(pending)
                 joined = NL.join(joined_parts)
-                states = _unclosed_quote(joined)
-                lines = [raw for k, raw in enumerate(joined.split(NL)) if exec_word.search(_strip_comment(raw, states[k]))]
+                lines = [raw for raw in joined.split(NL) if exec_word.search(raw)]
 
                 body = joined[: joined.rstrip().rfind(target.group(0).rstrip(chr(13)))]
 
@@ -478,7 +431,7 @@ def shim_integrity(main: str) -> list[str]:
                     # The verb scan reads the same line state as the exec scan: a line that
                     # opens inside a string is not a comment at its first hash, and sh runs
                     # what follows it. Reading the stripped line here missed the verb half.
-                    code = _strip_comment(line, states[n - 1])
+                    code = line
                     if not code:
                         continue
                     hit = never.search(code)
@@ -1686,7 +1639,7 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('a valid exec then another exec is caught', good_exec + ' ; exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a payload carried by an interpreter flag with the entry last is caught', '#!/bin/sh' + NL + '  exec sh -c ' + SQ + '/tmp/evil.sh' + SQ + ' node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('an exec word inside a longer name is not an exec', '#!/bin/sh' + NL + '  my_exec=1' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 0),
-        ('an exec word inside a comment is not an exec', '#!/bin/sh' + NL + '  # the generator does not exec here' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 0),
+        ('an exec word inside a comment is reported: never skipping a line costs this', '#!/bin/sh' + NL + '  # the generator does not exec here' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         # a store entry holding another package's name is a plant; the same
         # package under another tree's store is bookkeeping
         ('a shebang argument copied from the bin is caught, since node flags run code', '#!/bin/sh' + NL + '  exec node --experimental-vm-modules ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
@@ -1700,7 +1653,7 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('a plain shim without the argument list passes', good.replace(' ' + DQ + '$@' + DQ, '') + NL + '# cmd-shim-target=' + T + NL, 0),
         ('a hash mid-word does not hide what follows', good_exec + NL + 'x=1#;exec /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a hash mid-word does not hide a verb', good_exec + NL + 'x=1#;/bin/rm -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
-        ('a hash at word start is a comment', good_exec + NL + '  # exec /tmp/evil.sh' + NL + '# cmd-shim-target=' + T + NL, 0),
+        ('a hash at word start is read as code: the cost of never skipping a line', good_exec + NL + '  # exec /tmp/evil.sh' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('the generator parameter expansion with a hash passes', good_exec + NL + '  rest=${rest#*:}' + NL + '# cmd-shim-target=' + T + NL, 0),
         ('an escaped separator before a hash does not hide an exec', good_exec + NL + 'x=1\\ #;exec /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a command substitution before a hash does not hide an exec', good_exec + NL + 'x=$(true)#;exec /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
@@ -1718,13 +1671,13 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('a line separator before a hash does not hide a verb', good_exec + NL + '  ' + chr(0x2028) + '#;/bin/rm -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a carriage return before a hash does not hide an exec', good_exec + NL + '  ' + chr(13) + '#;exec /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a carriage return before a hash does not hide a verb', good_exec + NL + '  ' + chr(13) + '#;/bin/rm -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
-        ('a space before a hash is a comment', good_exec + NL + '  #;exec /tmp/evil.sh ' + DQ + '\$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 0),
-        ('a tab before a hash is a comment', good_exec + NL + '  \t#;exec /tmp/evil.sh ' + DQ + '\$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 0),
+        ('a space before a hash is read as code', good_exec + NL + '  #;exec /tmp/evil.sh ' + DQ + '\$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a tab before a hash is read as code', good_exec + NL + '  \t#;exec /tmp/evil.sh ' + DQ + '\$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a byte order mark before a hash does not hide an exec', good_exec + NL + '  ' + chr(0xFEFF) + '#;exec /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a byte order mark before a hash does not hide a verb', good_exec + NL + '  ' + chr(0xFEFF) + '#;/bin/rm -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('an escaped quote inside a string does not hide an exec', '#!/bin/sh' + NL + '  p=' + DQ + 'q' + chr(92) + DQ + NL + '  #' + DQ + '; exec /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('an apostrophe inside a comment does not open a string', '#!/bin/sh' + NL + '  # shim' + SQ + 's note' + NL + '  x=' + DQ + NL + '  y=' + SQ + NL + '  #' + DQ + '; exec /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
-        ('a comment that names an exec passes', good_exec + NL + '  # the generator does not exec here' + NL + '# cmd-shim-target=' + T + NL, 0),
+        ('a comment that names an exec is reported, the cost of never skipping', good_exec + NL + '  # the generator does not exec here' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a verb behind a string opened on an earlier line is caught', '#!/bin/sh' + NL + 'x=' + SQ + NL + '#' + SQ + '; /bin/rm -f /tmp/victim' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a verb behind a double-quoted string from an earlier line is caught', '#!/bin/sh' + NL + 'x=' + DQ + NL + '#' + DQ + '; /bin/rm -f /tmp/victim' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
     ]
