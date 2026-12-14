@@ -756,12 +756,18 @@ def scan_diff(diff: str, contents: Mapping[str, Sequence[str]] | None = None) ->
     files = list(iter_diff_files(diff))
     file_index = 0
 
+    in_hunk_section = False
+
     for raw in diff.splitlines():
-        if _header_paths(raw) is not None:
+        if _starts_a_file(raw, current_path if not in_hunk_section else None, in_hunk_section):
             close_file()
             current_path = files[file_index][1] if file_index < len(files) else None
             file_index += 1
+            in_hunk_section = False
             continue
+
+        if _HUNK_HEADER.match(raw):
+            in_hunk_section = True
 
         hunk = _HUNK_HEADER.match(raw)
 
@@ -1091,6 +1097,33 @@ def _git_env() -> dict[str, str]:
     env["GIT_OPTIONAL_LOCKS"] = "0"
     return env
 
+def _starts_a_file(raw: str, current: str | None, in_hunk: bool) -> bool:
+    """Whether ``raw`` begins a new file section of a unified diff.
+
+    ONE predicate, used by everything that walks a diff: the file enumerator,
+    the claim walker and the witness. They used to each decide for themselves
+    — the enumerator also accepted a bare ``--- `` label, the other two only a
+    parseable ``diff --git`` — so a diff whose ``diff --git`` line could not be
+    parsed (git's ``--no-prefix`` spelling, ``diff.mnemonicPrefix``) gave the
+    enumerator one file and the walker zero. The index then shifted or the path
+    stayed ``None`, the added comment lines were dropped, and the witness —
+    using the same broken predicate — agreed on zero. A master REFUSAL became
+    a skip (#398 round 7, S0). Shared detection is the fix: a disagreement is
+    no longer expressible.
+
+    A ``--- `` at top level opens a section only when no file is open: after a
+    parseable ``diff --git`` it is that file's old-side label, and inside a
+    hunk it is content. A commit message quoting a ``---`` row (git
+    format-patch) opens a phantom section under this rule; that reads a
+    non-test path at worst and errs toward refusing, which is the direction
+    this gate is allowed to err in.
+    """
+
+    if _header_paths(raw) is not None:
+        return True
+
+    return (current is None) and (not in_hunk) and raw.startswith("--- ")
+
 def iter_diff_files(diff: str) -> Iterator[tuple[str, str]]:
     """Yield ``(old_path, new_path)`` per file in a unified diff, in order.
 
@@ -1136,13 +1169,23 @@ def iter_diff_files(diff: str) -> Iterator[tuple[str, str]]:
             yield o, n
 
     for raw in diff.splitlines():
-        paths = _header_paths(raw)
-
-        if paths is not None:
+        if _starts_a_file(raw, old, in_hunk):
             yield from flush()
-            old, new = paths
+            paths = _header_paths(raw)
+
+            if paths is not None:
+                old, new = paths
+            else:
+                # A section opening on a bare ``--- `` label (an unparseable
+                # ``diff --git``): the labels below it fill both sides.
+                old = new = None
+
             old_label = new_label = None
             in_hunk = False
+
+            if raw.startswith("--- "):
+                old_label = _unquote_path(raw[4:].rstrip(chr(9)))
+
             continue
 
         if _HUNK_HEADER.match(raw):
@@ -1341,7 +1384,7 @@ def _recount_added_comment_lines(diff: str) -> int:
     file_index = 0
 
     for raw in diff.splitlines():
-        if _header_paths(raw) is not None:
+        if _starts_a_file(raw, path, False):
             path = files[file_index][1] if file_index < len(files) else None
             file_index += 1
             continue

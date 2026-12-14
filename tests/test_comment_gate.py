@@ -553,6 +553,25 @@ class test_relocated_prose_and_the_skip_lane:
         report = comment_gate.check_diff(with_hunks)
         assert [(claim.path, claim.line) for claim in report.claims] == [("tests/my b/new_test.py", 1)]
 
+    def test_an_unprefixed_diff_is_still_judged(self):
+        """#398 round 7 S0: git can spell a diff without a/ b/ prefixes, and every reader must agree on where a file starts.
+
+        Under diff.noprefix / --no-prefix the diff --git line is unparseable,
+        so the enumerator fell back to the ---/+++ labels and found the file
+        while the walker — deciding "a new file" by the diff --git line alone —
+        found none. The added comment line landed on no path, both roads
+        reported zero, and a master REFUSAL became a skip. One shared
+        predicate now decides, so the two cannot disagree.
+        MUT:398-shared-boundary -- making the walker test only the diff --git line again turns this into a skip and reds the test.
+        """
+        NL = chr(10)
+        unprefixed = NL.join(["diff --git tests/a_test.py tests/a_test.py", "--- tests/a_test.py", "+++ tests/a_test.py", "@@ -1,0 +2 @@ def test_a():", "+    # measured: this catches the clamp", ""])
+        assert [new for _old, new in comment_gate.iter_diff_files(unprefixed)] == ["tests/a_test.py"]
+        report = comment_gate.check_diff(unprefixed)
+        assert (report.scanned_lines, len(report.claims)) == (1, 1), (report.scanned_lines, [c.path for c in report.claims])
+        assert (not report.ok) and (report.skipped is None)
+        assert comment_gate._recount_added_comment_lines(unprefixed) == 1
+
     def test_a_hunk_line_shaped_like_a_header_is_not_a_header(self):
         """#398 round 5 S0: inside a hunk every line is content, prefixed by one character.
 
