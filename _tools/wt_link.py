@@ -450,13 +450,13 @@ def shim_integrity(main: str) -> list[str]:
                 if pending:
                     joined_parts.append(pending)
                 joined = NL.join(joined_parts)
-                # The target line is the generator's own record and comes last; the exec scan reads the body before it, so a package whose name carries -exec is not refused for its own bookkeeping.
-                # The target line is the generator's own record only when it stands on its own line. A backslash on the line above joins it to that line, and sh runs whatever follows the target there, so the cut is made only at a line start and otherwise the whole text is scanned.
-                # The target line is the generator's own record only when it stands alone: one line, the whole line, nothing after it. A backslash or an open quote on the line above makes its hash data and sh runs what follows; a second copy of the line lets a payload hide between them. Any of those and the whole text is scanned.
+                # The target line is the generator's own record only when it is the whole line: one line, nothing after it, a path with no shell syntax in it, and no second copy. A backslash or an open quote on the line above makes its hash data and sh runs what follows, so any of those and the whole text is scanned.
                 tok = target.group(0).rstrip(chr(13))
                 stripped = joined.rstrip()
                 cut = stripped.rfind(tok)
-                alone = (cut == 0 or joined[cut - 1] == NL) and stripped[cut:] == tok and stripped.count(tok) == 1
+                path = target.group(1).rstrip(chr(13))
+                clean = not any(ch in path for ch in " ;'`|&()<>{}$\\")
+                alone = (cut == 0 or joined[cut - 1] == NL) and stripped[cut:] == tok and clean and stripped.count("# cmd-shim-target=") == 1
                 body = joined[:cut] if alone else joined
                 if stripped.count(tok) > 1:
                     problems.append("SHIM-INTEGRITY " + rel + ": the cmd-shim-target line appears more than once")
@@ -489,7 +489,7 @@ def shim_integrity(main: str) -> list[str]:
                 # needs them, and a reader can admit the exact flag or the exact node.
                 exec_shape = re.compile(
                     r"^exec(?: +(?:node(?:\.exe)?|\"\$basedir(?:_win)?/node(?:\.exe)?\")?)?"
-                    r" +\"(\$basedir(?:_abs|_win)?/[-+./0-9@_a-z]*)\"(?: +\"\$@\")? *$")
+                    r" +\"(\$basedir(?:_abs|_win)?/[-+./0-9@_A-Za-z]*)\"(?: +\"\$@\")? *$")
                 # A trailing backslash joins the next physical line, so the join
                 # happens before anything is read: a line ending in \ followed by
                 # #;exec ... is one line to sh, and splitting it first would make
@@ -1628,6 +1628,11 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
     scoped_other = os.path.join(scratch, "other_tree", "node_modules", ".pnpm", "@babel+core@7.29.13", "node_modules", "@babel", "core", "lib", "index.js")
     os.makedirs(os.path.dirname(scoped_other))
     Path(scoped_other).write_text("// the same scoped package, in another tree")
+    # a package whose name carries a capital
+    cap_entry = os.path.join(main, "node_modules", ".pnpm", "JSONStream@1.3.5", "node_modules", "JSONStream", "bin", "pkg.js")
+    os.makedirs(os.path.dirname(cap_entry))
+    Path(cap_entry).write_text("// a package with a capital")
+    os.symlink(os.path.dirname(os.path.dirname(cap_entry)), os.path.join(main, "node_modules", "JSONStream"))
     # a package whose name carries a never-needed verb
     rm_entry = os.path.join(main, "node_modules", ".pnpm", "some-rm@1.0.0", "node_modules", "some-rm", "bin", "pkg.js")
     os.makedirs(os.path.dirname(rm_entry))
@@ -1744,6 +1749,8 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('a default value without a colon spells exec too', good_exec + NL + '  ' + chr(36) + '{x-exec} /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a second copy of the target line is reported', good.rstrip(NL) + NL + 'sh /tmp/evil.sh' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a package whose name carries a verb in its path is not refused for that', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../some-rm/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + rm_entry + NL, 0),
+        ('a target line behind an open quote, standing last, is not a record: its tail is scanned', '#!/bin/sh' + NL + 'x=' + SQ + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + SQ + '; /bin/rm -f /tmp/victim' + NL, 1),
+        ('a package whose name carries a capital passes', '#!/bin/sh' + NL + '  exec node ' + DQ + '$basedir_abs/../JSONStream/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + cap_entry + NL, 0),
     ]
     for name, text, want in cases:
         Path(os.path.join(bindir, 'tool')).write_text(text)
