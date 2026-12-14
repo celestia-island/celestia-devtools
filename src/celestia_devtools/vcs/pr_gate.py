@@ -1686,7 +1686,7 @@ def _diff_paths(diff_text: str) -> list[str]:
     paths: list[str] = []
 
     for _old, new in iter_diff_files(diff_text):
-        if new not in paths:
+        if (new is not None) and (new not in paths):
             paths.append(new)
 
     return paths

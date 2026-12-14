@@ -578,6 +578,41 @@ class test_relocated_prose_and_the_skip_lane:
         quoted = NL.join(["diff --git a/tests/x.test.ts b/tests/x.test.ts", "--- a/tests/x.test.ts", "+++ b/tests/x.test.ts", "@@ -1,0 +1,2 @@", "+diff --git a/fake b/fake", "+// measured: real claim", ""])
         assert [new for _old, new in comment_gate.iter_diff_files(quoted)] == ["tests/x.test.ts"]
 
+    def test_a_section_that_names_no_path_keeps_the_later_files_aligned(self):
+        """#398 round 10 S0 (all three lanes): a path-less section must still advance the walkers once.
+
+        A mode-only change, a binary file, or a "diff --git" quoted inside a
+        commit message opens a section that names no path. When the enumerator
+        yielded nothing for it while the walker advanced once, every later file
+        shifted by one, the witness read the same shifted list, and a new
+        unanchored claim in the second file was skipped where master refused.
+        Sections are now the unit: one per file, whatever they name.
+        MUT:398-pathless-section -- making iter_diff_files skip a (None, None) section reds this test.
+        """
+        NL = chr(10)
+        claim = NL.join(["diff --git tests/test_x.py tests/test_x.py", "--- tests/test_x.py", "+++ tests/test_x.py", "@@ -1,0 +1,1 @@", "+# measured: this catches it", ""])
+        binary_first = NL.join(["diff --git assets/logo.bin assets/logo.bin", "Binary files a/assets/logo.bin and b/assets/logo.bin differ", ""]) + claim
+        mode_first = NL.join(["diff --git assets/logo.bin assets/logo.bin", "old mode 100644", "new mode 100755", ""]) + claim
+        quoted_in_message = NL.join(["From 0000 Mon Sep 17 00:00:00 2001", "Subject: parser", "", "diff --git is how git writes a header.", "---", " tests/test_x.py | 1 +", "", ""]) + claim
+        for name, diff in (("binary", binary_first), ("mode-only", mode_first), ("quoted-in-message", quoted_in_message)):
+            report = comment_gate.check_diff(diff)
+            assert [(claim_.path, claim_.line) for claim_ in report.claims] == [("tests/test_x.py", 1)], (name, [c.path for c in report.claims])
+            assert (not report.ok) and (report.skipped is None), name
+
+    def test_a_label_only_diff_without_diff_git_lines_is_judged(self):
+        """#398 round 10 S1: GNU diff -ruN writes no diff --git lines at all; its --- / +++ labels are the only headers.
+
+        The bare --- arm opened a section only while no hunk was live, so the
+        first file's @@ closed the door and every later file was judged as the
+        first one. A label-only diff is now cut at every top-level --- label.
+        MUT:398-gnu-labels -- gating the bare --- arm on not-in-a-hunk reds this test.
+        """
+        NL = chr(10)
+        two_files = NL.join(["--- old/docs/a.md", "+++ new/docs/a.md", "@@ -1 +1 @@", "-a", "+b", "--- old/tests/test_x.py", "+++ new/tests/test_x.py", "@@ -1,0 +1,1 @@", "+# measured: this catches it", ""])
+        assert [new for _old, new in comment_gate.iter_diff_files(two_files)] == ["new/docs/a.md", "new/tests/test_x.py"]
+        report = comment_gate.check_diff(two_files)
+        assert [(claim_.path, claim_.line) for claim_ in report.claims] == [("new/tests/test_x.py", 1)]
+
     def test_a_content_free_copy_names_its_path(self):
         """#398 round 9 S2: copy from / copy to are read like rename from / rename to, and the arm had no pin.
 

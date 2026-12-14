@@ -749,103 +749,92 @@ def scan_diff(diff: str, contents: Mapping[str, Sequence[str]] | None = None) ->
 
         return inside, problems
 
-    #: The files this diff touches, in order, with the ---/+++ lines as the
-    #: authority for each path (iter_diff_files says why the diff --git split
-    #: alone cannot be). The walker, the witness and pr_gate all read this one
-    #: list, so they cannot disagree about which file a hunk belongs to.
-    files = list(iter_diff_files(diff))
-    file_index = 0
+    #: One section per file (split_diff_sections says why that is the unit),
+    #: and the path of each resolved once by _section_paths. The walker, the
+    #: witness and pr_gate all read the same sections, so they cannot disagree
+    #: about which file a hunk belongs to.
+    for file_section in split_diff_sections(diff):
+        close_file()
+        _old_path, current_path = _section_paths(file_section)
 
-    in_hunk_section = False
+        for raw in file_section:
+            hunk = _HUNK_HEADER.match(raw)
 
-    for raw in diff.splitlines():
-        if _starts_a_file(raw, current_path if not in_hunk_section else None, in_hunk_section):
-            close_file()
-            current_path = files[file_index][1] if file_index < len(files) else None
-            file_index += 1
-            in_hunk_section = False
-            continue
+            if hunk:
+                start = int(hunk.group("start"))
 
-        if _HUNK_HEADER.match(raw):
-            in_hunk_section = True
+                # Hunk-start comparison is a cheap BOUND only (a hunk's declared
+                # body can be smaller than the lines it carries); the binding test
+                # that matters is the per-line one in `add()`.
+                gap_is_wide = (last_file_line is not None) and (start > (last_file_line + (2 * ANCHOR_WINDOW)))
 
-        hunk = _HUNK_HEADER.match(raw)
+                if gap_is_wide:
+                    close_section()
 
-        if hunk:
-            start = int(hunk.group("start"))
+                cursor = start
+                in_hunk = True
+                continue
 
-            # Hunk-start comparison is a cheap BOUND only (a hunk's declared
-            # body can be smaller than the lines it carries); the binding test
-            # that matters is the per-line one in `add()`.
-            gap_is_wide = (last_file_line is not None) and (start > (last_file_line + (2 * ANCHOR_WINDOW)))
+            if not in_hunk:
+                # Header block only. The path was already resolved from the ---/+++
+                # lines by iter_diff_files; nothing more to read here.
+                continue
 
-            if gap_is_wide:
-                close_section()
+            # A hunk line is classified by its FIRST character ONLY, and the rest
+            # of the line is the CONTENT that follows it. Matching the header
+            # prefixes instead (`+++ ` / `--- `) ate a real added line whose content
+            # itself began with `++` — found in round 2 with a live `git diff`.
+            prefix, body = raw[:1], raw[1:]
 
-            cursor = start
-            in_hunk = True
-            continue
+            if prefix == "+":
+                if current_path and is_test_path(current_path):
+                    content = _content(body)
+                    shown_lines.setdefault(current_path, {})[cursor] = content
+                    # Classification is deferred: whether this line is prose depends
+                    # on the file's docstring state, which needs lines this hunk may
+                    # never show. `settle()` below applies it once, after the walk.
+                    shown_after_walk.append((current_path, cursor, content))
+                    add(cursor, content)
 
-        if not in_hunk:
-            # Header block only. The path was already resolved from the ---/+++
-            # lines by iter_diff_files; nothing more to read here.
-            continue
+                cursor += 1
+                continue
 
-        # A hunk line is classified by its FIRST character ONLY, and the rest
-        # of the line is the CONTENT that follows it. Matching the header
-        # prefixes instead (`+++ ` / `--- `) ate a real added line whose content
-        # itself began with `++` — found in round 2 with a live `git diff`.
-        prefix, body = raw[:1], raw[1:]
+            if prefix == " ":
+                # Context feeds the geometry but is never a claim candidate: the
+                # gate judges what this change ADDS. It is prefixed so a context
+                # line that is CODE can never be read as a comment (`as [never]`
+                # hit the vocabulary from inside a context line — measured).
+                if (current_path is not None) and is_test_path(current_path):
+                    # A context line is GEOMETRY for the window and nothing else:
+                    # it can anchor a claim (it is a line of the file the reader
+                    # sees) but it can never BE a claim, because the gate judges
+                    # what this change adds. Prefixing it with an explicit context
+                    # marker is what makes that structural rather than incidental.
+                    #
+                    # Its TEXT is recorded for the per-file docstring pass: a
+                    # context line is real file content, and a state computed
+                    # without it reads the next hunk's closer as an opener — the
+                    # round-7 defect.
+                    shown_lines.setdefault(current_path, {}).setdefault(cursor, body)
+                    add(cursor, CONTEXT_MARK + body)
 
-        if prefix == "+":
-            if current_path and is_test_path(current_path):
-                content = _content(body)
-                shown_lines.setdefault(current_path, {})[cursor] = content
-                # Classification is deferred: whether this line is prose depends
-                # on the file's docstring state, which needs lines this hunk may
-                # never show. `settle()` below applies it once, after the walk.
-                shown_after_walk.append((current_path, cursor, content))
-                add(cursor, content)
+                cursor += 1
+                continue
 
-            cursor += 1
-            continue
+            if prefix in ("-", "\\"):
+                # A removal shifts nothing in the NEW file: `-` lines do not advance
+                # its line numbers, and `\ No newline` is not a line at all.
+                continue
 
-        if prefix == " ":
-            # Context feeds the geometry but is never a claim candidate: the
-            # gate judges what this change ADDS. It is prefixed so a context
-            # line that is CODE can never be read as a comment (`as [never]`
-            # hit the vocabulary from inside a context line — measured).
-            if (current_path is not None) and is_test_path(current_path):
-                # A context line is GEOMETRY for the window and nothing else:
-                # it can anchor a claim (it is a line of the file the reader
-                # sees) but it can never BE a claim, because the gate judges
-                # what this change adds. Prefixing it with an explicit context
-                # marker is what makes that structural rather than incidental.
-                #
-                # Its TEXT is recorded for the per-file docstring pass: a
-                # context line is real file content, and a state computed
-                # without it reads the next hunk's closer as an opener — the
-                # round-7 defect.
-                shown_lines.setdefault(current_path, {}).setdefault(cursor, body)
-                add(cursor, CONTEXT_MARK + body)
+            if raw == "":
+                continue
 
-            cursor += 1
-            continue
+        close_file()
 
-        if prefix in ("-", "\\"):
-            # A removal shifts nothing in the NEW file: `-` lines do not advance
-            # its line numbers, and `\ No newline` is not a line at all.
-            continue
-
-        if raw == "":
-            continue
-
-    close_file()
-
-    # The docstring state, ONCE PER FILE, over every line the file has (shown
-    # lines from the patch, the rest from `contents`). Only then can a line be
-    # classified: a ``\"\"\"`` that closes a block is prose even though it ends the
-    # block, which a per-hunk state cannot know.
+        # The docstring state, ONCE PER FILE, over every line the file has (shown
+        # lines from the patch, the rest from `contents`). Only then can a line be
+        # classified: a ``\"\"\"`` that closes a block is prose even though it ends the
+        # block, which a per-hunk state cannot know.
     for path, shown in per_file_shown.items():
         inside_docstrings[path], problems = docstring_span(path, shown)
         notes.extend(problems)
@@ -1097,150 +1086,106 @@ def _git_env() -> dict[str, str]:
     env["GIT_OPTIONAL_LOCKS"] = "0"
     return env
 
-def _starts_a_file(raw: str, current: str | None, in_hunk: bool) -> bool:
-    """Whether ``raw`` begins a new file section of a unified diff.
+def split_diff_sections(diff: str) -> list[list[str]]:
+    """Split a unified diff into its file sections, each a list of raw lines.
 
-    ONE predicate, used by everything that walks a diff: the file enumerator,
-    the claim walker and the witness. They used to each decide for themselves
-    — the enumerator also accepted a bare ``--- `` label, the other two only a
-    parseable ``diff --git`` — so a diff whose ``diff --git`` line could not be
-    parsed (git's ``--no-prefix`` spelling, ``diff.mnemonicPrefix``) gave the
-    enumerator one file and the walker zero. The index then shifted or the path
-    stayed ``None`, the added comment lines were dropped, and the witness —
-    using the same broken predicate — agreed on zero. A master REFUSAL became
-    a skip (#398 round 7, S0). Shared detection is the fix: a disagreement is
-    no longer expressible.
-
-    A ``--- `` at top level opens a section only when no file is open: after a
-    parseable ``diff --git`` it is that file's old-side label, and inside a
-    hunk it is content. A commit message quoting a ``---`` row (git
-    format-patch) opens a phantom section under this rule; that reads a
-    non-test path at worst and errs toward refusing, which is the direction
-    this gate is allowed to err in.
+    A section begins at a line beginning with `diff --git` (whatever git
+    spelled after it — prefixed, `--no-prefix`, mnemonic, or quoted inside a
+    commit message) or, when no section is open yet, at a bare `--- ` label
+    (GNU `diff -ruN`, which writes no `diff --git` lines at all). Every line
+    that follows belongs to that section until the next section begins: header
+    lines, hunks and content alike. This is the ONE place a diff is cut into
+    files; the enumerator, the claim walker and the witness all consume these
+    sections, so "how many files" and "how many sections" cannot disagree —
+    the desync that let a path-less section (a mode-only change, a binary file,
+    a `diff --git` quoted in a commit message) shift every later file by one
+    and make both roads agree on the wrong one (#398 round 10, S0, found by
+    all three lanes).
     """
+    sections: list[list[str]] = []
+    current: list[str] | None = None
 
-    # An UNPARSEABLE diff --git line (git's --no-prefix / mnemonic spelling)
-    # still opens a section wherever it appears: every line of a hunk carries
-    # a one-character prefix, so a line that begins with diff --git is never
-    # content. Round 9's two lanes found that gating the bare arm on "not in
-    # a hunk" left every file after the first unreachable in such a diff, and
-    # the two roads agreed on the same short file list.
-    if raw.startswith("diff --git "):
-        return True
+    lines = diff.splitlines()
+    #: True while the lines after a diff --git header are still that section's
+    #: header (its index/similarity/rename lines and its own ---/+++ labels); a
+    #: GNU diff -ruN section has no diff --git line and starts at its --- label.
+    in_header = False
 
-    if _header_paths(raw) is not None:
-        return True
+    for i, raw in enumerate(lines):
+        if raw.startswith("diff --git "):
+            starts = True
+            in_header = True
+        elif raw.startswith("--- ") and ((i + 1) < len(lines)) and lines[i + 1].startswith("+++ "):
+            starts = not in_header
+        else:
+            starts = False
 
-    return (current is None) and (not in_hunk) and raw.startswith("--- ")
+        if starts:
+            current = []
+            sections.append(current)
+        elif current is None:
+            continue
 
-def iter_diff_files(diff: str) -> Iterator[tuple[str, str]]:
-    """Yield ``(old_path, new_path)`` per file in a unified diff, in order.
+        current.append(raw)
 
-    The ``diff --git a/<old> b/<new>`` line is ambiguous by construction:
-    either word may be a quoted string holding spaces, and a bare path may
-    itself contain `` b/``, so no left- or right-anchored split is right for
-    every header (three rounds of #398 each found a shape the previous split
-    got wrong). The ``--- a/<old>`` and ``+++ b/<new>`` lines that follow
-    name exactly one path each and are the authority when present; the
-    ``diff --git`` split is only the fallback for a header with no such lines
-    (a mode-only change, a binary patch).
+        if _HUNK_HEADER.match(raw):
+            in_header = False
 
-    **Hunk state is what makes "the authority" true.** A patch's own content
-    is prefixed by one character, so a removed line whose text starts with
-    ``-- `` appears as ``--- …`` and an added line whose text starts with
-    ``++ `` appears as ``+++ …``. Reading those as file headers is not a
-    theoretical worry: measured on real ``git diff`` output, a deleted
-    ``--- measured: this catches it`` row inside a hunk was taken as the new
-    path, the merge chain then found no test file, and a master REFUSAL
-    became a green skip on a diff that adds a new unanchored claim. So the
-    walker tracks ``in_hunk``: it opens at ``@@``, closes at the next
-    ``diff --git``, and no line between ``@@`` and the next file boundary is
-    ever read as a header.
+    return sections
 
-    A ``--- /dev/null`` (new file) or ``+++ /dev/null`` (deletion) yields the
-    other side for both, so a caller never sees ``/dev/null`` as a path.
+def _section_paths(section: list[str]) -> tuple[str | None, str | None]:
+    """The (old, new) paths of one diff section, from whichever line names them.
+
+    A content-free rename or copy spells them on `rename from/to` / `copy from/to`;
+    otherwise the `--- a/<old>` / `+++ b/<new>` lines do; otherwise the section's
+    own `diff --git` line is split. A section naming no path at all (a mode-only
+    change, a binary file, a `diff --git` quoted inside a commit message) yields
+    `(None, None)`, and a `/dev/null` side folds to the other.
     """
     old = new = None
     old_label = new_label = None
-    in_hunk = False
+    header = section[0] if section else ""
 
-    def flush() -> Iterator[tuple[str, str]]:
-        o = old_label if old_label is not None else old
-        n = new_label if new_label is not None else new
-
-        if (o == "/dev/null") or (o is None):
-            o = n
-
-        if (n == "/dev/null") or (n is None):
-            n = o
-
-        if (o is not None) and (n is not None):
-            yield o, n
-
-    for raw in diff.splitlines():
-        if _starts_a_file(raw, old, in_hunk):
-            yield from flush()
-            paths = _header_paths(raw)
-
-            if paths is not None:
-                old, new = paths
-            else:
-                # A section opening on a bare ``--- `` label (an unparseable
-                # ``diff --git``): the labels below it fill both sides.
-                old = new = None
-
-            old_label = new_label = None
-            in_hunk = False
-
-            if raw.startswith("--- "):
-                old_label = _unquote_path(raw[4:].rstrip(chr(9)))
-
-            continue
-
+    for raw in section:
         if _HUNK_HEADER.match(raw):
-            in_hunk = True
-            continue
-
-        if in_hunk:
-            # Inside a hunk every line is content (prefixed by one character);
-            # none of them is a header, however much it looks like one.
-            continue
-
-        # A pure rename (similarity 100%) has NO ---/+++ lines and no hunks: git
-        # spells its paths on its own two lines, each naming exactly one path.
-        # Without them the diff --git fallback splits a bare rename at the
-        # rightmost " b/", so a rename into such a path reported no test file
-        # and the merge chain announced "no test-file changes" over a diff that
-        # moved a test file (#398 round 6, S2).
-        for prefix, setter in (("rename from ", "old"), ("rename to ", "new"), ("copy from ", "old"), ("copy to ", "new")):
-            if not raw.startswith(prefix):
-                continue
-
-            label = _unquote_path(raw[len(prefix):].rstrip(chr(9)))
-
-            if setter == "old":
-                old_label = label
-            else:
-                new_label = label
-
             break
-        else:
-            label = None
 
-        if label is not None:
-            continue
-
-        if raw.startswith("--- "):
+        if raw.startswith("rename from ") or raw.startswith("copy from "):
+            old_label = _unquote_path(raw.split(" ", 2)[2].rstrip(chr(9)))
+        elif raw.startswith("rename to ") or raw.startswith("copy to "):
+            new_label = _unquote_path(raw.split(" ", 2)[2].rstrip(chr(9)))
+        elif raw.startswith("--- "):
             old_label = _unquote_path(raw[4:].rstrip(chr(9)))
-            continue
+        elif raw.startswith("+++ "):
+            new_label = _new_file_path(raw)
 
-        label = _new_file_path(raw)
+    paths = _header_paths(header)
 
-        if label is not None:
-            new_label = label
-            continue
+    if paths is not None:
+        old, new = paths
 
-    yield from flush()
+    o = old_label if old_label is not None else old
+    n = new_label if new_label is not None else new
+
+    if (o == "/dev/null") or (o is None):
+        o = n
+
+    if (n == "/dev/null") or (n is None):
+        n = o
+
+    return o, n
+
+def iter_diff_files(diff: str) -> Iterator[tuple[str | None, str | None]]:
+    """Yield `(old_path, new_path)` per file section, one per section, in order.
+
+    A section that names no path yields `(None, None)` so that a caller walking
+    sections by index stays aligned; `split_diff_sections` says why that
+    alignment is the whole point. A `--- /dev/null` (new file) or
+    `+++ /dev/null` (deletion) yields the other side for both.
+    """
+
+    for section in split_diff_sections(diff):
+        yield _section_paths(section)
 
 def _diff_new_paths(diff: str) -> list[str]:
     """The NEW-side path of every file the diff touches, in order, deduplicated."""
@@ -1396,46 +1341,35 @@ def _recount_added_comment_lines(diff: str) -> int:
     #: hunk and closed in a later one is the ordinary shape).
     state: dict[str, tuple[str, str]] = {}
     total = 0
-    #: The files this diff touches, resolved from the ---/+++ lines (the
-    #: diff --git split is ambiguous; iter_diff_files says why). The walker
-    #: takes the same list, so the two roads see the same files.
-    files = list(iter_diff_files(diff))
-    file_index = 0
+    sections = split_diff_sections(diff)
 
-    for raw in diff.splitlines():
-        if _starts_a_file(raw, path, False):
-            path = files[file_index][1] if file_index < len(files) else None
-            file_index += 1
-            continue
+    for section in sections:
+        _old_path, path = _section_paths(section)
 
-        if _HUNK_HEADER.match(raw):
-            continue
+        for raw in section[1:]:
+            if _HUNK_HEADER.match(raw):
+                continue
 
-        prefix, body = raw[:1], raw[1:]
+            prefix, body = raw[:1], raw[1:]
 
-        if (path is None) or (prefix not in ("+", " ", "-")) or not is_test_path(path):
-            continue
+            if (path is None) or (prefix not in ("+", " ", "-")) or not is_test_path(path):
+                continue
 
-        if prefix == "-":
-            continue
+            if prefix == "-":
+                continue
 
-        content = _content(body)
-        opened, quote = state.get(path, ("", ""))
-        was_inside = bool(opened)
-        opened, quote = _doc_state(content, opened, quote)
-        state[path] = (opened, quote)
+            content = _content(body)
+            opened, quote = state.get(path, ("", ""))
+            was_inside = bool(opened)
+            opened, quote = _doc_state(content, opened, quote)
+            state[path] = (opened, quote)
 
-        if prefix != "+":
-            continue
+            if prefix != "+":
+                continue
 
-        if (comment_body(content) is not None) or was_inside:
-            total += 1
+            if (comment_body(content) is not None) or was_inside:
+                total += 1
 
-    # No floor for a block the hunks leave open: every line that OPENS such a
-    # block is itself a comment line the classifier sees, so a non-zero total
-    # is already guaranteed whenever any of them is added. A "at least one"
-    # guard here would be a branch no diff can reach — round 7's mutation lane
-    # proved it by deleting it and watching the whole suite stay green.
     return total
 
 def check_diff(diff: str, *, root: str | Path | None = None, rev: str | None = None) -> report:
