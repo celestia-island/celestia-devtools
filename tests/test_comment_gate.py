@@ -482,6 +482,31 @@ class test_relocated_prose_and_the_skip_lane:
         assert comment_gate._new_file_path("+++ b/src/my app/clamp.test.ts" + chr(9)) == "src/my app/clamp.test.ts"
         assert comment_gate._new_file_path("+++ b/x.test.ts") == "x.test.ts"
 
+    def test_a_rename_into_a_b_slash_path_keeps_the_file(self):
+        """#398 round 4 S0 (two lanes independently): a rename has no same-path space, and a diff --git-only split reads its new word from the right.
+
+        For a rename into a path containing " b/" the rightmost candidate sits
+        INSIDE the new word, so the header split mid-path and pr_gate._diff_paths
+        handed the merge chain a non-test leaf: the whole comment gate was
+        skipped where master refused a new unanchored claim. The ---/+++ lines
+        name exactly one path each and are now the authority for every parser.
+        MUT:398-rename-b-slash -- reading the new path from the diff --git split alone makes this mis-split and reds the test.
+        """
+        diff = _diff(_hunk("+// measured: this catches the reload" + chr(10), start = 1, count = 1)).replace("a/a.test.ts", "a/tests/old name.txt").replace("b/a.test.ts", "b/tests/my b/plain.txt")
+        assert comment_gate._header_paths(diff.splitlines()[0]) == ("tests/old name.txt b/tests/my", "plain.txt")  # the diff --git split alone is wrong here, by construction
+        assert [new for _old, new in comment_gate.iter_diff_files(diff)] == ["tests/my b/plain.txt"]
+        report = comment_gate.check_diff(diff)
+        assert [(claim.path, claim.line) for claim in report.claims] == [("tests/my b/plain.txt", 1)]
+
+    def test_a_deletion_never_surfaces_dev_null_as_a_path(self):
+        """#398 round 4 S3: --- /dev/null and +++ /dev/null are markers, not paths.
+
+        MUT:398-dev-null -- dropping the /dev/null fold in iter_diff_files makes the first assertion contain /dev/null and reds the test.
+        """
+        gone = _diff(_hunk("-// measured: this catches it" + chr(10), start = 1, count = 0, old_count = 1)).replace("+++ b/a.test.ts", "+++ /dev/null")
+        assert comment_gate._diff_new_paths(gone) == ["a.test.ts"]
+        assert [new for _old, new in comment_gate.iter_diff_files(gone)] == ["a.test.ts"]
+
     def test_a_bare_header_path_still_parses(self):
         # The spelling every repository uses for an ASCII path, unchanged.
         assert comment_gate._header_paths("diff --git a/tests/x.test.ts b/tests/x.test.ts") == ("tests/x.test.ts", "tests/x.test.ts")

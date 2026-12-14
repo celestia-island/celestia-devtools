@@ -623,10 +623,7 @@ class test_merge_write_shape:
         mutate: title-unpinned-on-trailers
         """
         commits = [{"commit": {"message": "🛡️ An amended head subject.\n\nCo-authored-by: demiurge <d@x>"}}]
-        runner = _RecordingRunner(
-            [(200, self._pr()), (200, {"merged": True, "sha": "c" * 40}), (200, {"commit": {"message": f"{GOOD_TITLE} (#7)"}})],
-            commits = commits,
-        )
+        runner = _RecordingRunner([(200, self._pr()), (200, {"merged": True, "sha": "c" * 40}), (200, {"commit": {"message": f"{GOOD_TITLE} (#7)"}})], commits = commits)
         assert _gate("o/r", 7, "a" * 40, allow_cjk = False, do_merge = True, runner = runner) == 0
         payload = json.loads(runner.inputs[0] or "{}")
         assert payload["commit_title"] == f"{GOOD_TITLE} (#7)", payload
@@ -650,10 +647,7 @@ class test_merge_write_shape:
         """
         amended_subject = "🛡️ Harden the guard to the round-2 mutation review's own escapes."
         commits = [{"commit": {"message": f"{amended_subject}\n\nBody of the amended head."}}]
-        runner = _RecordingRunner(
-            [(200, self._pr()), (200, {"merged": True, "sha": "c" * 40}), (200, {"commit": {"message": f"{GOOD_TITLE} (#7)"}})],
-            commits = commits,
-        )
+        runner = _RecordingRunner([(200, self._pr()), (200, {"merged": True, "sha": "c" * 40}), (200, {"commit": {"message": f"{GOOD_TITLE} (#7)"}})], commits = commits)
         assert _gate("o/r", 7, "a" * 40, allow_cjk = False, do_merge = True, runner = runner) == 0
         payload = json.loads(runner.inputs[0] or "{}")
         # The landed title is the gate-validated PR title — NOT the head
@@ -2099,6 +2093,21 @@ class test_comment_gate_plumbing:
         assert "no test-file changes" not in out.out
         assert "MERGE REFUSED" in out.err
 
+    def test_a_rename_into_a_b_slash_path_reaches_the_comment_gate(self, capsys):
+        """#398 round 4 S0, at the seam: _diff_paths decides whether the gate runs, so the rename pin must live here too.
+
+        MUT:398-pr-gate-rename -- reading the path from the diff --git split alone makes the gate skip and reds this test.
+        """
+        bs_name = "tests/my b/plain.test.ts"
+        body = "@@ -1,0 +1,1 @@" + chr(10) + "+// measured: this pin catches the reload" + chr(10)
+        diff = "diff --git a/tests/old name.test.ts b/" + bs_name + chr(10) + "--- a/tests/old name.test.ts" + chr(10) + "+++ b/" + bs_name + chr(10) + body
+        pr, _diff = _comment_pr(body, filename = "packages/vue/src/plain.test.ts")
+        runner = diff_runner(pr, diff)
+        assert _gate("o/r", 1, "a" * 40, allow_cjk = False, do_merge = False, runner = runner) == 1
+        out = capsys.readouterr()
+        assert "no test-file changes" not in out.out
+        assert ("tests/my b/plain.test.ts:1" in out.err) and ("MERGE REFUSED" in out.err)
+
     def test_the_scanner_refusals_reach_the_merge_chain(self, capsys):
         """Zero-hit / zero-scanned refusals must refuse the MERGE, not just the module.
 
@@ -3076,7 +3085,7 @@ class snapshot_runner:
             # `_pr_file_list` is keyed on "fewer than 100 entries", so an empty
             # tail ends it. Without the empty tail a 100-path fixture makes
             # those two gates re-read page 1 forever.
-            if page > 1 and (len(self.files) <= self.page_size):
+            if (page > 1) and (len(self.files) <= self.page_size):
                 chunk = []
 
             # A bare string is a plain file; a dict is the endpoint's own entry
@@ -3089,7 +3098,7 @@ class snapshot_runner:
             # for `ref=<base sha>`; any other ref gets the 404 a head whose copy
             # was deleted or narrowed gives. MUT:stub-ref-blind — answering
             # whatever the ref makes a HEAD-side read look like the base read.
-            if self.manifest_status == 200 and f"ref={BASE_SHA}" not in joined:
+            if (self.manifest_status == 200) and (f"ref={BASE_SHA}" not in joined):
                 probe.returncode = 1
                 probe.stdout = "HTTP/2.0 404 Not Found\n\n" + json.dumps({"message": "Not Found"})
             elif self.manifest_status != 200:
@@ -3247,7 +3256,7 @@ output = ["static/docs/**"]
         rc, _runner = self._run(["packages/webui/src/App.tsx", "docs/en/guide.md"], manifest = manifest)
         assert rc == 1
         err = capsys.readouterr().err
-        assert 'artifact "console"' in err and 'artifact "docs-bundle"' in err
+        assert ('artifact "console"' in err) and ('artifact "docs-bundle"' in err)
 
     def test_paths_from_a_second_page_are_seen(self, capsys):
         # 100 filler paths make the first page full; the source change sits on
@@ -3377,7 +3386,7 @@ output = ["static/docs/**"]
         rc, _runner = self._run(["packages/webui/src/App.tsx"], body = body, manifest = broken)
         assert rc == 1
         captured = capsys.readouterr()
-        assert "unclosed '['" in captured.err or "glob" in captured.err
+        assert ("unclosed '['" in captured.err) or ("glob" in captured.err)
         assert "suppressed" not in captured.out
 
     def test_the_body_entry_cannot_excuse_an_unreadable_manifest(self, capsys):

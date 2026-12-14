@@ -488,7 +488,6 @@ def _gate_entry_re(token: str) -> "re.Pattern[str]":
 COMMENT_WAIVER_ENTRY_RE = _gate_entry_re("comment-gate-waiver")
 ARTIFACT_WAIVER_ENTRY_RE = _gate_entry_re("artifact-gate-waiver")
 
-
 #: A reason shorter than this is not a reason: "ok", "meh" and "n/a" all pass a
 #: bare non-empty test, and a waiver channel whose bar is that low is a mute
 #: button. The floor matches the signed file's ``basis:`` field, for the same
@@ -1671,34 +1670,24 @@ def _fetch_command(head: str, branch: str) -> str:
 def _diff_paths(diff_text: str) -> list[str]:
     """The new-side paths a unified diff touches, in either git spelling.
 
-    A path with a non-ASCII byte (or a quote, backslash or control character)
-    is emitted by git as a QUOTED header word with the bytes escaped, and a
-    path with a space is emitted bare — both are ordinary output of an
-    ordinary repository. A parser that knows only one spelling finds no path
-    or the wrong one, and this function's answer is what decides whether the
-    comment gate runs: the caller reads an empty list as "this PR touches no
-    test file" and skips the whole gate (#398 measured that fail-open end to
-    end, twice: once per spelling).
-
-    The parser is the scanner's, not a copy. Round 2 found the header pattern
-    duplicated here three lines below a docstring saying two copies is how
-    they drift — and the space bug lived in both copies at once.
+    This function's answer is what decides whether the comment gate runs: the
+    caller reads an empty list as "this PR touches no test file" and skips the
+    whole gate. So it reads the SAME file list the scanner does — the scanner's
+    own iter_diff_files, which takes the unambiguous --- a/<old> / +++ b/<new>
+    lines as the authority and falls back to the diff --git split only when
+    they are absent. Three rounds of #398 each found a header shape a
+    diff --git-only parser got wrong (quoted non-ASCII, a space, and a rename
+    into a path containing " b/"), and every one of them skipped the gate here
+    where master ran it.
     """
     # py-style-ok: no-block-imports: forwarded lazily, same contract as the other gates.
-    from celestia_devtools.lint.comment_gate import _header_paths
+    from celestia_devtools.lint.comment_gate import iter_diff_files
 
     paths: list[str] = []
 
-    for line in diff_text.splitlines():
-        header = _header_paths(line)
-
-        if header is None:
-            continue
-
-        current = header[1]
-
-        if (current not in paths) and (current != "/dev/null"):
-            paths.append(current)
+    for _old, new in iter_diff_files(diff_text):
+        if new not in paths:
+            paths.append(new)
 
     return paths
 
@@ -1823,7 +1812,7 @@ def _pr_file_list(repo: str, pr: int, *, runner = None, include_previous: bool =
                 # copy exception reds the copied-entry test.
                 moved = entry.get("status") != "copied"
 
-                if moved and isinstance(previous, str) and previous and previous != entry.get("filename"):
+                if moved and isinstance(previous, str) and previous and (previous != entry.get("filename")):
                     paths.append(previous)
 
         if len(files) < 100:

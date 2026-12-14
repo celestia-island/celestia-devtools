@@ -79,7 +79,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Mapping, Sequence
+from typing import Iterable, Iterator, Mapping, Sequence
 
 EXIT_OK = 0
 EXIT_FINDINGS = 1
@@ -749,12 +749,18 @@ def scan_diff(diff: str, contents: Mapping[str, Sequence[str]] | None = None) ->
 
         return inside, problems
 
-    for raw in diff.splitlines():
-        paths = _header_paths(raw)
+    #: The files this diff touches, in order, with the ---/+++ lines as the
+    #: authority for each path (iter_diff_files says why the diff --git split
+    #: alone cannot be). The walker, the witness and pr_gate all read this one
+    #: list, so they cannot disagree about which file a hunk belongs to.
+    files = list(iter_diff_files(diff))
+    file_index = 0
 
-        if paths is not None:
+    for raw in diff.splitlines():
+        if _header_paths(raw) is not None:
             close_file()
-            current_path = paths[1]
+            current_path = files[file_index][1] if file_index < len(files) else None
+            file_index += 1
             continue
 
         hunk = _HUNK_HEADER.match(raw)
@@ -775,13 +781,8 @@ def scan_diff(diff: str, contents: Mapping[str, Sequence[str]] | None = None) ->
             continue
 
         if not in_hunk:
-            # Header block only: the per-file label, which for a new file is
-            # the only place the real path appears (`a/` is ``/dev/null``).
-            label = _new_file_path(raw)
-
-            if label and (current_path is not None):
-                current_path = label
-
+            # Header block only. The path was already resolved from the ---/+++
+            # lines by iter_diff_files; nothing more to read here.
             continue
 
         # A hunk line is classified by its FIRST character ONLY, and the rest
@@ -1090,30 +1091,65 @@ def _git_env() -> dict[str, str]:
     env["GIT_OPTIONAL_LOCKS"] = "0"
     return env
 
-def _diff_new_paths(diff: str) -> list[str]:
-    """The NEW-side path of every file the diff touches, in order, deduplicated."""
-    paths: list[str] = []
-    current: str | None = None
+def iter_diff_files(diff: str) -> Iterator[tuple[str, str]]:
+    """Yield ``(old_path, new_path)`` per file in a unified diff, in order.
+
+    The ``diff --git a/<old> b/<new>`` line is ambiguous by construction:
+    either word may be a quoted string holding spaces, and a bare path may
+    itself contain `` b/``, so no left- or right-anchored split is right for
+    every header (three rounds of #398 each found a shape the previous split
+    got wrong). The ``--- a/<old>`` and ``+++ b/<new>`` lines that follow
+    are not ambiguous — each names exactly one path — so they are the
+    authority when present, and the ``diff --git`` split is only the fallback
+    for a header with no such lines (a mode-only change, a binary patch).
+
+    A ``--- /dev/null`` (new file) or ``+++ /dev/null`` (deletion) yields the
+    other side for both, so a caller never sees ``/dev/null`` as a path.
+    """
+    old = new = None
+    old_label = new_label = None
+
+    def flush() -> Iterator[tuple[str, str]]:
+        o = old_label if old_label is not None else old
+        n = new_label if new_label is not None else new
+
+        if (o == "/dev/null") or (o is None):
+            o = n
+
+        if (n == "/dev/null") or (n is None):
+            n = o
+
+        if (o is not None) and (n is not None):
+            yield o, n
 
     for raw in diff.splitlines():
-        header = _header_paths(raw)
+        paths = _header_paths(raw)
 
-        if header is not None:
-            current = header[1]
+        if paths is not None:
+            yield from flush()
+            old, new = paths
+            old_label = new_label = None
+            continue
 
-            if (current not in paths) and (current != "/dev/null"):
-                paths.append(current)
-
+        if raw.startswith("--- "):
+            old_label = _unquote_path(raw[4:].rstrip(chr(9)))
             continue
 
         label = _new_file_path(raw)
 
-        if label and (current is not None):
-            # A new file spells its path only here (`a/` is ``/dev/null``).
-            current = label
+        if label is not None:
+            new_label = label
+            continue
 
-            if current not in paths:
-                paths.append(current)
+    yield from flush()
+
+def _diff_new_paths(diff: str) -> list[str]:
+    """The NEW-side path of every file the diff touches, in order, deduplicated."""
+    paths: list[str] = []
+
+    for _old, new in iter_diff_files(diff):
+        if new not in paths:
+            paths.append(new)
 
     return paths
 
@@ -1262,12 +1298,16 @@ def _recount_added_comment_lines(diff: str) -> int:
     #: hunk and closed in a later one is the ordinary shape).
     state: dict[str, tuple[str, str]] = {}
     total = 0
+    #: The files this diff touches, resolved from the ---/+++ lines (the
+    #: diff --git split is ambiguous; iter_diff_files says why). The walker
+    #: takes the same list, so the two roads see the same files.
+    files = list(iter_diff_files(diff))
+    file_index = 0
 
     for raw in diff.splitlines():
-        header = _header_paths(raw)
-
-        if header is not None:
-            path = header[1]
+        if _header_paths(raw) is not None:
+            path = files[file_index][1] if file_index < len(files) else None
+            file_index += 1
             in_hunk = False
             continue
 
@@ -1276,11 +1316,6 @@ def _recount_added_comment_lines(diff: str) -> int:
             continue
 
         if not in_hunk:
-            label = _new_file_path(raw)
-
-            if label:
-                path = label
-
             continue
 
         prefix, body = raw[:1], raw[1:]
