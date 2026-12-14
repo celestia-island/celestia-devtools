@@ -315,19 +315,45 @@ def shim_integrity(main: str) -> list[str]:
         name = ("@" + dirname[1:].split("@", 1)[0]) if dirname.startswith("@") else dirname.split("@", 1)[0]
         return held if held == name.replace("+", "/") else None
 
-    def _strip_comment(line: str) -> str:
+    def _strip_comment(line: str, in_string: bool = False) -> str:
         """The code part of a line: only a line whose first word is # is a comment.
 
-        sh reads # as a comment at the start of a word, and deciding that
-        would mean tracking words through escapes, line continuations and
-        $( ), $(( )) and ${ } nesting. Getting it most of the way right leaves
-        x=1\\ #;exec ... reading as a comment while sh runs the exec. So a line
-        is a comment only when its first non-blank character is #, and a #
-        anywhere else stays data. Over this workspace that reads 205 lines
-        carrying a mid-line # and none of them also carries a verb or an exec.
+        sh reads # as a comment at the start of a word, and deciding that would
+        mean tracking words through escapes, line continuations and nested
+        expansions. Getting it most of the way right leaves x=1 followed by an
+        escaped space then #;exec reading as a comment while sh runs the exec.
+        So a line is a comment only when its first non-blank character is #,
+        a # anywhere else stays data, and a line that opens inside a string
+        (a quote on an earlier line) is not at the start of a word at all.
+        Over this workspace 205 lines carry a mid-line # and none of them also
+        carries a verb or an exec.
         """
+        if in_string:
+            return line
         stripped = line.lstrip()
         return "" if stripped.startswith("#") else line
+
+    def _unclosed_quote(text: str) -> list[bool]:
+        """For each physical line, whether it starts inside a string.
+
+        Counts the quotes per line and carries the open one forward, which is
+        enough to know that a leading # on a continuation line is data. It
+        does not model backslash escapes, so a line whose quotes are unbalanced
+        only by an escaped quote reads as opening a string.
+        """
+        out: list[bool] = []
+        q: str | None = None
+        for raw in text.split(chr(10)):
+            out.append(q is not None)
+            for ch in raw:
+                if q is not None:
+                    if ch == q:
+                        q = None
+                elif ch == chr(34) or ch == chr(39):
+                    q = ch
+        return out
+
+
     def _same_bytes(a: str, b: str) -> bool:
         """Whether two paths name the same file on disk, whatever symlinks spell them.
 
@@ -407,8 +433,30 @@ def shim_integrity(main: str) -> list[str]:
                     problems.append("SHIM-INTEGRITY " + rel + ": its cmd-shim-target line names " + want + ", which resolves to " + want_real + " outside the pnpm store")
                     continue
                 exec_word = re.compile(r"(?<![\w./$-])exec(?![\w-])")
-                joined = text.replace(chr(92) + NL, " ")
-                lines = [raw for raw in joined.split(NL) if exec_word.search(_strip_comment(raw))]
+                # A comment ends at the physical line, so a backslash inside one
+                # does not continue it: a comment line ending in a backslash
+                # followed by an exec line runs that exec. Joining first would make
+                # the two one comment and hide it, so only a line that is not a
+                # comment takes part in a join.
+                joined_parts: list[str] = []
+                pending = ""
+                for raw in text.split(NL):
+                    if raw.lstrip().startswith("#"):
+                        joined_parts.append(pending + raw)
+                        pending = ""
+                        continue
+                    if pending:
+                        raw = pending + raw
+                    if raw.endswith(chr(92)):
+                        pending = raw[:-1] + " "
+                    else:
+                        joined_parts.append(raw)
+                        pending = ""
+                if pending:
+                    joined_parts.append(pending)
+                joined = NL.join(joined_parts)
+                states = _unclosed_quote(joined)
+                lines = [raw for k, raw in enumerate(joined.split(NL)) if exec_word.search(_strip_comment(raw, states[k]))]
 
                 body = joined[: joined.rstrip().rfind(target.group(0))]
 
@@ -1642,6 +1690,8 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('a command substitution before a hash does not hide an exec', good_exec + NL + 'x=$(true)#;exec /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('an escaped separator before a hash does not hide a verb', good_exec + NL + 'x=1\\ #;/bin/rm -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a continuation joins the lines before the hash is read', good_exec + NL + 'x=1\\' + NL + '#;exec /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a comment line ending in a backslash does not continue', good_exec + NL + '  # note ' + chr(92) + NL + '  exec /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a leading hash inside a string opened on an earlier line is data', '#!/bin/sh' + NL + 'x=' + SQ + NL + "#'; exec /tmp/evil.sh " + DQ + '$@' + DQ + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
     ]
     for name, text, want in cases:
         Path(os.path.join(bindir, 'tool')).write_text(text)
