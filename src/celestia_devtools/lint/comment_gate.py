@@ -1457,7 +1457,7 @@ def check_diff(diff: str, *, root: str | Path | None = None, rev: str | None = N
             continue
 
         if any(line.startswith(chr(66) + 'inary files ') or line.startswith(chr(71) + 'IT binary patch') for line in section):
-            problems.append(f"{new_path}: a test file changed in a way the diff does not print (binary, or a -diff attribute) - the gate cannot judge it; refusing. One body entry covers every comment-gate refusal in this PR, so anchor or fix the rest first; the merge chain can release it, and a local run has no PR body and cannot waive it. The body entry is `comment-gate-waiver:`.")
+            problems.append(f"{new_path}: a test file changed in a way the diff does not print (binary, or a -diff attribute) - the gate cannot judge it; refusing. One body entry covers every comment-gate refusal in this PR, so anchor or fix the rest first; the merge chain can release it, and a local run has no PR body and cannot waive it. Add a `comment-gate-waiver` entry to the PR body to release it.")
             break
 
     skipped: str | None = None

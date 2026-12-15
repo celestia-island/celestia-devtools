@@ -591,15 +591,17 @@ class test_relocated_prose_and_the_skip_lane:
         hidden = NL.join(["diff --git a/.gitattributes b/.gitattributes", "new file mode 100644", "--- /dev/null", "+++ b/.gitattributes", "@@ -0,0 +1,1 @@", "+tests/rendered_test.py -diff", "diff --git a/tests/rendered_test.py b/tests/rendered_test.py", "index 1..2 100644", "--- a/tests/rendered_test.py", "+++ b/tests/rendered_test.py", "Binary files a/tests/rendered_test.py and b/tests/rendered_test.py differ", ""])
         report = comment_gate.check_diff(hidden)
         assert (not report.ok) and (report.skipped is None)
-        assert any("cannot judge" in problem for problem in report.problems), report.problems
+        assert any(("cannot judge" in problem) and ("refusing" in problem) for problem in report.problems), report.problems
         # the refusal names the way out, like the truncated-diff refusal beside it
-        assert any(problem.endswith('`comment-gate-waiver:`.') for problem in report.problems), report.problems
-        assert any("covers every comment-gate refusal" in problem for problem in report.problems), report.problems
+        # the token carries no colon, so a line of this message parses as prose
+        assert any(('`comment-gate-waiver`' in problem) and ('comment-gate-waiver:' not in problem) for problem in report.problems), report.problems
+        assert any(("covers every comment-gate refusal" in problem) and ("anchor or fix the rest first" in problem) for problem in report.problems), report.problems
         assert any("merge chain can release it" in problem.lower() for problem in report.problems), report.problems
         assert any("local run has no PR body" in problem for problem in report.problems), report.problems
         assert any("cannot waive it" in problem for problem in report.problems), report.problems
         # the false exit is absent too: a split-off PR meets the identical refusal
-        assert not any(("split" in problem.lower()) or ("own PR" in problem) for problem in report.problems), report.problems
+        lowered = [problem.lower() for problem in report.problems]
+        assert not any(("split" in p) or ("own pr" in p) or ("separate pr" in p) for p in lowered), report.problems
         # a content-free rename into a test path is NOT hidden content: it still skips
         pure = NL.join(["diff --git a/src/f.ts b/tests/my b/R.md", "similarity index 100%", "rename from src/f.ts", "rename to tests/my b/R.md", ""])
         assert comment_gate.check_diff(pure).skipped is not None
@@ -617,14 +619,51 @@ class test_relocated_prose_and_the_skip_lane:
         cc = NL.join(["diff --cc tests/x_test.py", "index 111..222", "--- a/tests/x_test.py", "+++ b/tests/x_test.py", "@@@ -1,5 -1,5 +1,6 @@@", "  context", "++# never silently pass", ""])
         report = comment_gate.check_diff(cc)
         assert (not report.ok) and (report.skipped is None)
-        assert any("combined" in problem for problem in report.problems), report.problems
-        # A combined diff reaches this gate through --diff, and through --range on a
-        # merge commit with a resolved conflict (HEAD^! emits @@@; measured - the --cc
-        # flag alone does not). Every such lane is a local run with no PR body, so a
-        # waiver is an exit nobody can take there: name the real one.
+        assert any(("combined" in problem) and ("multi-parent hunk" in problem) for problem in report.problems), report.problems
+        # Both carriers of a combined diff (the --diff file, and a --range spanning a
+        # merge commit) are local runs with no PR body, so a waiver is an exit
+        # nobody can take there: name the real one. The carriers are pinned in
+        # test_which_ranges_carry_a_combined_diff.
         assert any("feed it the two-way diff" in problem for problem in report.problems), report.problems
         assert not any("comment-gate-waiver:" in problem for problem in report.problems), report.problems
         assert not any("split" in problem.lower() for problem in report.problems), report.problems
+
+    def test_which_ranges_carry_a_combined_diff(self, tmp_path):
+        """Which ranges carry a combined diff into this gate, checked on a real repository.
+
+        A range spanning a conflict-resolved merge commit (HEAD^!) and the --cc flag
+        over an unresolved conflict both produce @@@ lines; --cc over a clean worktree
+        yields none. This pins the facts the refusal text relies on.
+        """
+        NL = chr(10)
+        repo = tmp_path / "cc"
+        repo.mkdir()
+
+        def git(*args):
+            return subprocess.run(["git", "-C", str(repo), "-c", "core.hooksPath=", "-c", "user.email=a@b", "-c", "user.name=t", *args], capture_output = True, text = True)
+
+        def markers(text):
+            return text.count("@@@ ") + text.count("diff --cc ")
+
+        git("init", "-q")
+        base = git("symbolic-ref", "--short", "HEAD").stdout.strip()
+        (repo / "f.txt").write_text("base" + NL)
+        git("add", ".")
+        git("commit", "-qm", "base")
+        git("checkout", "-qb", "side")
+        (repo / "f.txt").write_text("side" + NL)
+        git("commit", "-qam", "side")
+        git("checkout", "-q", base)
+        (repo / "f.txt").write_text("main" + NL)
+        git("commit", "-qam", "main")
+        git("merge", "-m", "merge", "side")  # conflicts
+        unresolved = markers(git("diff", "--no-color", "-U0", "--cc").stdout)
+        (repo / "f.txt").write_text("resolved" + NL)
+        git("add", ".")
+        git("commit", "-qm", "merge resolved")
+        merge_span = markers(git("diff", "--no-color", "-U0", "HEAD^!").stdout)
+        clean = markers(git("diff", "--no-color", "-U0", "--cc").stdout)
+        assert (unresolved > 0) and (merge_span > 0) and (clean == 0), (unresolved, merge_span, clean)
 
     def test_the_file_lane_splits_on_lf_too(self):
         """#398 round 15 S2: the --file corpus lane reads a file with the same line semantics as the diff.
