@@ -483,7 +483,7 @@ def shim_integrity(main: str) -> list[str]:
                     text = open(shim, encoding="utf-8", errors="replace", newline="").read()
                 except OSError:
                     continue
-                if not (text.split(NL, 1)[0].startswith("#!/bin/sh") or re.match(r"#!\s*/bin/sh", text.split(NL, 1)[0]) or "$basedir" in text):
+                if not (re.match(r"#!\s*/bin/sh", text.split(NL, 1)[0]) or "$basedir" in text):
                     continue
                 rel = os.path.relpath(shim, main)
                 if chr(0) in text:
@@ -638,7 +638,8 @@ def shim_integrity(main: str) -> list[str]:
                                     and _store_package(want_real) == _package_name(want)
                                     and _rel_in_package(got_real) == _rel_in_package(want_real)):
                                 continue
-                            problems.append(                                "SHIM-INTEGRITY " + rel + ": execs " + got + " but its "
+                            problems.append(
+                                "SHIM-INTEGRITY " + rel + ": execs " + got + " but its "
                                 "cmd-shim-target line names " + want + ", a different file")
 
                         elif not _same_package_entry(got, want, alone):
