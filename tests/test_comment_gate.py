@@ -591,18 +591,14 @@ class test_relocated_prose_and_the_skip_lane:
         hidden = NL.join(["diff --git a/.gitattributes b/.gitattributes", "new file mode 100644", "--- /dev/null", "+++ b/.gitattributes", "@@ -0,0 +1,1 @@", "+tests/rendered_test.py -diff", "diff --git a/tests/rendered_test.py b/tests/rendered_test.py", "index 1..2 100644", "--- a/tests/rendered_test.py", "+++ b/tests/rendered_test.py", "Binary files a/tests/rendered_test.py and b/tests/rendered_test.py differ", ""])
         report = comment_gate.check_diff(hidden)
         assert (not report.ok) and (report.skipped is None)
-        assert any(("cannot judge" in problem) and ("refusing" in problem) for problem in report.problems), report.problems
-        # the refusal names the way out, like the truncated-diff refusal beside it
-        # the message names no waiver token at all, so no paste of it can parse
-        assert not any('comment-gate-waiver' in problem.lower() for problem in report.problems), report.problems
-        assert any("One body entry covers every comment-gate refusal in this PR, so anchor or fix the rest first" in problem for problem in report.problems), report.problems
-        assert any("merge chain can release it" in problem.lower() for problem in report.problems), report.problems
-        assert any("local run has no PR body" in problem for problem in report.problems), report.problems
-        assert any("cannot waive it" in problem for problem in report.problems), report.problems
-        # the false exit is absent too: a split-off PR meets the identical refusal
-        lowered = [problem.lower() for problem in report.problems]
-        elsewhere = ('split', 'own pr', 'separate pr', 'another pr', 'follow-up pr', 'its own branch', 'second pr', 'new pr')
-        assert not any(word in p for p in lowered for word in elsewhere), report.problems
+        # the WHOLE tail after the path is pinned verbatim: a negated clause, a re-added
+        # false exit, or a reintroduced token all red here, whatever words they use
+        path, _, tail = report.problems[0].partition(": ")
+        assert path == "tests/rendered_test.py"
+        assert tail == ("a test file changed in a way the diff does not print (binary, or a -diff attribute) - the gate "
+                        "cannot judge it; refusing. One body entry covers every comment-gate refusal in this PR, so anchor "
+                        "or fix the rest first; the merge chain can release it, and a local run has no PR body and cannot "
+                        "waive it. Add the comment-gate waiver entry to the PR body to release it.")
         # a content-free rename into a test path is NOT hidden content: it still skips
         pure = NL.join(["diff --git a/src/f.ts b/tests/my b/R.md", "similarity index 100%", "rename from src/f.ts", "rename to tests/my b/R.md", ""])
         assert comment_gate.check_diff(pure).skipped is not None
@@ -632,16 +628,10 @@ class test_relocated_prose_and_the_skip_lane:
         cc = NL.join(["diff --cc tests/x_test.py", "index 111..222", "--- a/tests/x_test.py", "+++ b/tests/x_test.py", "@@@ -1,5 -1,5 +1,6 @@@", "  context", "++# never silently pass", ""])
         report = comment_gate.check_diff(cc)
         assert (not report.ok) and (report.skipped is None)
-        assert any(("reads two-way diffs only" in problem) and ("refuses rather than guess at a multi-parent hunk" in problem) for problem in report.problems), report.problems
-        # Both carriers of a combined diff (the --diff file, and a --range spanning a
-        # merge commit) are local runs with no PR body, so a waiver is an exit
-        # nobody can take there: name the real one. The carriers are pinned in
-        # test_which_ranges_carry_a_combined_diff.
-        assert any("feed it the two-way diff" in problem for problem in report.problems), report.problems
-        # neither the dashed nor the prose spelling may appear: a local run has no body
-        assert not any(("comment-gate-waiver" in problem) or ("waiver" in problem.lower()) for problem in report.problems), report.problems
-        elsewhere = ('split', 'own pr', 'separate pr', 'another pr', 'follow-up pr', 'its own branch', 'second pr', 'new pr')
-        assert not any(word in problem.lower() for problem in report.problems for word in elsewhere), report.problems
+        # the WHOLE refusal is pinned verbatim: any wording change - an inverted clause,
+        # a re-added false exit, or a named waiver - reds here, whatever words it uses
+        assert report.problems == ("this is a combined (merge) diff - the gate reads two-way diffs only and refuses "
+                                   "rather than guess at a multi-parent hunk; feed it the two-way diff",)
 
     def test_which_ranges_carry_a_combined_diff(self, tmp_path):
         """Which ranges carry a combined diff into this gate, checked on a real repository.
