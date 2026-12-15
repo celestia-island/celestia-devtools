@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import pytest
 import subprocess
+from celestia_devtools.lint import comment_gate
 from celestia_devtools.lint import same_day_pins as same_day_pins_module
 import celestia_devtools.vcs.pr_gate as pr_gate_module
 from celestia_devtools.vcs.pr_gate import _gate, body_problems, check_pr, ledger_join, pilot_repos, title_problems
@@ -1438,6 +1439,12 @@ class diff_runner(_FakeRunner):
 def _diff_for(patch: str, filename: str = "packages/vue/src/useHighlight.test.ts") -> str:
     return f"diff --git a/{filename} b/{filename}\n--- a/{filename}\n+++ b/{filename}\n{patch}"
 
+def _comment_gate_refusal(diff: str) -> str:
+    """The first comment-gate problem string the real scanner yields for this diff."""
+    report = comment_gate.check_diff(diff)
+    assert report.problems, report
+    return report.problems[0]
+
 def _comment_pr(patch: str, filename: str = "packages/vue/src/useHighlight.test.ts", body: str | None = None, **overrides):
     pr = {"state": "open", "mergeable": True, "title": GOOD_TITLE, "body": body if body is not None else GOOD_BODY + GOOD_RECORD, "head": {"sha": "a" * 40}, "base": {"ref": "master"}}
     pr.update(overrides)
@@ -2492,6 +2499,24 @@ class test_comment_gate_waiver:
         out = capsys.readouterr().out
         assert "comment-gate-waiver (PR body)" in out
         assert "suppressed 1 comment-gate refusal(s)" in out
+
+    def test_a_wrapped_paste_of_the_unprintable_refusal_mints_no_grant(self):
+        """The binary refusal names the body entry; pasting it must not BE one.
+
+        A reader who pastes the refusal hard-wrapped at the token would
+        hand the parser a line that begins with it. The message ends with
+        the token, so that line carries a tail under the reason floor and
+        fails closed - the release is refused with a reason, not granted.
+        MUT:398-binary-waiver -- moving the token back before a long tail reds this test.
+        """
+        NL = chr(10)
+        binary = "Binary files a/packages/vue/src/useHighlight.test.ts and b/packages/vue/src/useHighlight.test.ts differ" + NL
+        pr, diff = _comment_pr(binary, body = GOOD_BODY + GOOD_RECORD)
+        refusal = _comment_gate_refusal(diff)
+        wrapped = refusal.replace("The body entry is ", "The body entry is" + NL)
+        grant, problems = pr_gate_comment_waiver(GOOD_RECORD + NL + wrapped + NL)
+        assert grant is None, grant
+        assert any("below the 20-character floor" in problem for problem in problems), problems
 
     def test_body_entry_does_not_excuse_a_bad_title(self, capsys):
         body = GOOD_BODY + GOOD_RECORD + "\ncomment-gate-waiver: the probe ids live in the linked issue, not the file\n"
