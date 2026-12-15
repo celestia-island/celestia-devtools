@@ -597,6 +597,7 @@ class test_relocated_prose_and_the_skip_lane:
         assert any("covers every comment-gate refusal" in problem for problem in report.problems), report.problems
         assert any("merge chain can release it" in problem.lower() for problem in report.problems), report.problems
         assert any("local run has no PR body" in problem for problem in report.problems), report.problems
+        assert any("cannot waive it" in problem for problem in report.problems), report.problems
         # the false exit is absent too: a split-off PR meets the identical refusal
         assert not any("split" in problem.lower() for problem in report.problems), report.problems
         # a content-free rename into a test path is NOT hidden content: it still skips
@@ -617,9 +618,9 @@ class test_relocated_prose_and_the_skip_lane:
         report = comment_gate.check_diff(cc)
         assert (not report.ok) and (report.skipped is None)
         assert any("combined" in problem for problem in report.problems), report.problems
-        # A combined diff reaches this gate only through the --diff lane: the git lanes run
-        # plain git diff, whose output is two-way. That lane has no PR body, so a
-        # waiver is an exit nobody can take: name the real one.
+        # A combined diff can reach this gate through --diff, and through --range when
+        # it is handed a combined-diff flag. Every such lane is a local run with no PR
+        # body, so a waiver is an exit nobody can take there: name the real one.
         assert any("feed it the two-way diff" in problem for problem in report.problems), report.problems
         assert not any("comment-gate-waiver:" in problem for problem in report.problems), report.problems
 
