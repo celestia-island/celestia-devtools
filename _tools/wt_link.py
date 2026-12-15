@@ -67,7 +67,7 @@ Modes
                       ``--strict`` upgrades. Only ``verify`` reports these:
                       wt_new's creation step and a manual call; ``sweep`` and
                       the post-checkout hook link caches and never verify.
-  selftest            offline assertions on a throwaway fixture (209; the
+  selftest            offline assertions on a throwaway fixture (211; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
@@ -307,8 +307,8 @@ def shim_integrity(main: str) -> list[str]:
         if not marks:
             return False
         i = marks[0]
-        return not (os.path.isfile(os.sep.join(parts[:i + 1] + ["lock.yaml"])
-                    or os.path.isfile(os.sep.join(parts[:i] + [".modules.yaml"]))))
+        return not (os.path.isfile(os.sep.join(parts[:i + 1] + ["lock.yaml"]))
+                    or os.path.isfile(os.sep.join(parts[:i] + [".modules.yaml"])))
 
     def _resolve_entry(raw: str, here: str) -> str:
         # The path token of a well-shaped exec line, with the generator's
@@ -382,8 +382,8 @@ def shim_integrity(main: str) -> list[str]:
         if not marks:
             return None
         i = marks[0]
-        if not (os.path.isfile(os.sep.join(parts[:i + 1] + ["lock.yaml"])
-                or os.path.isfile(os.sep.join(parts[:i] + [".modules.yaml"])))):
+        if not (os.path.isfile(os.sep.join(parts[:i + 1] + ["lock.yaml"]))
+                or os.path.isfile(os.sep.join(parts[:i] + [".modules.yaml"]))):
             return None
         if i + 3 >= len(parts) or parts[i + 2] != "node_modules":
             return None
@@ -584,6 +584,8 @@ def shim_integrity(main: str) -> list[str]:
                         problems.append("SHIM-INTEGRITY " + rel + ": an exec line with no entry")
                     elif not os.path.exists(got):
                         problems.append("SHIM-INTEGRITY " + rel + ": execs a path that does not exist (" + got + "); the entry it was generated for is gone")
+                    elif _unmarked_store(os.path.realpath(got)):
+                        problems.append("SHIM-INTEGRITY " + rel + ": execs " + got + ", a store entry whose farm carries no install record")
                     elif not _same_bytes(got, want):
                         # A different file from the one the target line names. Two readings
                         # exist and they are told apart by whether that named file is still
@@ -614,8 +616,6 @@ def shim_integrity(main: str) -> list[str]:
                             problems.append(
                                 "SHIM-INTEGRITY " + rel + ": execs " + got + " but its "
                                 "cmd-shim-target line names " + want + ", a different file")
-                    elif _unmarked_store(os.path.realpath(got)):
-                        problems.append("SHIM-INTEGRITY " + rel + ": execs " + got + ", a store entry whose farm carries no install record")
                     elif os.path.dirname(os.path.realpath(got)) == os.path.realpath(root):
                         problems.append("SHIM-INTEGRITY " + rel + ": execs a sibling under .bin (" + os.path.basename(got) + "); a package shim execs its package entry, never a file beside it")
         dirs[:] = [d for d in dirs if d not in (".git", "target")]
@@ -1781,6 +1781,13 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
     Path(os.path.join(scratch, "other_tree", "node_modules", ".pnpm", "lock.yaml")).write_text("")
     os.makedirs(os.path.dirname(os.path.join(scratch, 'planted', 'node_modules', '.pnpm', 'pkg@9.9.9', 'node_modules', 'pkg', 'bin', 'pkg.js')))
     Path(os.path.join(scratch, 'planted', 'node_modules', '.pnpm', 'pkg@9.9.9', 'node_modules', 'pkg', 'bin', 'pkg.js')).write_text("// a look-alike store pnpm never wrote")
+    # a farm that carries only the modules record, the way pnpm leaves one
+    modonly = os.path.join(scratch, 'modonly', 'node_modules')
+    modonly_entry = os.path.join(modonly, '.pnpm', 'pkg@1.0.0', 'node_modules', 'pkg', 'bin')
+    os.makedirs(modonly_entry)
+    Path(os.path.join(modonly_entry, 'pkg.js')).write_text('// entry')
+    Path(os.path.join(modonly, '.modules.yaml')).write_text('')
+    os.symlink(os.path.join(modonly, '.pnpm', 'pkg@1.0.0', 'node_modules', 'pkg'), os.path.join(modonly, 'pkg'))
     cases = [
         ('a generated shim passes', good, 0),
         ('a real-shaped shim with run_helper, a sed pipe and if/else passes', shaped, 0),
@@ -1927,6 +1934,8 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('an assignment default with a value does not make an exec', good_exec + NL + '  ${x:=a}exec value' + NL + '# cmd-shim-target=' + T + NL, 0),
         ('a look-alike store pnpm never wrote is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../../../planted/node_modules/.pnpm/pkg@9.9.9/node_modules/pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(scratch, 'planted', 'node_modules', '.pnpm', 'pkg@9.9.9', 'node_modules', 'pkg', 'bin', 'pkg.js') + NL, 1),
         ('a space after the shebang is read', '#! /bin/sh' + NL + '  rm -f /tmp/victim' + NL, 1),
+        ('a look-alike store with a stale target is still caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../../../planted/node_modules/.pnpm/pkg@9.9.9/node_modules/pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(scratch, 'gone_tree', 'node_modules', '.pnpm', 'pkg@9.9.9', 'node_modules', 'pkg', 'bin', 'pkg.js') + NL, 1),
+        ('a farm carrying only the modules record passes', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../../../modonly/node_modules/.pnpm/pkg@1.0.0/node_modules/pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(modonly_entry, 'pkg.js') + NL, 0),
         ('a target in a look-alike store pnpm never wrote is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(scratch, 'planted', 'node_modules', '.pnpm', 'pkg@9.9.9', 'node_modules', 'pkg', 'bin', 'pkg.js') + NL, 1),
     ]
     for name, text, want in cases:
