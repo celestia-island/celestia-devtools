@@ -67,7 +67,7 @@ Modes
                       ``--strict`` upgrades. Only ``verify`` reports these:
                       wt_new's creation step and a manual call; ``sweep`` and
                       the post-checkout hook link caches and never verify.
-  selftest            offline assertions on a throwaway fixture (203; the
+  selftest            offline assertions on a throwaway fixture (206; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
@@ -378,18 +378,16 @@ def shim_integrity(main: str) -> list[str]:
         name = ("@" + dirname[1:].split("@", 1)[0]) if dirname.startswith("@") else dirname.split("@", 1)[0]
         if held != name.replace("+", "/"):
             return None
-        # the version is the part after the scope: a scoped name carries its own
-        # at sign, and an empty version is no version
-        # a scoped name carries one at sign of its own, so its version is the
-        # part after the second; an unscoped name has the only one there
-        scope, at, version = dirname.rpartition("@")
-        if not at or not version or version.startswith("@"):
-            return None
-        # a scoped directory then reads @scope+name@version, an unscoped one name@version;
-        # nothing else is a store entry
-        if dirname.startswith("@") != ("@" in scope):
-            return None
-        return held
+        # The version follows the package's own at sign: a plain name has one, a scoped
+        # name has the scope's and then its own. What follows may carry a peer suffix with
+        # another at sign (vue@3.5.46_typescript@6.0.3), so only the first segment after
+        # that sign is read, and it must be there and must not open with another at sign.
+        bare = dirname[1:] if dirname.startswith("@") else dirname
+        _, at, rest = bare.partition("@")
+        m = re.match(r"([^@_(]*)(.*)", rest)
+        version, after = m.group(1), m.group(2)
+        # a peer suffix opens with an underscore or a paren, never with another at sign
+        return held if at and version and not after.startswith("@") else None
 
     # Comment lines are not special-cased. Deciding where sh stops reading a
     # line means tracking words through escapes, quotes, brace and command
@@ -1695,6 +1693,10 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
     scopednv = os.path.join(main, 'node_modules', '.pnpm', '@babel+core', 'node_modules', '@babel', 'core', 'lib', 'index.js')
     os.makedirs(os.path.dirname(scopednv))
     Path(scopednv).write_text('// a scoped store path with no version, different bytes')
+    for d, nm in (('pkg@1@2', 'pkg'), ('@babel+core@@1', os.path.join('@babel', 'core'))):
+        p = os.path.join(main, 'node_modules', '.pnpm', d, 'node_modules', nm, 'bin', 'pkg.js')
+        os.makedirs(os.path.dirname(p))
+        Path(p).write_text('// a version followed by an at sign')
     forged = os.path.join(main, 'node_modules', 'evil', 'node_modules', 'pkg', 'bin', 'pkg.js')
     os.makedirs(os.path.dirname(forged))
     Path(forged).write_text('// a pkg-named file in evil entry')
@@ -1714,6 +1716,14 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
     scoped_other = os.path.join(scratch, "other_tree", "node_modules", ".pnpm", "@babel+core@7.29.13", "node_modules", "@babel", "core", "lib", "index.js")
     os.makedirs(os.path.dirname(scoped_other))
     Path(scoped_other).write_text("// the same scoped package, in another tree")
+    vue_real = os.path.join(main, 'node_modules', '.pnpm', 'vue@3.5.46_typescript@6.0.3', 'node_modules', 'vue', 'bin')
+    os.makedirs(vue_real)
+    Path(os.path.join(vue_real, 'vue.js')).write_text('// entry')
+    os.symlink(os.path.dirname(vue_real), os.path.join(main, 'node_modules', 'vue'))
+    peer_entry = os.path.join(scratch, 'other_tree', 'node_modules', '.pnpm', 'vue@3.5.46_typescript@6.0.3', 'node_modules', 'vue', 'bin', 'vue.js')
+    os.makedirs(os.path.dirname(peer_entry))
+    Path(peer_entry).write_text('// a real peer-suffixed store entry')
+    os.symlink(os.path.dirname(os.path.dirname(peer_entry)), os.path.join(scratch, 'other_tree', 'node_modules', 'vue'))
     # a package whose name carries a capital
     cap_entry = os.path.join(main, "node_modules", ".pnpm", "JSONStream@1.3.5", "node_modules", "JSONStream", "bin", "pkg.js")
     os.makedirs(os.path.dirname(cap_entry))
@@ -1790,6 +1800,8 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('a target in a versionless store path is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../pkg/node_modules/pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + verless + NL, 1),
         ('a target in a store path with an empty version is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + emptyver + NL, 1),
         ('a target in a store path with a doubled at sign is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + dblat + NL, 1),
+        ('a plain version followed by another at sign is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(main, 'node_modules', '.pnpm', 'pkg@1@2', 'node_modules', 'pkg', 'bin', 'pkg.js') + NL, 1),
+        ('a scoped version followed by another at sign is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../@babel/core/lib/index.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(main, 'node_modules', '.pnpm', '@babel+core@@1', 'node_modules', '@babel', 'core', 'bin', 'pkg.js') + NL, 1),
         ('a target in a scoped store path with no version is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../@babel/core/lib/index.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + scopednv + NL, 1),
         ('a same-named package nested inside the package is caught', '#!/bin/sh' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/node_modules/pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a store nested inside the package is caught', '#!/bin/sh' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/.pnpm/pkg@666/node_modules/pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
@@ -1810,6 +1822,7 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('a bare path after a shebang argument is caught', '#!/bin/sh' + NL + '  exec node --experimental-vm-modules /tmp/evil.js ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a file nested in the package dir but outside the package is caught', '#!/bin/sh' + NL + '  exec node ' + DQ + '$basedir/../.pnpm/pkg@1.0.0/node_modules/pkg/node_modules/evil/x.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a scoped package reached through another tree passes', '#!/bin/sh' + NL + '  exec node ' + DQ + '$basedir/../@babel/core/lib/index.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + scoped_other + NL, 0),
+        ('a peer-suffixed store entry reached through another tree passes', '#!/bin/sh' + NL + '  exec node ' + DQ + '$basedir_abs/../vue/bin/vue.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + peer_entry + NL, 0),
         ('a plain shim without the argument list passes', good.replace(' ' + DQ + '$@' + DQ, ''), 0),
         ('a hash mid-word does not hide what follows', good_exec + NL + 'x=1#;exec /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a hash mid-word does not hide a verb', good_exec + NL + 'x=1#;/bin/rm -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
