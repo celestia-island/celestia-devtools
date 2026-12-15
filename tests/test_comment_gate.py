@@ -593,8 +593,8 @@ class test_relocated_prose_and_the_skip_lane:
         assert (not report.ok) and (report.skipped is None)
         assert any(("cannot judge" in problem) and ("refusing" in problem) for problem in report.problems), report.problems
         # the refusal names the way out, like the truncated-diff refusal beside it
-        # the token carries no colon, so a line of this message parses as prose
-        assert any(('`comment-gate-waiver`' in problem) and ('comment-gate-waiver:' not in problem) for problem in report.problems), report.problems
+        # the message names no waiver token at all, so no paste of it can parse
+        assert not any('comment-gate-waiver' in problem.lower() for problem in report.problems), report.problems
         assert any(("covers every comment-gate refusal" in problem) and ("anchor or fix the rest first" in problem) for problem in report.problems), report.problems
         assert any("merge chain can release it" in problem.lower() for problem in report.problems), report.problems
         assert any("local run has no PR body" in problem for problem in report.problems), report.problems
