@@ -67,7 +67,7 @@ Modes
                       ``--strict`` upgrades. Only ``verify`` reports these:
                       wt_new's creation step and a manual call; ``sweep`` and
                       the post-checkout hook link caches and never verify.
-  selftest            offline assertions on a throwaway fixture (214; the
+  selftest            offline assertions on a throwaway fixture (215; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
@@ -315,12 +315,14 @@ def shim_integrity(main: str) -> list[str]:
 
     def _same_package_entry(got: str, want: str) -> bool:
         """Whether an exec lands in the store entry of the package the target
-        line names, the only shape a generated shim has when that target is gone."""
+        line names, and at the same path inside it, the only shape a generated
+        shim has when that target is gone."""
         name = _package_name(want)
         got_real = os.path.realpath(got)
         return (name is not None
                 and _store_package(got_real) == name
-                and _package_name(got_real) == name)
+                and _package_name(got_real) == name
+                and _rel_in_package(got_real) == _rel_in_package(want))
 
     def _resolve_entry(raw: str, here: str) -> str:
         # The path token of a well-shaped exec line, with the generator's
@@ -627,9 +629,8 @@ def shim_integrity(main: str) -> list[str]:
                                 continue
                             problems.append(                                "SHIM-INTEGRITY " + rel + ": execs " + got + " but its "
                                 "cmd-shim-target line names " + want + ", a different file")
-                        elif os.path.dirname(os.path.realpath(got)) == os.path.realpath(root):
-                            problems.append("SHIM-INTEGRITY " + rel + ": execs a sibling under .bin (" + os.path.basename(got) + "); a package shim execs its package entry")
-                        elif not _same_package_entry(got, want):
+
+                        elif alone and not _same_package_entry(got, want):
                             # The named file is gone, so only the exec can be judged: a
                             # generated shim still lands in its own package store entry,
                             # whatever tree that entry now sits in.
@@ -1802,6 +1803,7 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
     os.makedirs(os.path.dirname(os.path.join(scratch, 'planted', 'node_modules', '.pnpm', 'pkg@9.9.9', 'node_modules', 'pkg', 'bin', 'pkg.js')))
     Path(os.path.join(scratch, 'planted', 'node_modules', '.pnpm', 'pkg@9.9.9', 'node_modules', 'pkg', 'bin', 'pkg.js')).write_text("// a look-alike store pnpm never wrote")
     Path(os.path.join(bindir, 'reexec.js')).write_text('#!/usr/bin/env node')
+    Path(os.path.join(main, 'node_modules', '.pnpm', 'pkg@1.0.0', 'node_modules', 'pkg', 'bin', 'other.js')).write_text('// another file in the same package')
     evil_store = os.path.join(main, 'evil', '.pnpm', 'pkg@1.0.0', 'node_modules', 'pkg', 'bin')
     os.makedirs(evil_store)
     Path(os.path.join(evil_store, 'pkg.js')).write_text('// beside the shim, not in a farm')
@@ -1963,6 +1965,7 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('a re-exec beside the shim with a stale target is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir/reexec.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(scratch, 'gone_tree', 'node_modules', 'pkg', 'bin', 'pkg.js') + NL, 1),
         ('a store shape beside the shim is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../../evil/.pnpm/pkg@1.0.0/node_modules/pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(evil_store, 'pkg.js') + NL, 1),
         ('a real entry with a stale package target passes', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(scratch, 'gone_tree', 'node_modules', 'pkg', 'bin', 'pkg.js') + NL, 0),
+        ('another file in the same package with a stale target is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../pkg/bin/other.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(scratch, 'gone_tree', 'node_modules', 'pkg', 'bin', 'pkg.js') + NL, 1),
         ('a target in a look-alike store pnpm never wrote is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(scratch, 'planted', 'node_modules', '.pnpm', 'pkg@9.9.9', 'node_modules', 'pkg', 'bin', 'pkg.js') + NL, 1),
     ]
     for name, text, want in cases:
