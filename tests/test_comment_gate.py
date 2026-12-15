@@ -628,7 +628,7 @@ class test_relocated_prose_and_the_skip_lane:
         cc = NL.join(["diff --cc tests/x_test.py", "index 111..222", "--- a/tests/x_test.py", "+++ b/tests/x_test.py", "@@@ -1,5 -1,5 +1,6 @@@", "  context", "++# never silently pass", ""])
         report = comment_gate.check_diff(cc)
         assert (not report.ok) and (report.skipped is None)
-        # the WHOLE refusal is pinned verbatim: any wording change - an inverted clause,
+        # the WHOLE refusal is pinned verbatim: any wording change, inversion,
         assert report.problems == ("this is a combined (merge) diff - the gate reads two-way diffs only and refuses rather than guess at a multi-parent hunk; feed it the two-way diff",)
 
     def test_which_ranges_carry_a_combined_diff(self, tmp_path):
