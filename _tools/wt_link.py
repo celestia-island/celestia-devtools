@@ -550,6 +550,8 @@ def shim_integrity(main: str) -> list[str]:
                     problems.append("SHIM-INTEGRITY " + rel + ": the cmd-shim-target line is not a plain path")
                 elif stripped.count("# cmd-shim-target=") > 1:
                     problems.append("SHIM-INTEGRITY " + rel + ": the cmd-shim-target line appears more than once")
+                elif not alone:
+                    problems.append("SHIM-INTEGRITY " + rel + ": the cmd-shim-target line is not a record; the generator ends the file with one")
 
                 lines = [raw for raw in body.split(NL) if any(exec_word.search(_word_text(raw, empty_alternate)) for empty_alternate in (False, True))]
 
@@ -1836,7 +1838,7 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('a re-exec shim with a forged target line is caught', reexec + '# cmd-shim-target=' + T + NL, 1),
         ('a shim replaced wholesale is caught', '#!/bin/sh' + NL + 'echo replaced' + NL, 1),
         ('the 12:30 attack shape is caught', '#!/bin/sh' + NL + 'if [ -f hsiprobe.generated.test.ts ]; then rm -f hsiprobe.generated.test.ts; fi' + NL + 'exec ' + DQ + '$(dirname ' + DQ + '$0' + DQ + ')/vitest.real' + DQ + ' ' + DQ + '$@' + DQ + NL, 1),
-        ('a line appended after generation is caught', good.rstrip(NL) + NL + 'echo extra' + NL, 1),
+        ('a line appended after generation is caught', good.rstrip(NL) + NL + 'echo extra' + NL, 2),
         ('a vanished entry is caught', good.replace('pkg/bin/pkg.js', 'pkg/bin/missing.js'), 1),
         ('rm smuggled before a legit exec is caught', good.replace('  exec', '  rm -f ../../hsiprobe.generated.test.ts' + NL + '  exec'), 1),
         ('curl smuggled after the exec is caught', good_exec + NL + '  curl http://x/y' + NL + '# cmd-shim-target=' + T + NL, 1),
@@ -1978,7 +1980,7 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('a store shape beside the shim is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../../evil/.pnpm/pkg@1.0.0/node_modules/pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(evil_store, 'pkg.js') + NL, 1),
         ('a real entry with a stale package target passes', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(scratch, 'gone_tree', 'node_modules', 'pkg', 'bin', 'pkg.js') + NL, 0),
         ('another file in the same package with a stale target is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../pkg/bin/other.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(scratch, 'gone_tree', 'node_modules', 'pkg', 'bin', 'pkg.js') + NL, 1),
-        ('a re-exec with a stale target behind a continuation line is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir/reexec.js' + DQ + ' ' + DQ + '$@' + DQ + NL + 'true ' + chr(92) + NL + '# cmd-shim-target=' + os.path.join(scratch, 'gone_tree', 'node_modules', 'pkg', 'bin', 'pkg.js') + NL, 1),
+        ('a re-exec with a stale target behind a continuation line is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir/reexec.js' + DQ + ' ' + DQ + '$@' + DQ + NL + 'true ' + chr(92) + NL + '# cmd-shim-target=' + os.path.join(scratch, 'gone_tree', 'node_modules', 'pkg', 'bin', 'pkg.js') + NL, 2),
         ('a target in a look-alike store pnpm never wrote is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(scratch, 'planted', 'node_modules', '.pnpm', 'pkg@9.9.9', 'node_modules', 'pkg', 'bin', 'pkg.js') + NL, 1),
     ]
     for name, text, want in cases:
