@@ -67,7 +67,7 @@ Modes
                       ``--strict`` upgrades. Only ``verify`` reports these:
                       wt_new's creation step and a manual call; ``sweep`` and
                       the post-checkout hook link caches and never verify.
-  selftest            offline assertions on a throwaway fixture (216; the
+  selftest            offline assertions on a throwaway fixture (217; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
@@ -483,7 +483,7 @@ def shim_integrity(main: str) -> list[str]:
                     text = open(shim, encoding="utf-8", errors="replace", newline="").read()
                 except OSError:
                     continue
-                if not (re.match(r"#!\s*/bin/sh(?:\s|$)", text.split(NL, 1)[0]) or "$basedir" in text):
+                if not (text.split(NL, 1)[0].startswith("#!/bin/sh") or re.match(r"#!\s*/bin/sh(?:\s|$)", text.split(NL, 1)[0]) or "$basedir" in text):
                     continue
                 rel = os.path.relpath(shim, main)
                 if chr(0) in text:
@@ -1974,6 +1974,7 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('an assignment default with a value does not make an exec', good_exec + NL + '  ${x:=a}exec value' + NL + '# cmd-shim-target=' + T + NL, 0),
         ('a look-alike store pnpm never wrote is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../../../planted/node_modules/.pnpm/pkg@9.9.9/node_modules/pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(scratch, 'planted', 'node_modules', '.pnpm', 'pkg@9.9.9', 'node_modules', 'pkg', 'bin', 'pkg.js') + NL, 1),
         ('a space after the shebang is read', '#! /bin/sh' + NL + '  rm -f /tmp/victim' + NL, 1),
+        ('a shebang cut by a NUL byte is read', '#!/bin/sh' + chr(0) + NL + '  rm -f /tmp/victim' + NL, 1),
         ('a look-alike store with a stale target is still caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../../../planted/node_modules/.pnpm/pkg@9.9.9/node_modules/pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(scratch, 'gone_tree', 'node_modules', '.pnpm', 'pkg@9.9.9', 'node_modules', 'pkg', 'bin', 'pkg.js') + NL, 1),
         ('a farm carrying only the modules record passes', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../../../modonly/node_modules/.pnpm/pkg@1.0.0/node_modules/pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(modonly_entry, 'pkg.js') + NL, 0),
         ('a re-exec beside the shim with a stale target is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir/reexec.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(scratch, 'gone_tree', 'node_modules', 'pkg', 'bin', 'pkg.js') + NL, 1),
