@@ -67,7 +67,7 @@ Modes
                       ``--strict`` upgrades. Only ``verify`` reports these:
                       wt_new's creation step and a manual call; ``sweep`` and
                       the post-checkout hook link caches and never verify.
-  selftest            offline assertions on a throwaway fixture (206; the
+  selftest            offline assertions on a throwaway fixture (209; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
@@ -299,6 +299,17 @@ def shim_integrity(main: str) -> list[str]:
         j += 2 if j < len(parts) and parts[j].startswith("@") else 1
         return "/".join(parts[j:])
 
+    def _unmarked_store(path: str) -> bool:
+        """True when the path reads as a pnpm store entry but the farm around it
+        carries none of pnpm's own install records."""
+        parts = os.path.normpath(path).replace(os.sep, "/").split("/")
+        marks = [k for k in range(1, len(parts)) if parts[k] == ".pnpm" and parts[k - 1] == "node_modules"]
+        if not marks:
+            return False
+        i = marks[0]
+        return not (os.path.isfile(os.sep.join(parts[:i + 1] + ["lock.yaml"])
+                    or os.path.isfile(os.sep.join(parts[:i] + [".modules.yaml"]))))
+
     def _resolve_entry(raw: str, here: str) -> str:
         # The path token of a well-shaped exec line, with the generator's
         # directory variables substituted and the result made absolute.
@@ -358,17 +369,22 @@ def shim_integrity(main: str) -> list[str]:
         """The package a store directory holds, read from its own name.
 
         A real store entry is `.pnpm/<name>@<version>.../node_modules/<name>`:
-        the directory and the package under it agree. A scoped name is written
+        the directory and the package under it agree, and the farm around the
+        entry carries pnpm's own install record. A scoped name is written
         `@babel+core@7.29.13` in the directory and `@babel/core` under it, so
-        the plus is read as a slash. The version must be in the directory name; a
-        directory without one is not a store entry, and neither is a hoisted
-        `.pnpm/node_modules/<name>`. None when the path is not under a store at all.
+        the plus is read as a slash. A directory without a version is not a
+        store entry, neither is a hoisted `.pnpm/node_modules/<name>`, and
+        neither is a look-alike tree that pnpm never wrote into. None when the
+        path is not under a store at all.
         """
         parts = os.path.normpath(path).replace(os.sep, "/").split("/")
         marks = [k for k in range(1, len(parts)) if parts[k] == ".pnpm" and parts[k - 1] == "node_modules"]
         if not marks:
             return None
         i = marks[0]
+        if not (os.path.isfile(os.sep.join(parts[:i + 1] + ["lock.yaml"])
+                or os.path.isfile(os.sep.join(parts[:i] + [".modules.yaml"])))):
+            return None
         if i + 3 >= len(parts) or parts[i + 2] != "node_modules":
             return None
         held = parts[i + 3]
@@ -378,15 +394,12 @@ def shim_integrity(main: str) -> list[str]:
         name = ("@" + dirname[1:].split("@", 1)[0]) if dirname.startswith("@") else dirname.split("@", 1)[0]
         if held != name.replace("+", "/"):
             return None
-        # The version follows the package's own at sign: a plain name has one, a scoped
-        # name has the scope's and then its own. What follows may carry a peer suffix with
-        # another at sign (vue@3.5.46_typescript@6.0.3), so only the first segment after
-        # that sign is read, and it must be there and must not open with another at sign.
         bare = dirname[1:] if dirname.startswith("@") else dirname
         _, at, rest = bare.partition("@")
-        m = re.match(r"([^@_(]*)(.*)", rest)
+        m = re.match(r"([^@_]*)(.*)", rest)
         version, after = m.group(1), m.group(2)
-        # a peer suffix opens with an underscore or a paren, never with another at sign
+        # the version runs up to the peer suffix, and an at sign right after it
+        # is a forged name, not a version
         return held if at and version and not after.startswith("@") else None
 
     # Comment lines are not special-cased. Deciding where sh stops reading a
@@ -447,7 +460,7 @@ def shim_integrity(main: str) -> list[str]:
                     text = open(shim, encoding="utf-8", errors="replace", newline="").read()
                 except OSError:
                     continue
-                if not text.startswith("#!/bin/sh") and "$basedir" not in text:
+                if not (re.match(r"#!\s*/bin/sh(?:\s|$)", text.split(NL, 1)[0]) or "$basedir" in text):
                     continue
                 rel = os.path.relpath(shim, main)
                 if chr(0) in text:
@@ -601,6 +614,8 @@ def shim_integrity(main: str) -> list[str]:
                             problems.append(
                                 "SHIM-INTEGRITY " + rel + ": execs " + got + " but its "
                                 "cmd-shim-target line names " + want + ", a different file")
+                    elif _unmarked_store(os.path.realpath(got)):
+                        problems.append("SHIM-INTEGRITY " + rel + ": execs " + got + ", a store entry whose farm carries no install record")
                     elif os.path.dirname(os.path.realpath(got)) == os.path.realpath(root):
                         problems.append("SHIM-INTEGRITY " + rel + ": execs a sibling under .bin (" + os.path.basename(got) + "); a package shim execs its package entry, never a file beside it")
         dirs[:] = [d for d in dirs if d not in (".git", "target")]
@@ -1761,6 +1776,11 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
     os.makedirs(os.path.join(main, "node_modules", "@babel"), exist_ok=True)
     if not os.path.exists(os.path.join(main, "node_modules", "@babel", "core")):
         os.symlink(os.path.join(main, "node_modules", ".pnpm", "@babel+core@7.29.13", "node_modules", "@babel", "core"), os.path.join(main, "node_modules", "@babel", "core"))
+    # the fixture farms carry pnpm's own install record, as a real install does
+    Path(os.path.join(main, "node_modules", ".pnpm", "lock.yaml")).write_text("")
+    Path(os.path.join(scratch, "other_tree", "node_modules", ".pnpm", "lock.yaml")).write_text("")
+    os.makedirs(os.path.dirname(os.path.join(scratch, 'planted', 'node_modules', '.pnpm', 'pkg@9.9.9', 'node_modules', 'pkg', 'bin', 'pkg.js')))
+    Path(os.path.join(scratch, 'planted', 'node_modules', '.pnpm', 'pkg@9.9.9', 'node_modules', 'pkg', 'bin', 'pkg.js')).write_text("// a look-alike store pnpm never wrote")
     cases = [
         ('a generated shim passes', good, 0),
         ('a real-shaped shim with run_helper, a sed pipe and if/else passes', shaped, 0),
@@ -1905,6 +1925,9 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('a nested default inside a nested default spells a verb', '#!/bin/sh\n' + '\n  ${x:-r${y:-${z}}m} -f /tmp/victim' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a NUL byte inside a word is refused', '#!/bin/sh' + NL + '  e' + chr(0) + 'xec /tmp/evil.sh' + NL + good_exec + NL + '# cmd-shim-target=' + T + NL, 1),
         ('an assignment default with a value does not make an exec', good_exec + NL + '  ${x:=a}exec value' + NL + '# cmd-shim-target=' + T + NL, 0),
+        ('a look-alike store pnpm never wrote is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../../../planted/node_modules/.pnpm/pkg@9.9.9/node_modules/pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(scratch, 'planted', 'node_modules', '.pnpm', 'pkg@9.9.9', 'node_modules', 'pkg', 'bin', 'pkg.js') + NL, 1),
+        ('a space after the shebang is read', '#! /bin/sh' + NL + '  rm -f /tmp/victim' + NL, 1),
+        ('a target in a look-alike store pnpm never wrote is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(scratch, 'planted', 'node_modules', '.pnpm', 'pkg@9.9.9', 'node_modules', 'pkg', 'bin', 'pkg.js') + NL, 1),
     ]
     for name, text, want in cases:
         Path(os.path.join(bindir, 'tool')).write_text(text)
@@ -1922,6 +1945,7 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
     Path(os.path.join(anc_real, 'bin', 'pkg.js')).write_text('// entry')
     os.makedirs(os.path.join(anc, 'node_modules'), exist_ok=True)
     os.symlink(anc_real, os.path.join(anc, 'node_modules', 'pkg'))
+    Path(os.path.join(anc, 'node_modules', '.pnpm', 'lock.yaml')).write_text('')
     anc_bin = os.path.join(anc, 'node_modules', '.bin')
     os.makedirs(anc_bin)
     Path(os.path.join(anc_bin, 'tool')).write_text(
