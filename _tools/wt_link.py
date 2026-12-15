@@ -67,7 +67,7 @@ Modes
                       ``--strict`` upgrades. Only ``verify`` reports these:
                       wt_new's creation step and a manual call; ``sweep`` and
                       the post-checkout hook link caches and never verify.
-  selftest            offline assertions on a throwaway fixture (215; the
+  selftest            offline assertions on a throwaway fixture (216; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
@@ -315,16 +315,23 @@ def shim_integrity(main: str) -> list[str]:
         return _store_package(path) is None
 
 
-    def _same_package_entry(got: str, want: str) -> bool:
-        """Whether an exec lands in the store entry of the package the target
-        line names, and at the same path inside it, the only shape a generated
-        shim has when that target is gone."""
-        name = _package_name(want)
+    def _same_package_entry(got: str, want: str, judged: bool) -> bool:
+        """Whether an exec lands where the target line says it should.
+
+        With a record to compare against, that means the same package and the same
+        path inside it. Without one -- the target line is data, not a record -- the
+        exec is still held to landing in some store entry pnpm wrote: a generated
+        shim execs its own package, never a file beside it.
+        """
         got_real = os.path.realpath(got)
+        if not judged:
+            return _store_package(got_real) is not None
+        name = _package_name(want)
         return (name is not None
                 and _store_package(got_real) == name
                 and _package_name(got_real) == name
                 and _rel_in_package(got_real) == _rel_in_package(want))
+
 
     def _resolve_entry(raw: str, here: str) -> str:
         # The path token of a well-shaped exec line, with the generator's
@@ -408,7 +415,7 @@ def shim_integrity(main: str) -> list[str]:
             held = held + "/" + parts[i + 4]
         dirname = parts[i + 1]
         name = ("@" + dirname[1:].split("@", 1)[0]) if dirname.startswith("@") else dirname.split("@", 1)[0]
-        if held.lower() != name.replace("+", "/").lower():
+        if held != name.replace("+", "/"):
             return None
         bare = dirname[1:] if dirname.startswith("@") else dirname
         _, at, rest = bare.partition("@")
@@ -632,7 +639,7 @@ def shim_integrity(main: str) -> list[str]:
                             problems.append(                                "SHIM-INTEGRITY " + rel + ": execs " + got + " but its "
                                 "cmd-shim-target line names " + want + ", a different file")
 
-                        elif alone and not _same_package_entry(got, want):
+                        elif not _same_package_entry(got, want, alone):
                             # The named file is gone, so only the exec can be judged: a
                             # generated shim still lands in its own package store entry,
                             # whatever tree that entry now sits in.
@@ -1765,9 +1772,9 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
     Path(peer_entry).write_text('// a real peer-suffixed store entry')
     os.symlink(os.path.dirname(os.path.dirname(peer_entry)), os.path.join(scratch, 'other_tree', 'node_modules', 'vue'))
     # a package whose name carries a capital
-    # pnpm lowercases a name that carries a capital and appends a hash, so the
-    # directory and the package under it differ in case for those packages
-    cap_dir = "jsonstream@1.3.5_" + "0123456789abcdef" * 2
+    # a name that is not all lowercase is truncated to fifty characters and
+    # given a hash suffix; the case itself is kept
+    cap_dir = "JSONStream@1.3.5_" + "0123456789abcdef" * 2
     cap_entry = os.path.join(main, "node_modules", ".pnpm", cap_dir, "node_modules", "JSONStream", "bin", "pkg.js")
     os.makedirs(os.path.dirname(cap_entry))
     Path(cap_entry).write_text("// a package with a capital")
@@ -1971,6 +1978,7 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('a store shape beside the shim is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../../evil/.pnpm/pkg@1.0.0/node_modules/pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(evil_store, 'pkg.js') + NL, 1),
         ('a real entry with a stale package target passes', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(scratch, 'gone_tree', 'node_modules', 'pkg', 'bin', 'pkg.js') + NL, 0),
         ('another file in the same package with a stale target is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../pkg/bin/other.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(scratch, 'gone_tree', 'node_modules', 'pkg', 'bin', 'pkg.js') + NL, 1),
+        ('a re-exec with a stale target behind a continuation line is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir/reexec.js' + DQ + ' ' + DQ + '$@' + DQ + NL + 'true ' + chr(92) + NL + '# cmd-shim-target=' + os.path.join(scratch, 'gone_tree', 'node_modules', 'pkg', 'bin', 'pkg.js') + NL, 1),
         ('a target in a look-alike store pnpm never wrote is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(scratch, 'planted', 'node_modules', '.pnpm', 'pkg@9.9.9', 'node_modules', 'pkg', 'bin', 'pkg.js') + NL, 1),
     ]
     for name, text, want in cases:
