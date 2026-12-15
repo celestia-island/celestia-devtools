@@ -1693,7 +1693,8 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
     scopednv = os.path.join(main, 'node_modules', '.pnpm', '@babel+core', 'node_modules', '@babel', 'core', 'lib', 'index.js')
     os.makedirs(os.path.dirname(scopednv))
     Path(scopednv).write_text('// a scoped store path with no version, different bytes')
-    for d, nm in (('pkg@1@2', 'pkg'), ('@babel+core@@1', os.path.join('@babel', 'core'))):
+
+    for d, nm in (('pkg@1@2', 'pkg'), ('@babel+core@7.29.13@2', os.path.join('@babel', 'core'))):
         p = os.path.join(main, 'node_modules', '.pnpm', d, 'node_modules', nm, 'bin', 'pkg.js')
         os.makedirs(os.path.dirname(p))
         Path(p).write_text('// a version followed by an at sign')
@@ -1716,6 +1717,7 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
     scoped_other = os.path.join(scratch, "other_tree", "node_modules", ".pnpm", "@babel+core@7.29.13", "node_modules", "@babel", "core", "lib", "index.js")
     os.makedirs(os.path.dirname(scoped_other))
     Path(scoped_other).write_text("// the same scoped package, in another tree")
+
     vue_real = os.path.join(main, 'node_modules', '.pnpm', 'vue@3.5.46_typescript@6.0.3', 'node_modules', 'vue', 'bin')
     os.makedirs(vue_real)
     Path(os.path.join(vue_real, 'vue.js')).write_text('// entry')
@@ -1754,6 +1756,8 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
     scoped_here = os.path.join(main, "node_modules", ".pnpm", "@babel+core@7.29.13", "node_modules", "@babel", "core", "lib", "index.js")
     os.makedirs(os.path.dirname(scoped_here))
     Path(scoped_here).write_text("// the same scoped package, here")
+    os.makedirs(os.path.join(os.path.dirname(scoped_here), chr(46)+chr(46), "bin"))
+    Path(os.path.join(os.path.dirname(scoped_here), chr(46)+chr(46), "bin", "pkg.js")).write_text("// the scoped entry bin, here")
     os.makedirs(os.path.join(main, "node_modules", "@babel"), exist_ok=True)
     if not os.path.exists(os.path.join(main, "node_modules", "@babel", "core")):
         os.symlink(os.path.join(main, "node_modules", ".pnpm", "@babel+core@7.29.13", "node_modules", "@babel", "core"), os.path.join(main, "node_modules", "@babel", "core"))
@@ -1801,7 +1805,7 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('a target in a store path with an empty version is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + emptyver + NL, 1),
         ('a target in a store path with a doubled at sign is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + dblat + NL, 1),
         ('a plain version followed by another at sign is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(main, 'node_modules', '.pnpm', 'pkg@1@2', 'node_modules', 'pkg', 'bin', 'pkg.js') + NL, 1),
-        ('a scoped version followed by another at sign is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../@babel/core/lib/index.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(main, 'node_modules', '.pnpm', '@babel+core@@1', 'node_modules', '@babel', 'core', 'bin', 'pkg.js') + NL, 1),
+        ('a scoped version followed by another at sign is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../@babel/core/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(main, 'node_modules', '.pnpm', '@babel+core@7.29.13@2', 'node_modules', '@babel', 'core', 'bin', 'pkg.js') + NL, 1),
         ('a target in a scoped store path with no version is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../@babel/core/lib/index.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + scopednv + NL, 1),
         ('a same-named package nested inside the package is caught', '#!/bin/sh' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/node_modules/pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a store nested inside the package is caught', '#!/bin/sh' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/.pnpm/pkg@666/node_modules/pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
