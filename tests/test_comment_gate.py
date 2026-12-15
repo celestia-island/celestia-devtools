@@ -610,7 +610,10 @@ class test_relocated_prose_and_the_skip_lane:
         gitbin = NL.join(["diff --git a/tests/b.test.py b/tests/b.test.py", "--- a/tests/b.test.py", "+++ b/tests/b.test.py", "index 1..2 100644", "GIT binary patch", "literal 12", "RcmZ?wbhEHbRAas-00000", ""])
         report = comment_gate.check_diff(gitbin)
         assert (not report.ok) and (report.skipped is None)
-        assert any("cannot judge" in problem for problem in report.problems), report.problems
+        # the same verbatim tail as the other spelling: one message, not a shorter second one
+        path, _, tail = report.problems[0].partition(": ")
+        assert path == "tests/b.test.py"
+        assert tail == ("a test file changed in a way the diff does not print (binary, or a -diff attribute) - the gate cannot judge it; refusing. One body entry covers every comment-gate refusal in this PR, so anchor or fix the rest first; the merge chain can release it, and a local run has no PR body and cannot waive it. Add the comment-gate waiver entry to the PR body to release it.")
 
     def test_a_combined_merge_diff_is_refused_not_skipped(self):
         """#398 round 17 S0: a combined diff spells its hunks with @@@ and prefixes a line per parent.
