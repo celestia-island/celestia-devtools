@@ -1509,7 +1509,7 @@ def _advice(root: str, head: str, branch: str) -> str:
     would be advice that does nothing.
     """
 
-    waiver = "or waive the gate explicitly with `comment-gate-waiver:` in the body"
+    waiver = "or waive the gate explicitly with the comment-gate waiver entry in the body"
 
     if _has_remote(root):
         refspec = _remote_refspec(root)
