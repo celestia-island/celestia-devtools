@@ -67,7 +67,7 @@ Modes
                       ``--strict`` upgrades. Only ``verify`` reports these:
                       wt_new's creation step and a manual call; ``sweep`` and
                       the post-checkout hook link caches and never verify.
-  selftest            offline assertions on a throwaway fixture (200; the
+  selftest            offline assertions on a throwaway fixture (203; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
@@ -376,7 +376,20 @@ def shim_integrity(main: str) -> list[str]:
             held = held + "/" + parts[i + 4]
         dirname = parts[i + 1]
         name = ("@" + dirname[1:].split("@", 1)[0]) if dirname.startswith("@") else dirname.split("@", 1)[0]
-        return held if "@" in dirname and held == name.replace("+", "/") else None
+        if held != name.replace("+", "/"):
+            return None
+        # the version is the part after the scope: a scoped name carries its own
+        # at sign, and an empty version is no version
+        # a scoped name carries one at sign of its own, so its version is the
+        # part after the second; an unscoped name has the only one there
+        scope, at, version = dirname.rpartition("@")
+        if not at or not version or version.startswith("@"):
+            return None
+        # a scoped directory then reads @scope+name@version, an unscoped one name@version;
+        # nothing else is a store entry
+        if dirname.startswith("@") != ("@" in scope):
+            return None
+        return held
 
     # Comment lines are not special-cased. Deciding where sh stops reading a
     # line means tracking words through escapes, quotes, brace and command
@@ -1673,6 +1686,15 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
     verless = os.path.join(main, 'node_modules', '.pnpm', 'pkg', 'node_modules', 'pkg', 'node_modules', 'pkg', 'bin', 'pkg.js')
     os.makedirs(os.path.dirname(verless))
     Path(verless).write_text('// a versionless store path')
+    emptyver = os.path.join(main, 'node_modules', '.pnpm', 'pkg@', 'node_modules', 'pkg', 'bin', 'pkg.js')
+    os.makedirs(os.path.dirname(emptyver))
+    Path(emptyver).write_text('// an empty version, different bytes from the entry')
+    dblat = os.path.join(main, 'node_modules', '.pnpm', 'pkg@@1', 'node_modules', 'pkg', 'bin', 'pkg.js')
+    os.makedirs(os.path.dirname(dblat))
+    Path(dblat).write_text('// a double at sign, different bytes from the entry')
+    scopednv = os.path.join(main, 'node_modules', '.pnpm', '@babel+core', 'node_modules', '@babel', 'core', 'lib', 'index.js')
+    os.makedirs(os.path.dirname(scopednv))
+    Path(scopednv).write_text('// a scoped store path with no version, different bytes')
     forged = os.path.join(main, 'node_modules', 'evil', 'node_modules', 'pkg', 'bin', 'pkg.js')
     os.makedirs(os.path.dirname(forged))
     Path(forged).write_text('// a pkg-named file in evil entry')
@@ -1766,6 +1788,9 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('a forged target in another store entry is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../pkg/node_modules/pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(main, 'node_modules', 'evil', 'node_modules', 'pkg', 'bin', 'pkg.js') + NL, 1),
         ('a target in a hoisted store path is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../pkg/node_modules/pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + hoisted + NL, 1),
         ('a target in a versionless store path is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../pkg/node_modules/pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + verless + NL, 1),
+        ('a target in a store path with an empty version is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + emptyver + NL, 1),
+        ('a target in a store path with a doubled at sign is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + dblat + NL, 1),
+        ('a target in a scoped store path with no version is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../@babel/core/lib/index.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + scopednv + NL, 1),
         ('a same-named package nested inside the package is caught', '#!/bin/sh' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/node_modules/pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a store nested inside the package is caught', '#!/bin/sh' + NL + '  exec node ' + DQ + '$basedir_abs/../pkg/.pnpm/pkg@666/node_modules/pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('an exec in the middle of a line is caught', good.replace('  exec', '  if [ -f x ]; then exec /tmp/evil.sh ' + DQ + '$@' + DQ + '; fi' + NL + '  exec'), 1),
