@@ -595,16 +595,29 @@ class test_relocated_prose_and_the_skip_lane:
         # the refusal names the way out, like the truncated-diff refusal beside it
         # the message names no waiver token at all, so no paste of it can parse
         assert not any('comment-gate-waiver' in problem.lower() for problem in report.problems), report.problems
-        assert any(("covers every comment-gate refusal" in problem) and ("anchor or fix the rest first" in problem) for problem in report.problems), report.problems
+        assert any("One body entry covers every comment-gate refusal in this PR, so anchor or fix the rest first" in problem for problem in report.problems), report.problems
         assert any("merge chain can release it" in problem.lower() for problem in report.problems), report.problems
         assert any("local run has no PR body" in problem for problem in report.problems), report.problems
         assert any("cannot waive it" in problem for problem in report.problems), report.problems
         # the false exit is absent too: a split-off PR meets the identical refusal
         lowered = [problem.lower() for problem in report.problems]
-        assert not any(("split" in p) or ("own pr" in p) or ("separate pr" in p) for p in lowered), report.problems
+        elsewhere = ('split', 'own pr', 'separate pr', 'another pr', 'follow-up pr', 'its own branch')
+        assert not any(word in p for p in lowered for word in elsewhere), report.problems
         # a content-free rename into a test path is NOT hidden content: it still skips
         pure = NL.join(["diff --git a/src/f.ts b/tests/my b/R.md", "similarity index 100%", "rename from src/f.ts", "rename to tests/my b/R.md", ""])
         assert comment_gate.check_diff(pure).skipped is not None
+
+    def test_a_git_binary_patch_test_file_is_refused_too(self):
+        """The second spelling of an unprintable change: a GIT binary patch, with no
+
+        ``Binary files ... differ`` line. Both roads still count zero visible lines,
+        so without its own arm the guard would skip where the content is unreadable.
+        """
+        NL = chr(10)
+        gitbin = NL.join(["diff --git a/tests/b.test.py b/tests/b.test.py", "--- a/tests/b.test.py", "+++ b/tests/b.test.py", "index 1..2 100644", "GIT binary patch", "literal 12", "RcmZ?wbhEHbRAas-00000", ""])
+        report = comment_gate.check_diff(gitbin)
+        assert (not report.ok) and (report.skipped is None)
+        assert any("cannot judge" in problem for problem in report.problems), report.problems
 
     def test_a_combined_merge_diff_is_refused_not_skipped(self):
         """#398 round 17 S0: a combined diff spells its hunks with @@@ and prefixes a line per parent.
@@ -619,14 +632,15 @@ class test_relocated_prose_and_the_skip_lane:
         cc = NL.join(["diff --cc tests/x_test.py", "index 111..222", "--- a/tests/x_test.py", "+++ b/tests/x_test.py", "@@@ -1,5 -1,5 +1,6 @@@", "  context", "++# never silently pass", ""])
         report = comment_gate.check_diff(cc)
         assert (not report.ok) and (report.skipped is None)
-        assert any(("combined" in problem) and ("multi-parent hunk" in problem) for problem in report.problems), report.problems
+        assert any("refuses rather than guess at a multi-parent hunk" in problem for problem in report.problems), report.problems
         # Both carriers of a combined diff (the --diff file, and a --range spanning a
         # merge commit) are local runs with no PR body, so a waiver is an exit
         # nobody can take there: name the real one. The carriers are pinned in
         # test_which_ranges_carry_a_combined_diff.
         assert any("feed it the two-way diff" in problem for problem in report.problems), report.problems
-        assert not any("comment-gate-waiver:" in problem for problem in report.problems), report.problems
-        assert not any("split" in problem.lower() for problem in report.problems), report.problems
+        assert not any("comment-gate-waiver" in problem for problem in report.problems), report.problems
+        elsewhere = ('split', 'own pr', 'separate pr', 'another pr', 'follow-up pr', 'its own branch')
+        assert not any(word in problem.lower() for problem in report.problems for word in elsewhere), report.problems
 
     def test_which_ranges_carry_a_combined_diff(self, tmp_path):
         """Which ranges carry a combined diff into this gate, checked on a real repository.
