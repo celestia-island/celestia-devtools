@@ -67,7 +67,7 @@ Modes
                       ``--strict`` upgrades. Only ``verify`` reports these:
                       wt_new's creation step and a manual call; ``sweep`` and
                       the post-checkout hook link caches and never verify.
-  selftest            offline assertions on a throwaway fixture (223; the
+  selftest            offline assertions on a throwaway fixture (224; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
@@ -416,7 +416,17 @@ def shim_integrity(main: str) -> list[str]:
         dirname = parts[i + 1]
         name = ("@" + dirname[1:].split("@", 1)[0]) if dirname.startswith("@") else dirname.split("@", 1)[0]
         if held != name.replace("+", "/"):
-            return None
+            # pnpm truncates a long dep path to a prefix and appends a hash, so the
+            # directory can spell only the head of the package name: accept it when
+            # that head is a prefix of the name under node_modules
+            nm = (dirname[1:] if dirname.startswith("@") else dirname).split("@", 1)[0].replace("+", "/").lower()
+            nm = re.sub(r"_[0-9a-z]+$", "", nm)
+            h = held.lower()
+            if dirname.startswith("@"):
+                h = h[1:]
+            if not (len(dirname) >= 50 and re.search(r"_[0-9a-z]+$", dirname) and h.startswith(nm)):
+                return None
+            return held
         bare = dirname[1:] if dirname.startswith("@") else dirname
         _, at, rest = bare.partition("@")
         m = re.match(r"([^@_]*)(.*)", rest)
@@ -1821,6 +1831,12 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
     os.makedirs(os.path.dirname(os.path.join(scratch, 'planted', 'node_modules', '.pnpm', 'pkg@9.9.9', 'node_modules', 'pkg', 'bin', 'pkg.js')))
     Path(os.path.join(scratch, 'planted', 'node_modules', '.pnpm', 'pkg@9.9.9', 'node_modules', 'pkg', 'bin', 'pkg.js')).write_text("// a look-alike store pnpm never wrote")
     Path(os.path.join(bindir, 'reexec.js')).write_text('#!/usr/bin/env node')
+    longname = 'p' * 100
+    longdep = longname + '@1.0.2'
+    longdir = os.path.join(main, 'node_modules', '.pnpm', longdep[:87] + '_' + 'a' * 32, 'node_modules', longname)
+    os.makedirs(os.path.join(longdir, 'bin'))
+    Path(os.path.join(longdir, 'bin', 'pkg.js')).write_text('// the long package')
+    os.symlink(longdir, os.path.join(main, 'node_modules', longname))
     outside = os.path.join(scratch, 'planted', 'node_modules', 'pkg', 'bin')
     os.makedirs(outside)
     Path(os.path.join(outside, 'pkg.js')).write_text('// a plain node_modules path, no farm')
@@ -1994,6 +2010,7 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('another file in the same package with a stale target is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../pkg/bin/other.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(scratch, 'gone_tree', 'node_modules', 'pkg', 'bin', 'pkg.js') + NL, 1),
         ('a re-exec with a stale target behind a continuation line is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir/reexec.js' + DQ + ' ' + DQ + '$@' + DQ + NL + 'true ' + chr(92) + NL + '# cmd-shim-target=' + os.path.join(scratch, 'gone_tree', 'node_modules', 'pkg', 'bin', 'pkg.js') + NL, 2),
         ('a same-package file outside any store with a stale target is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../../../planted/node_modules/pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(scratch, 'gone_tree', 'node_modules', 'pkg', 'bin', 'pkg.js') + NL, 1),
+        ('a truncated long-name entry passes', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../' + longname + '/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(longdir, 'bin', 'pkg.js') + NL, 0),
         ('a target line joined to the line above with a quiet tail is caught', good_exec + NL + 'true ' + chr(92) + NL + '# cmd-shim-target=' + os.path.join(scratch, 'gone_tree', 'node_modules', 'pkg', 'bin', 'pkg.js') + NL, 1),
         ('a target in a look-alike store pnpm never wrote is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(scratch, 'planted', 'node_modules', '.pnpm', 'pkg@9.9.9', 'node_modules', 'pkg', 'bin', 'pkg.js') + NL, 1),
     ]
