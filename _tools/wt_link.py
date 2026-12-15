@@ -254,10 +254,12 @@ def shim_integrity(main: str) -> list[str]:
     that, the body before the target line may not run anything the generator
     never writes: a delete, a download, an interpreter, a chmod, an install.
 
-    What is read: a file that starts with ``#!`` and then with ``#!/bin/sh`` or
-    names ``$basedir``. Anything else under ``.bin`` is not a package shim and is
-    not read as shell, so a symlink to a native binary (the way pnpm links
-    esbuild) and a script with an interpreter line of its own are left alone.
+    What is read: a file whose first two bytes are ``#!`` and whose first line
+    names ``/bin/sh`` (a space after ``#!`` is allowed: the kernel takes it), or
+    a file that names ``$basedir``. Anything else under ``.bin`` is not a package
+    shim and is not read as shell, so a symlink to a native binary (the way pnpm
+    links esbuild) and a script with an interpreter line of its own are left
+    alone.
     """
     problems: list[str] = []
     main_depth = main.rstrip(os.sep).count(os.sep)
@@ -305,7 +307,7 @@ def shim_integrity(main: str) -> list[str]:
         Two shapes read as a store and are refused here: a `.pnpm` entry whose
         farm carries no install record, and a `.pnpm` segment anywhere else on
         the path (beside the shim, or under a node_modules that is not the
-        farm`. Only a real entry is a place a generated shim execs into.
+        farm). Only a real entry is a place a generated shim execs into.
         """
         parts = os.path.normpath(path).replace(os.sep, "/").split("/")
         if ".pnpm" not in parts:
@@ -406,7 +408,7 @@ def shim_integrity(main: str) -> list[str]:
             held = held + "/" + parts[i + 4]
         dirname = parts[i + 1]
         name = ("@" + dirname[1:].split("@", 1)[0]) if dirname.startswith("@") else dirname.split("@", 1)[0]
-        if held != name.replace("+", "/"):
+        if held.lower() != name.replace("+", "/").lower():
             return None
         bare = dirname[1:] if dirname.startswith("@") else dirname
         _, at, rest = bare.partition("@")
@@ -1763,7 +1765,10 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
     Path(peer_entry).write_text('// a real peer-suffixed store entry')
     os.symlink(os.path.dirname(os.path.dirname(peer_entry)), os.path.join(scratch, 'other_tree', 'node_modules', 'vue'))
     # a package whose name carries a capital
-    cap_entry = os.path.join(main, "node_modules", ".pnpm", "JSONStream@1.3.5", "node_modules", "JSONStream", "bin", "pkg.js")
+    # pnpm lowercases a name that carries a capital and appends a hash, so the
+    # directory and the package under it differ in case for those packages
+    cap_dir = "jsonstream@1.3.5_" + "0123456789abcdef" * 2
+    cap_entry = os.path.join(main, "node_modules", ".pnpm", cap_dir, "node_modules", "JSONStream", "bin", "pkg.js")
     os.makedirs(os.path.dirname(cap_entry))
     Path(cap_entry).write_text("// a package with a capital")
     # a scoped package whose name carries exec, reached the way the generator writes it
