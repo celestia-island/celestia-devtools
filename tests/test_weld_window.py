@@ -173,7 +173,7 @@ def test_the_shipped_table_welds_the_ruling_and_laggard_repos():
         "celestia-island/entelecheia",
         # 2026-12-15 kirino 0.14 wave, second tier: these three have no plana
         # debt, only an older kirino line, so they weld kirino alone.
-        "celestia-island/0721",
+        "langyo/0721",
         "celestia-island/ayane",
         "celestia-island/e.celestia.world",
     }
@@ -193,7 +193,7 @@ def test_the_shipped_table_welds_the_ruling_and_laggard_repos():
         # the main line, or a silent regression to 0.13 would pass.
         "celestia-island/entelecheia",
         "celestia-island/celestia-erp",
-        "celestia-island/0721",
+        "langyo/0721",
         "celestia-island/ayane",
         "celestia-island/e.celestia.world",
     }
@@ -212,7 +212,7 @@ def test_the_shipped_table_welds_the_ruling_and_laggard_repos():
         assert "kirino" not in fv.WELD_WINDOW[repo]["lines"], repo
 
     assert kirino_only == {
-        "celestia-island/0721",
+        "langyo/0721",
         "celestia-island/ayane",
         "celestia-island/e.celestia.world",
     }

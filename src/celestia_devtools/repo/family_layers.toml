@@ -131,9 +131,9 @@ why = "RPC client (Layer 1, npm track)"
 "celestia-island/shittim-chest" = { until = "external-beta", reason = "plana 0.1 weld ruling 2026-11-07", lines = ["plana"] }
 "celestia-island/celestia-erp" = { until = "external-beta", reason = "plana 0.1 weld ruling 2026-11-07; kirino 0.14 wave second tier (declares ^0.12)", lines = ["plana", "kirino-session", "kirino"] }
 # entelecheia (the e.cw workspace) sits on the plana 0.8/0.9 generation
-# for four declarations while the family moved to 0.10. Its kirino line is
-# already at 0.13 (that migration landed), so only plana is welded - the same
-# shape as the erp and arona entries above.
+# for four declarations while the family moved to 0.10, and since the
+# 2026-12-15 kirino 0.14 wave it still declares ^0.13 there too, so both
+# lines are welded - the same shape as the erp entry above.
 # 2026-12-15 (kirino 0.14 wave): the family baseline moved to 0.14 and the
 # three repos that could move now did (arona, shittim-chest, evernight). The
 # five below still declare an older kirino line; welding keeps the gate
@@ -146,6 +146,6 @@ why = "RPC client (Layer 1, npm track)"
 # tracked as the W4 consumer-baseline item.
 "celestia-island/evernight" = { until = "external-beta", reason = "evernight#513 moved root/celestia-types/build_info to 0.7; gateway plana03 ^0.3 remains until plana-rpc-server publishes on that line", lines = ["plana", "kirino-config", "kirino-session"] }
 # kirino 0.14 wave second tier — no prior weld, kirino only:
-"celestia-island/0721" = { until = "external-beta", reason = "kirino 0.14 wave second tier (declares ^0.12)", lines = ["kirino"] }
+"langyo/0721" = { until = "external-beta", reason = "kirino 0.14 wave second tier (declares ^0.12)", lines = ["kirino"] }
 "celestia-island/ayane" = { until = "external-beta", reason = "kirino 0.14 wave second tier (declares ^0.12)", lines = ["kirino"] }
 "celestia-island/e.celestia.world" = { until = "external-beta", reason = "kirino 0.14 wave second tier (declares ^0.9)", lines = ["kirino"] }
