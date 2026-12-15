@@ -638,7 +638,8 @@ class test_relocated_prose_and_the_skip_lane:
         # nobody can take there: name the real one. The carriers are pinned in
         # test_which_ranges_carry_a_combined_diff.
         assert any("feed it the two-way diff" in problem for problem in report.problems), report.problems
-        assert not any("comment-gate-waiver" in problem for problem in report.problems), report.problems
+        # neither the dashed nor the prose spelling may appear: a local run has no body
+        assert not any(("comment-gate-waiver" in problem) or ("waiver" in problem.lower()) for problem in report.problems), report.problems
         elsewhere = ('split', 'own pr', 'separate pr', 'another pr', 'follow-up pr', 'its own branch')
         assert not any(word in problem.lower() for problem in report.problems for word in elsewhere), report.problems
 
