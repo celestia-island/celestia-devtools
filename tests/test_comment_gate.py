@@ -601,7 +601,7 @@ class test_relocated_prose_and_the_skip_lane:
         assert any("cannot waive it" in problem for problem in report.problems), report.problems
         # the false exit is absent too: a split-off PR meets the identical refusal
         lowered = [problem.lower() for problem in report.problems]
-        elsewhere = ('split', 'own pr', 'separate pr', 'another pr', 'follow-up pr', 'its own branch')
+        elsewhere = ('split', 'own pr', 'separate pr', 'another pr', 'follow-up pr', 'its own branch', 'second pr', 'new pr')
         assert not any(word in p for p in lowered for word in elsewhere), report.problems
         # a content-free rename into a test path is NOT hidden content: it still skips
         pure = NL.join(["diff --git a/src/f.ts b/tests/my b/R.md", "similarity index 100%", "rename from src/f.ts", "rename to tests/my b/R.md", ""])
@@ -632,7 +632,7 @@ class test_relocated_prose_and_the_skip_lane:
         cc = NL.join(["diff --cc tests/x_test.py", "index 111..222", "--- a/tests/x_test.py", "+++ b/tests/x_test.py", "@@@ -1,5 -1,5 +1,6 @@@", "  context", "++# never silently pass", ""])
         report = comment_gate.check_diff(cc)
         assert (not report.ok) and (report.skipped is None)
-        assert any("refuses rather than guess at a multi-parent hunk" in problem for problem in report.problems), report.problems
+        assert any(("reads two-way diffs only" in problem) and ("refuses rather than guess at a multi-parent hunk" in problem) for problem in report.problems), report.problems
         # Both carriers of a combined diff (the --diff file, and a --range spanning a
         # merge commit) are local runs with no PR body, so a waiver is an exit
         # nobody can take there: name the real one. The carriers are pinned in
@@ -640,7 +640,7 @@ class test_relocated_prose_and_the_skip_lane:
         assert any("feed it the two-way diff" in problem for problem in report.problems), report.problems
         # neither the dashed nor the prose spelling may appear: a local run has no body
         assert not any(("comment-gate-waiver" in problem) or ("waiver" in problem.lower()) for problem in report.problems), report.problems
-        elsewhere = ('split', 'own pr', 'separate pr', 'another pr', 'follow-up pr', 'its own branch')
+        elsewhere = ('split', 'own pr', 'separate pr', 'another pr', 'follow-up pr', 'its own branch', 'second pr', 'new pr')
         assert not any(word in problem.lower() for problem in report.problems for word in elsewhere), report.problems
 
     def test_which_ranges_carry_a_combined_diff(self, tmp_path):
