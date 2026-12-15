@@ -595,10 +595,7 @@ class test_relocated_prose_and_the_skip_lane:
         # false exit, or a reintroduced token all red here, whatever words they use
         path, _, tail = report.problems[0].partition(": ")
         assert path == "tests/rendered_test.py"
-        assert tail == ("a test file changed in a way the diff does not print (binary, or a -diff attribute) - the gate "
-                        "cannot judge it; refusing. One body entry covers every comment-gate refusal in this PR, so anchor "
-                        "or fix the rest first; the merge chain can release it, and a local run has no PR body and cannot "
-                        "waive it. Add the comment-gate waiver entry to the PR body to release it.")
+        assert tail == ("a test file changed in a way the diff does not print (binary, or a -diff attribute) - the gate cannot judge it; refusing. One body entry covers every comment-gate refusal in this PR, so anchor or fix the rest first; the merge chain can release it, and a local run has no PR body and cannot waive it. Add the comment-gate waiver entry to the PR body to release it.")
         # a content-free rename into a test path is NOT hidden content: it still skips
         pure = NL.join(["diff --git a/src/f.ts b/tests/my b/R.md", "similarity index 100%", "rename from src/f.ts", "rename to tests/my b/R.md", ""])
         assert comment_gate.check_diff(pure).skipped is not None
@@ -629,9 +626,7 @@ class test_relocated_prose_and_the_skip_lane:
         report = comment_gate.check_diff(cc)
         assert (not report.ok) and (report.skipped is None)
         # the WHOLE refusal is pinned verbatim: any wording change - an inverted clause,
-        # a re-added false exit, or a named waiver - reds here, whatever words it uses
-        assert report.problems == ("this is a combined (merge) diff - the gate reads two-way diffs only and refuses "
-                                   "rather than guess at a multi-parent hunk; feed it the two-way diff",)
+        assert report.problems == ("this is a combined (merge) diff - the gate reads two-way diffs only and refuses rather than guess at a multi-parent hunk; feed it the two-way diff",)
 
     def test_which_ranges_carry_a_combined_diff(self, tmp_path):
         """Which ranges carry a combined diff into this gate, checked on a real repository.
@@ -697,7 +692,7 @@ class test_relocated_prose_and_the_skip_lane:
         NL = chr(10)
         TAB = chr(9)
         gnu = NL.join(["--- tests/x_test.py" + TAB + "2024-01-01 00:00:00.000000000 +0000", "+++ tests/x_test.py" + TAB + "2024-01-02 00:00:00.000000000 +0000", "@@ -1,0 +1,1 @@", "+# measured: this catches it", ""])
-        assert comment_gate.iter_diff_files(gnu) and list(comment_gate.iter_diff_files(gnu)) == [("tests/x_test.py", "tests/x_test.py")]
+        assert comment_gate.iter_diff_files(gnu) and (list(comment_gate.iter_diff_files(gnu)) == [("tests/x_test.py", "tests/x_test.py")])
         report = comment_gate.check_diff(gnu)
         assert [(claim_.path, claim_.line) for claim_ in report.claims] == [("tests/x_test.py", 1)]
         # a GNU deletion: the old label is the only side that names the file
