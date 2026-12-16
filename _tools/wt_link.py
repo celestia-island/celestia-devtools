@@ -495,8 +495,8 @@ def shim_integrity(main: str) -> list[str]:
                     continue
                 first = text.split(NL, 1)[0]
                 toks = first[2:].split()
-                interp = os.path.normpath(toks[0]).lstrip("/") if toks else ""
-                if not (os.path.basename(interp) == "sh" or re.match(r"#!\s*/bin/sh", first) or "$basedir" in text):
+                interp = os.path.normpath(toks[0].split(chr(0), 1)[0]) if toks else ""
+                if not (os.path.basename(interp) == "sh" or "$basedir" in text):
                     continue
                 rel = os.path.relpath(shim, main)
                 if chr(0) in text:
