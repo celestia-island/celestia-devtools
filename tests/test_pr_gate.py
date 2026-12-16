@@ -2417,6 +2417,9 @@ class test_lockfile_gate:
         named exit is takeable in THIS lane alone (round 21, S2). The
         relabelled text also stays paste-safe: no wrap of it under any lead
         mints an entry of either gate.
+
+        MUT:lockfile-relabel-tail - reverting the tail swap (keeping the
+        category relabel) reddens the phrase asserts below by name.
         """
         _root, _head = self._repo(tmp_path, monkeypatch, pinned = True)
         missing = "b" * 40
@@ -2433,30 +2436,16 @@ class test_lockfile_gate:
         honest_lockfile = "lockfile-gate-waiver: the registry outage made the pin unresolvable; retried clean after"
         blocked = []
         cases = 0
-        expected = 0
 
         widths = list(range(10, len(relabelled)))
-        assert len(widths) >= 100, widths
         leads = ('', '    ', chr(9), '- ', '> ')
-        assert leads == ('', '    ', chr(9), '- ', '> '), leads
+        assert len(widths) >= 100, widths
 
         for width in widths:
             wrapped = NL.join(relabelled[at:at + width] for at in range(0, len(relabelled), width))
 
             for lead in leads:
                 cases += 1
-                expected += 1
-
-        # MUT:lockfile-relabel-tail - deleting the sweep loop above leaves
-        # `cases` at zero, so this assert reddens and a green result cannot
-        # come from a sweep that never ran.
-        assert cases == len(widths) * len(leads), (cases, len(widths), len(leads))
-        assert cases >= 500, cases
-
-        for width in widths:
-            wrapped = NL.join(relabelled[at:at + width] for at in range(0, len(relabelled), width))
-
-            for lead in leads:
                 bare_comment, _ = pr_gate_module.comment_waiver(lead + wrapped + NL)
                 bare_lockfile, _ = pr_gate_module.lockfile_waiver(lead + wrapped + NL)
                 comment_grant, comment_problems = pr_gate_module.comment_waiver("x" + NL + lead + wrapped + NL + honest_comment + NL)
@@ -2466,7 +2455,9 @@ class test_lockfile_gate:
                     blocked.append((width, lead))
 
         assert blocked == [], blocked[:3]
-        assert expected == len(widths) * len(leads), (expected, cases)
+        assert cases == len(widths) * len(leads), (cases, len(widths), len(leads))
+        assert cases >= 500, cases
+        assert honest_lockfile and honest_comment
 
 class test_comment_gate_waiver:
     """`--waiver` must NOT reach the comment gate; the body entry must."""
