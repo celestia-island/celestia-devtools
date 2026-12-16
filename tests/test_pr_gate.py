@@ -2436,6 +2436,7 @@ class test_lockfile_gate:
         honest_lockfile = "lockfile-gate-waiver: the registry outage made the pin unresolvable; retried clean after"
         blocked = []
         cases = 0
+        grants = 0
 
         widths = list(range(10, len(relabelled)))
         leads = ('', '    ', chr(9), '- ', '> ')
@@ -2453,9 +2454,12 @@ class test_lockfile_gate:
 
                 if (bare_comment is not None) or (bare_lockfile is not None) or (comment_grant is None) or (lockfile_grant is None) or comment_problems or lockfile_problems:
                     blocked.append((width, lead))
+                else:
+                    grants += 1
 
         assert blocked == [], blocked[:3]
         assert cases == (len(widths) * len(leads)), (cases, len(widths), len(leads))
+        assert grants == cases, (grants, cases)
         assert cases >= 500, cases
         assert honest_lockfile and honest_comment
 
