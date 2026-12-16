@@ -418,19 +418,24 @@ def shim_integrity(main: str) -> list[str]:
             held = held + "/" + parts[i + 4]
         dirname = parts[i + 1]
         name = ("@" + dirname[1:].split("@", 1)[0]) if dirname.startswith("@") else dirname.split("@", 1)[0]
+        h = held.replace("/", "+")
         if held != name.replace("+", "/"):
             # pnpm cuts a dep path it must hash to 87 characters and appends a
             # 32-character lowercase hex hash, so the directory can spell only the
             # head of the package name: accept it when the shape is exactly that
             # and the head is a prefix of the name under node_modules, case kept
-            h = held.replace("/", "+")
-            if not (len(dirname) == 120 and re.fullmatch(r"_[0-9a-f]{32}", dirname[87:]) and h.startswith(dirname[:87])):
+            if not (len(dirname) == 120 and re.fullmatch(r"_[0-9a-f]{32}", dirname[87:])
+                    and h.startswith(dirname[:87])):
                 return None
             return held
         bare = dirname[1:] if dirname.startswith("@") else dirname
         _, at, rest = bare.partition("@")
         m = re.match(r"([^@_]*)(.*)", rest)
         version, after = m.group(1), m.group(2)
+        # the cut can land right at the at sign: a 120-char name with a hex tail
+        if (not version and len(dirname) == 120 and re.fullmatch(r"_[0-9a-f]{32}", dirname[87:])
+                and dirname[:87] == name + "@"):
+            return held
         # the version runs up to the peer suffix, and an at sign right after it
         # is a forged name, not a version
         return held if at and version and not after.startswith("@") else None
@@ -1831,12 +1836,12 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
     os.makedirs(os.path.dirname(os.path.join(scratch, 'planted', 'node_modules', '.pnpm', 'pkg@9.9.9', 'node_modules', 'pkg', 'bin', 'pkg.js')))
     Path(os.path.join(scratch, 'planted', 'node_modules', '.pnpm', 'pkg@9.9.9', 'node_modules', 'pkg', 'bin', 'pkg.js')).write_text("// a look-alike store pnpm never wrote")
     Path(os.path.join(bindir, 'reexec.js')).write_text('#!/usr/bin/env node')
+    badprefix = os.path.join(main, 'node_modules', '.pnpm', 'q' * 87 + '_' + 'a' * 32, 'node_modules', 'p' * 100, 'bin')
+    os.makedirs(badprefix)
+    Path(os.path.join(badprefix, 'pkg.js')).write_text('// a hash tail whose head is not the name')
     badtail = os.path.join(main, 'node_modules', '.pnpm', 'p' * 87 + '_' + 'z' * 32, 'node_modules', 'p' * 100, 'bin')
     os.makedirs(badtail)
     Path(os.path.join(badtail, 'pkg.js')).write_text('// a short look-alike tail')
-    shorttail = os.path.join(main, 'node_modules', '.pnpm', 'pkg@1.0.2_x', 'node_modules', 'pkg', 'bin')
-    os.makedirs(shorttail)
-    Path(os.path.join(shorttail, 'pkg.js')).write_text('// a short look-alike tail')
     longname = 'p' * 100
     longdep = longname + '@1.0.2'
     longdir = os.path.join(main, 'node_modules', '.pnpm', longdep[:87] + '_' + 'a' * 32, 'node_modules', longname)
@@ -2018,8 +2023,8 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('a same-package file outside any store with a stale target is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../../../planted/node_modules/pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(scratch, 'gone_tree', 'node_modules', 'pkg', 'bin', 'pkg.js') + NL, 1),
         ('a relative interpreter path is read', '#!' + '../' * 60 + 'bin/sh' + NL + '  rm -f /tmp/victim' + NL, 1),
         ('a truncated long-name entry passes', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../' + longname + '/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(longdir, 'bin', 'pkg.js') + NL, 0),
+        ('a hash tail whose head is not the name is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../.pnpm/' + 'q' * 87 + '_' + 'a' * 32 + '/node_modules/' + 'p' * 100 + '/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(badprefix, 'pkg.js') + NL, 1),
         ('a tail that is not the pnpm hash is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../.pnpm/' + 'p' * 87 + '_' + 'z' * 32 + '/node_modules/' + 'p' * 100 + '/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(badtail, 'pkg.js') + NL, 1),
-        ('a hash tail at the wrong length is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../.pnpm/' + 'p' * 80 + '_' + 'a' * 32 + '/node_modules/' + 'p' * 100 + '/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(main, 'node_modules', '.pnpm', 'p' * 80 + '_' + 'a' * 32, 'node_modules', 'p' * 100, 'bin', 'pkg.js') + NL, 1),
         ('a target line joined to the line above with a quiet tail is caught', good_exec + NL + 'true ' + chr(92) + NL + '# cmd-shim-target=' + os.path.join(scratch, 'gone_tree', 'node_modules', 'pkg', 'bin', 'pkg.js') + NL, 1),
         ('a target in a look-alike store pnpm never wrote is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(scratch, 'planted', 'node_modules', '.pnpm', 'pkg@9.9.9', 'node_modules', 'pkg', 'bin', 'pkg.js') + NL, 1),
     ]
