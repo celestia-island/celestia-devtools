@@ -2462,10 +2462,11 @@ class test_lockfile_gate:
         assert cases == ((len(relabelled) - 10) * len(leads)), (cases, len(relabelled))
         assert cases >= 500, cases
 
-        # Negative control: the same sweep must catch a message that itself
-        # carries a pasteable waiver entry at a line start. Without this a
-        # silently disabled detection passes as paste-safe (the relabelled
-        # text has no colon token, so blocked can never fill on it alone).
+        # MUT:lockfile-relabel-detector -- the negative control: the same
+        # sweep must catch a message that itself carries a pasteable waiver
+        # entry at a line start. Without this a silently disabled detection
+        # passes as paste-safe (the relabelled text has no colon token, so
+        # blocked can never fill on it alone).
         bad = relabelled + NL + "lockfile-gate-waiver: the registry outage made the pin unresolvable"
         bad_cases, bad_blocked = sweep(bad)
         assert bad_cases == ((len(bad) - 10) * len(leads)), (bad_cases, len(bad))
