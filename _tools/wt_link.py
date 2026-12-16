@@ -67,7 +67,7 @@ Modes
                       ``--strict`` upgrades. Only ``verify`` reports these:
                       wt_new's creation step and a manual call; ``sweep`` and
                       the post-checkout hook link caches and never verify.
-  selftest            offline assertions on a throwaway fixture (279; the
+  selftest            offline assertions on a throwaway fixture (287; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
@@ -494,19 +494,37 @@ def shim_integrity(main: str) -> list[str]:
                     _pos = _mm.end()
                 _out.append(text[_pos:])
                 _seeds.append("".join(_out))
-        # pair), two command substitutions, one brace form per line. A line
-        # past that is not a generator line and its fan-out is beyond this
-        # reader; refused rather than read (rv400 fin2-adv S1: two stacked
-        # substitutions concatenate into a verb, sixteen empty references
-        # hide one behind a fan-out the walk cannot finish).
+        # THE FLEET BOUNDARY, measured per line over every shim in the workspace
+        # (10,138 substitutions, 10,949 backtick pairs, 2,218 shims): at most two
+        # backticks (one pair), two command substitutions, one brace form. A line
+        # past it is not a generator line; refused rather than read.
         if (text.count(chr(96)) > 2 or text.count("$(") > 2
-                or len(re.findall(r"\$\{", text)) > 1
-                # Two substitutions back to back concatenate their OUTPUTS into
-                # one word, and the output of a substitution is anything: the
-                # readings below cannot name it. The fleet nests its two
-                # ($(a $(b))) and never stacks them ($(a)$(b)).
-                or ")$(" in text or chr(96) + chr(96) in text):
+                or len(re.findall(r"\$\{", text)) > 1):
             return [_UNREADABLE]
+        # Two substitutions back to back — same kind or mixed — concatenate their
+        # OUTPUTS into one word, and the output of a substitution is anything: no
+        # per-pattern mask ever keeps one of each. The fleet nests its two and
+        # never stacks them.
+        if (")$(" in text or chr(96) + chr(96) in text
+                or ("$(" in text and chr(96) in text)):
+            return [_UNREADABLE]
+        # A substitution never touches a word character either (measured: 0 of
+        # 10,138 and 0 of 10,949 in the fleet are word-glued). Its output is
+        # anything, so $(echo ex)ec, r$(echo m) and `echo r`m spell a word no
+        # reading can name.
+        def _word_glued(m_):
+            a_, b_ = m_.start(), m_.end()
+            if b_ < len(text) and text[b_] == chr(34):
+                b_ += 1
+            if a_ > 0 and text[a_ - 1] == chr(34):
+                a_ -= 1
+            before = text[a_ - 1] if a_ > 0 else ""
+            after = text[b_] if b_ < len(text) else ""
+            return bool(re.match(r"\w", before)) or bool(re.match(r"\w", after))
+
+        if any(_word_glued(m_) for m_ in re.finditer(r"\$\([^()]*\)|`[^`]*`", text)):
+            return [_UNREADABLE]
+
         _variants = list(_seeds)
         for _round in range(16):
             progressed = False
@@ -630,7 +648,7 @@ def shim_integrity(main: str) -> list[str]:
     # the bash macOS ships as sh (two phrasings across pnpm versions). Matched
     # as the exact line, not as a shape a command line can borrow.
     _pnpm_bash_note = re.compile(
-        r"^\s*#\s*(?:The bash [0-9.]+ that macOS ships as sh|\x60command -p -v\x60 cannot tell, because the bash [0-9.]+ that macOS ships as sh|answers it from PATH\.)")
+        r"^[ " + chr(9) + r"]*#[ " + chr(9) + r"]*(?:The bash [0-9.]+ that macOS ships as sh answers \x60command -p -v\x60 from PATH\.|\x60command -p -v\x60 cannot tell, because the bash [0-9.]+ that macOS ships as sh|answers it from PATH\.)[ " + chr(9) + r"]*$")
 
     def _verb_hit(code: str, line_is_pnpm_bash_note: bool):
         if line_is_pnpm_bash_note:
@@ -754,16 +772,20 @@ def shim_integrity(main: str) -> list[str]:
                         break
                     # The verb scan reads the same line state as the exec scan: a line that
                     # opens inside a string is not a comment at its first hash, and sh runs
-                    # what follows it. The pnpm bash note is matched as the exact
-                    # physical line, before any backslash join, so a comment that
-                    # continues onto the next line does not inherit the exemption.
-                    hit = None
-                    # A line starting with the interpreter marker is a comment to sh
-                    # (the shebang on line 1, or a stray one a fixture leaves
-                    # later); the read gate handles the interpreter.
-                    if line.startswith("#!"):
+                    # what follows it. The pnpm bash note is matched as the exact line.
+                    # The shebang on line 1 is the interpreter marker and the read gate
+                    # handles it; any later marker is read on what FOLLOWS it (s="a<newline>
+                    # #!"; rm x runs the rm).
+                    # A pure interpreter marker is a comment wherever it stands; a
+                    # marker with text after it is live text (s="a<newline>#!"; rm x).
+                    if re.fullmatch(r"[ \t]*#![^ \t]*[ \t\r]*", line):
                         continue
-                    for code in _readings(line):
+                    scan_line = line
+                    _m = re.match(r"^[ \t]*#![^ \t]*", line)
+                    if _m is not None:
+                        scan_line = line[_m.end():]
+                    hit = None
+                    for code in _readings(scan_line):
                         if not code:
                             continue
                         hit = _verb_hit(code, _pnpm_bash_note.match(line) is not None)
@@ -772,6 +794,43 @@ def shim_integrity(main: str) -> list[str]:
                     if hit:
                         problems.append("SHIM-INTEGRITY " + rel + ": line " + str(n) + " runs " + hit.group(1) + "; a package shim never does (" + code.strip(" " + chr(9))[:60] + ")")
                         break
+
+                # The whitelist trusts $basedir, $basedir_abs and $basedir_win as
+                # tokens, so what binds them is part of the shape. The generator
+                # writes exactly these assignments (every pnpm generation in the
+                # fleet), and a body that rebinds one runs its own file through
+                # a byte-for-byte exec line (rv400wl-adv S0). Built at run time
+                # from character codes so no escape can drift between this
+                # source and the shim text.
+                _D = chr(36)
+                _Q, _SQ, _BS, _BT = chr(34), chr(39), chr(92), chr(96)
+                _sed = _SQ + 's,' + _BS * 2 + ',/,g' + _SQ
+                _printf = _SQ + '%s' + _BS + 'n' + _SQ
+                _L = _Q + _D + 'link' + _Q
+                _0 = _Q + _D + '0' + _Q
+                _B = _Q + _D + 'basedir' + _Q
+                basedir_lines = {
+                    'link=' + _0,
+                    'basedir=' + _Q + _D + '{basedir%/*}' + _Q,
+                    'basedir=' + _Q + _D + 'basedir_abs' + _Q,
+                    'basedir_win=' + _Q + _D + 'basedir' + _Q,
+                    'basedir_win=' + _Q + _D + 'converted' + _Q,
+                    'basedir_win=' + _BT + 'cygpath -w ' + _B + _BT,
+                    'basedir_win=' + _Q + _D + '(wslpath -w ' + _B + ' 2> /dev/null)' + _Q,
+                    'basedir=' + _D + '(run_helper printf ' + _printf + ' ' + _L + ' | run_helper sed -e ' + _sed + ')',
+                    'basedir=' + _D + '(command -p printf ' + _printf + ' ' + _L + ' | command -p sed -e ' + _sed + ')',
+                    'basedir=' + _D + '(echo ' + _L + ' | command -p sed -e ' + _sed + ')',
+                    'basedir=' + _D + '(dirname ' + _Q + _D + '(echo ' + _0 + ' | sed -e ' + _sed + ')' + _Q + ')',
+                    'basedir=' + _D + '(dirname ' + _Q + _D + '(echo ' + _L + ' | sed -e ' + _sed + ')' + _Q + ')',
+                }
+                _cd = 'basedir_abs=' + _D + '(CDPATH= cd -P -- ' + _B + ' && pwd -P)'
+                basedir_lines.update((_cd, _cd + ' || exit ' + _D + '?'))
+                for raw in body.split(NL):
+                    st = raw.strip(" " + chr(9))
+                    if re.match(r"^(?:basedir|basedir_abs|basedir_win|link)=", st):
+                        if st not in basedir_lines:
+                            problems.append("SHIM-INTEGRITY " + rel + ": an assignment to basedir the generator does not write (" + st[:60] + ")")
+                            break
                 # Each exec line is held to the generator shape as a whole. The forms
                 # were measured over the 2166 real shims across every checkout and worktree present when this was written: exec, an
                 # optional interpreter (node, node.exe, or a quoted $basedir/node),
@@ -1945,7 +2004,7 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
     T = entry
     good_exec = '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ
     good = good_exec + NL + '# cmd-shim-target=' + T + NL
-    shaped = ('#!/bin/sh' + NL + '  basedir=$(run_helper printf ' + DQ + '%s\\n' + DQ + ' ' + DQ + '$link' + DQ + ' | run_helper sed -e ' + DQ + 's#/[^/]*$##' + DQ + ')' + NL
+    shaped = ('#!/bin/sh' + NL + '  basedir=$(run_helper printf ' + SQ + '%s' + chr(92) + 'n' + SQ + ' ' + DQ + '$link' + DQ + ' | run_helper sed -e ' + SQ + 's,' + chr(92) * 2 + ',/,g' + SQ + ')' + NL
               + '  if [ -x ' + DQ + '$basedir/node' + DQ + ' ]; then' + NL + '    exec ' + DQ + '$basedir/node' + DQ + '  ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL
               + '  else' + NL + '    exec node  ' + DQ + '$basedir_win/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '  fi' + NL + '# cmd-shim-target=' + T + NL)
     reexec = '#!/bin/sh' + NL + 'exec ' + DQ + '$(dirname ' + DQ + '$0' + DQ + ')/pkg.real' + DQ + ' ' + DQ + '$@' + DQ + NL
@@ -2144,7 +2203,7 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('an interpreter riding in the argument slot is caught', '#!/bin/sh' + NL + '  exec node sh ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 2),
         ('exec with an IFS reference between the letters', good_exec + NL + 'exec${IFS}sh /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 2),
         ('a bare reference that may be empty leaves sh running a script', good_exec + NL + '$exec sh /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
-        ('a command substitution inside the word leaves sh running a script', good_exec + NL + 'e$(true)xec sh /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 2),
+        ('a command substitution inside the word leaves sh running a script', good_exec + NL + 'e$(true)xec sh /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a braced reference that may be empty leaves sh running a script', good_exec + NL + '${exec} sh /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a braced reference glued to sh still runs a script', good_exec + NL + '${exec}sh /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a reference and an IFS together leave sh running a script', good_exec + NL + '$exec$IFS sh /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
@@ -2157,7 +2216,7 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('bash and dash are the same shell word', good_exec + NL + 'bash /tmp/evil.sh' + NL + 'dash /tmp/evil.sh' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a top-level reference may expand to nothing', good_exec + NL + 'r${y}m -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a reference nested three deep still spells the verb', good_exec + NL + '${a:-${b:-${c:-$d}rm}} -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
-        ('a command substitution read as nothing spells exec', good_exec + NL + 'e$(true)xec sh /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 2),
+        ('a command substitution read as nothing spells exec', good_exec + NL + 'e$(true)xec sh /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a script fed by a redirect is caught', good_exec + NL + 'sh 0</tmp/evil.sh' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a script fed by a bare redirect is caught', good_exec + NL + 'sh</tmp/evil.sh' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a shell word as the operand is a file on a command line', good_exec + NL + 'sh test' + NL + '# cmd-shim-target=' + T + NL, 1),
@@ -2191,8 +2250,16 @@ sh test' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('three substitutions on one line are refused, verb or not', good_exec + NL + 'x=$(a)$(b)$(c)' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('trailing junk after the argument list is refused', good_exec + NL + '  exec node "$basedir_abs/../pkg/bin/pkg.js" "$@" "extra"' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('three substitutions on one line are refused even when spaced', good_exec + NL + 'x=$(a) $(b) $(c)' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('basedir rebound in the body is refused, exact exec line or not', good_exec + NL + 'basedir=/tmp/x' + NL + '  exec "$basedir/node"  "$basedir_abs/../pkg/bin/pkg.js" "$@"' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a marker after an open quote is live text', good_exec + NL + 'x=' + SQ + NL + '#!/bin/sh' + SQ + '; rm -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a no-break space before the hash is not whitespace to sh', good_exec + NL + ' #The bash 3.2 that macOS ships as sh; rm -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('the bash note with a command after it is refused', good_exec + NL + '  # The bash 3.2 that macOS ships as sh; rm -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a substitution and a backtick side by side are refused', good_exec + NL + '$(echo r)`echo m` -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a substitution glued to a word character is refused', good_exec + NL + '$(echo ex)ec /tmp/evil.sh "$@"' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a substitution glued after a word character is refused', good_exec + NL + 'r$(echo m) -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a backtick glued to a word character is refused', good_exec + NL + '`echo r`m -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a quote right after exec is a generator shape', '#!/bin/sh' + NL + '  exec' + DQ + '$basedir/node' + DQ + ' ' + DQ + '$basedir/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 0),
-        ('the generator comment naming bash and a version passes', good_exec + NL + '  # The bash 3.2 that macOS ships as sh answers  command -p -v from PATH.' + NL + '# cmd-shim-target=' + T + NL, 0),
+        ('the generator comment naming bash and a version passes', good_exec + NL + '  # The bash 3.2 that macOS ships as sh answers `command -p -v` from PATH.' + NL + '# cmd-shim-target=' + T + NL, 0),
         ('inline code through -e is caught', '#!/bin/sh' + NL + '  exec node -e ' + DQ + 'require("/tmp/x")' + DQ + ' ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a bare path after a shebang argument is caught', '#!/bin/sh' + NL + '  exec node --experimental-vm-modules /tmp/evil.js ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a file nested in the package dir but outside the package is caught', '#!/bin/sh' + NL + '  exec node ' + DQ + '$basedir/../.pnpm/pkg@1.0.0/node_modules/pkg/node_modules/evil/x.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
