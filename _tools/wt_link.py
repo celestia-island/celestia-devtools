@@ -67,7 +67,7 @@ Modes
                       ``--strict`` upgrades. Only ``verify`` reports these:
                       wt_new's creation step and a manual call; ``sweep`` and
                       the post-checkout hook link caches and never verify.
-  selftest            offline assertions on a throwaway fixture (241; the
+  selftest            offline assertions on a throwaway fixture (243; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
@@ -407,6 +407,15 @@ def shim_integrity(main: str) -> list[str]:
                 j += 1
             return None
 
+        def _fold_bare(s: str, in_value: bool) -> str:
+            """A bare $name reference.
+
+            EMPTY inside a ${...} value — it is concatenated into the word, so
+            ${x:-$y}rm is rm. A word BOUNDARY at top level — a reference may be
+            empty, so the words either side stand alone.
+            """
+            return re.sub(r"\$[A-Za-z_][A-Za-z0-9_]*", "" if in_value else " ", s)
+
         _value_re = re.compile(r"^([^:}]*)(:?)([-+=])(.*)$", re.S)
         while True:
             fr = _first_brace(text)
@@ -427,8 +436,9 @@ def shim_integrity(main: str) -> list[str]:
             else:
                 keeps = q.group(2) == ":" and q.group(3) in "-="
                 rep = q.group(4) if (not empty_alternate or keeps) else " "
+                rep = _fold_bare(rep, True)
             text = text[:i] + rep + text[j:]
-        return re.sub(r"\$[@0-9*!#?$-]", "", text)
+        return re.sub(r"\$[@0-9*!#?$-]", "", _fold_bare(text, False))
 
 
     def _store_package(path: str) -> str | None:
@@ -2018,6 +2028,8 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('a command substitution runs its content', good_exec + NL + 'x=$(rm -f /tmp/victim)' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a decoy shell word does not hide the real one after it', good_exec + NL + 'echo "sh 3.2 is old" ; sh /tmp/evil.sh' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a bare script name after sh is caught too', good_exec + NL + 'sh payload' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a bare reference inside a default value is empty', good_exec + NL + '${x:-$y}rm -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('bash and dash are the same shell word', good_exec + NL + 'bash /tmp/evil.sh' + NL + 'dash /tmp/evil.sh' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('the generator comment naming bash and a version passes', good_exec + NL + '  # The bash 3.2 that macOS ships as sh answers  command -p -v from PATH.' + NL + '# cmd-shim-target=' + T + NL, 0),
         ('inline code through -e is caught', '#!/bin/sh' + NL + '  exec node -e ' + DQ + 'require("/tmp/x")' + DQ + ' ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a bare path after a shebang argument is caught', '#!/bin/sh' + NL + '  exec node --experimental-vm-modules /tmp/evil.js ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
