@@ -440,6 +440,23 @@ def test_baseline_pruned_is_reported_in_the_text_output(tmp_path, capsys):
     assert "pruned: 1 entry(ies)" in captured.err
     assert "stale:" not in captured.err
 
+def test_stale_baseline_is_rendered_in_the_text_output(tmp_path, capsys):
+    """A baseline key with no tracked file renders its own stale line (MUT:stale-text)."""
+    body = baseline_body('"app/src/bundle.js" = { classification = "artifact", reason = "generated" }', '"app/src/gone.mjs" = { classification = "source-pending", reason = "typo" }')
+    workspace = workspace_with(tmp_path, body)
+    make_module_repo(workspace, "app", {"src/bundle.js": "export {}\n"})
+    assert main([str(workspace)]) == 0
+    captured = capsys.readouterr()
+    assert "stale: 1 entry(ies) match no tracked file (delete them): app/src/gone.mjs" in captured.err
+
+def test_all_clear_line_is_rendered_for_an_mjs_free_baseline(tmp_path, capsys):
+    """With no .mjs/.cjs entry left, the remainder prints the all-clear line (MUT:all-clear-line)."""
+    workspace = workspace_with(tmp_path, baseline_body('"app/src/bundle.js" = { classification = "artifact", reason = "generated" }'))
+    make_module_repo(workspace, "app", {"src/bundle.js": "export {}\n"})
+    assert main([str(workspace)]) == 0
+    captured = capsys.readouterr()
+    assert "mjs-source 0 — no .mjs/.cjs entry remains: the ban is fully enforced" in captured.err
+
 def test_workspace_tools_walk_prunes_never_source_directories(tmp_path, capsys):
     """A .sh under _tools/node_modules is out of scope; a .mjs beside it is not (MUT:tools-walk-prune)."""
     workspace = workspace_with(tmp_path, '[exempt]\n"app/a.sh" = "installer"\n')
