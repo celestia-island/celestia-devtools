@@ -2455,7 +2455,7 @@ class test_lockfile_gate:
                     blocked.append((width, lead))
 
         assert blocked == [], blocked[:3]
-        assert cases == len(widths) * len(leads), (cases, len(widths), len(leads))
+        assert cases == (len(widths) * len(leads)), (cases, len(widths), len(leads))
         assert cases >= 500, cases
         assert honest_lockfile and honest_comment
 
