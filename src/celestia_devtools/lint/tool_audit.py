@@ -39,8 +39,11 @@ review is not a gate.
 internals are pruned with the same directory set ``cpp-style`` prunes
 (:data:`celestia_devtools.lint.cpp_style.DEFAULT_SKIP_DIRS`, imported rather
 than copied), matched as path COMPONENTS: ``node_modules/``, ``dist/``,
-``target/``, ``generated/``, ``vendor/``, ``build/`` and friends never reach
-this gate, and they are counted as ``skipped`` so a run over a pruned tree
+``target/``, ``generated/``, ``vendor/``, ``build/`` and friends. That set is the
+recorded TRUST BOUNDARY for two file kinds only: the script rules and
+``js-source``. ``.mjs`` / ``.cjs`` are NEVER pruned — they are never build
+output — so a ``mod.mjs`` under ``dist/`` is still an ``mjs-source`` finding.
+Pruned `.js` files are counted as ``skipped`` so a run over a pruned tree
 cannot read as no sources at all. Only TRACKED files are judged
 (``git ls-files``), so untracked build output is invisible by construction.
 
@@ -77,13 +80,18 @@ the baseline — which is what keeps that list complete and shrinkable. Every
 *Scan:* every immediate child of the workspace that is a git checkout is asked
 for its tracked files (``git ls-files``). The workspace-level ``_tools/`` and
 ``_hooks/`` directories are scanned from the filesystem (they are not part of a
-checkout), which is where the policy own shims live. An extensionless script
-(for example the office-render entry point) is out of scope by policy.
+checkout), which is where the policy's own shims live. That walk descends every
+directory and applies the never-source set per FILE, so a ``.mjs`` inside
+``node_modules/`` or ``dist/`` is not hidden by a directory prune. An
+extensionless script (for example the office-render entry point) is out of
+scope by policy.
 
 *Exit codes:* ``0`` clean (or ``--warn-only``), ``1`` unregistered scripts or
 module files, ``2`` usage / ledger / scan error. The gate is fail-closed: a
-missing, unparsable or empty ledger, an unclassifiable baseline entry, and a
-workspace with no git checkout are errors rather than passes.
+missing ledger, an unparsable machine block, a block that declares no entries
+in any of ``[exempt]``, ``[exempt_repos]`` or ``[module_baseline]``, an
+unclassifiable baseline entry, and a workspace with no git checkout all exit
+``2`` rather than passing (a ``[module_baseline]``-only block is legal).
 
 Usage::
 
@@ -178,6 +186,7 @@ class report:
     findings: List[finding] = field(default_factory = list)
     baseline: List[baseline_entry] = field(default_factory = list)
     baseline_stale: List[baseline_entry] = field(default_factory = list)
+    baseline_pruned: List[baseline_entry] = field(default_factory = list)
     errors: List[str] = field(default_factory = list)
 
     @property
@@ -197,7 +206,7 @@ class report:
         return counts
 
     def to_dict(self) -> dict:
-        return {"workspace": self.workspace, "ledger": self.ledger, "repositories": self.repositories, "checked": self.checked, "exempted": self.exempted, "baselined": self.baselined, "skipped": self.skipped, "script_files": self.script_files, "module_files": self.module_files, "findings": [item.to_dict() for item in self.findings], "baseline": [entry.to_dict() for entry in self.baseline], "baseline_stale": [entry.to_dict() for entry in self.baseline_stale], "source_pending_by_repo": self.source_pending_by_repo(), "errors": list(self.errors), "ok": self.ok}
+        return {"workspace": self.workspace, "ledger": self.ledger, "repositories": self.repositories, "checked": self.checked, "exempted": self.exempted, "baselined": self.baselined, "skipped": self.skipped, "script_files": self.script_files, "module_files": self.module_files, "findings": [item.to_dict() for item in self.findings], "baseline": [entry.to_dict() for entry in self.baseline], "baseline_stale": [entry.to_dict() for entry in self.baseline_stale], "baseline_pruned": [entry.to_dict() for entry in self.baseline_pruned], "source_pending_by_repo": self.source_pending_by_repo(), "errors": list(self.errors), "ok": self.ok}
 
 def ledger_path_for(workspace: Path, override: str | None = None) -> Path:
     """Resolve the ledger: explicit override, then ``<workspace>/_ledger/...``."""
@@ -236,7 +245,7 @@ def load_ledger(path: Path) -> ledger_book:
     baseline = _validate_baseline(data)
 
     if not exempt and not exempt_repos and not baseline:
-        raise tool_audit_error("ledger machine block is empty (no [exempt], [exempt_repos] or [module_baseline] entries)")
+        raise tool_audit_error("ledger machine block declares nothing: [exempt], [exempt_repos] and [module_baseline] all have zero entries (a module_baseline-only block is legal; the refusal is the all-empty case)")
 
     return ledger_book(exempt = exempt, exempt_repos = exempt_repos, baseline = baseline)
 
@@ -276,7 +285,7 @@ def _validate_table(data: dict, key: str) -> dict:
         if not isinstance(reason, str) or not reason.strip():
             raise tool_audit_error("ledger [%s] entry %r has no reason" % (key, entry_key))
 
-        if (key == "exempt") and entry_key.endswith(MODULE_SUFFIXES):
+        if (key == "exempt") and entry_key.lower().endswith(MODULE_SUFFIXES):
             raise tool_audit_error("ledger [exempt] entry %r names a module file; .mjs/.cjs/.js files are registered in [module_baseline] with a classification, never in [exempt]" % entry_key)
 
     return table
@@ -302,7 +311,7 @@ def _validate_baseline(data: dict) -> Dict[str, baseline_entry]:
         if unknown:
             raise tool_audit_error("ledger [module_baseline] entry %r has unknown key(s) %s (only classification and reason are read)" % (key, ", ".join(unknown)))
 
-        if not key.endswith(MODULE_SUFFIXES):
+        if not key.lower().endswith(MODULE_SUFFIXES):
             raise tool_audit_error("ledger [module_baseline] entry %r does not name a .mjs/.cjs/.js file; the baseline only registers module files" % key)
 
         classification = value.get("classification")
@@ -310,7 +319,7 @@ def _validate_baseline(data: dict) -> Dict[str, baseline_entry]:
         if classification not in BASELINE_CLASSIFICATIONS:
             raise tool_audit_error("ledger [module_baseline] entry %r needs classification = artifact or source-pending (got %r)" % (key, classification))
 
-        if (classification != "source-pending") and key.endswith(BANNED_MODULE_SUFFIXES):
+        if (classification != "source-pending") and key.lower().endswith(BANNED_MODULE_SUFFIXES):
             raise tool_audit_error("ledger [module_baseline] entry %r is a .mjs/.cjs file, which is never a build output; classify it source-pending and migrate it to TypeScript or Python" % key)
 
         reason = value.get("reason")
@@ -323,19 +332,26 @@ def _validate_baseline(data: dict) -> Dict[str, baseline_entry]:
     return entries
 
 def module_rule(relative_path: str) -> str:
-    """The rule id one tracked module file is judged by (``mjs-source`` / ``js-source``)."""
+    """The rule id one tracked module file is judged by (``mjs-source`` / ``js-source``).
 
-    if relative_path.endswith(BANNED_MODULE_SUFFIXES):
+    Suffix comparison is case-insensitive: the rule is about the FILE KIND a
+    `.JS` / `.MJS` is, and a tracked uppercase spelling would otherwise be
+    silently invisible to every rule.
+    """
+
+    if relative_path.lower().endswith(BANNED_MODULE_SUFFIXES):
         return RULE_MJS
 
     return RULE_JS
 
 def module_is_pruned(inside: str) -> bool:
-    """True when a tracked module file sits under a never-source directory.
+    """True when a path sits under a never-source directory.
 
     *inside* is the path below the repository (or ``_tools`` / ``_hooks``)
     root; it is matched by path COMPONENT so ``dist/app.js`` is pruned while
-    ``distro/app.js`` is not.
+    ``distro/app.js`` is not. Callers apply this to ``.js`` and the script
+    rules ONLY: ``.mjs`` / ``.cjs`` are never build output and are never
+    pruned (see ``mjs-source``).
     """
     return any(part in NEVER_SOURCE_DIRS for part in inside.split("/")[:-1])
 
@@ -369,9 +385,10 @@ def tracked_files(repo: Path, suffixes: Sequence[str]) -> List[str]:
         raise tool_audit_error("git ls-files failed in %s: %s" % (repo, result.stderr.decode("utf-8", errors = "replace").strip()))
 
     found: List[str] = []
+    lowered = tuple(suffix.lower() for suffix in suffixes)
 
     for raw in result.stdout.decode("utf-8", errors = "replace").split("\0"):
-        if raw and raw.endswith(tuple(suffixes)):
+        if raw and raw.lower().endswith(lowered):
             found.append(raw)
 
     return sorted(found)
@@ -380,11 +397,11 @@ def workspace_files(workspace: Path) -> List[Tuple[str, str, str]]:
     """``(label, workspace path, root-relative path)`` under the workspace roots.
 
     ``_tools/`` and ``_hooks/`` are not checkouts, so ``git ls-files`` cannot
-    see them; the policy still applies to their files (the ledger own
-    ``_tools/*.sh`` rows are the evidence). The walk prunes the never-source
-    directory set in place: those trees hold dependencies and caches, and
-    descending into them was how a filesystem scan could report "no scripts"
-    for the wrong reason.
+    see them; the policy still applies to their files (the ledger's own
+    ``_tools/*.sh`` rows are the evidence). The walk descends every directory
+    and the never-source set is applied per FILE by the caller: a directory
+    prune here would hide a ``.mjs`` under ``node_modules/`` or ``dist/``, and
+    those are never build output.
     """
     found: List[Tuple[str, str, str]] = []
     suffixes = SCRIPT_SUFFIXES + MODULE_SUFFIXES
@@ -396,10 +413,10 @@ def workspace_files(workspace: Path) -> List[Tuple[str, str, str]]:
             continue
 
         for current, directories, filenames in os.walk(root):
-            directories[:] = sorted(name for name in directories if name not in NEVER_SOURCE_DIRS)
+            directories[:] = sorted(directories)
 
             for name in sorted(filenames):
-                if not name.endswith(suffixes):
+                if not name.lower().endswith(suffixes):
                     continue
 
                 inside = (Path(current) / name).relative_to(root).as_posix()
@@ -446,8 +463,11 @@ def audit(workspace: Path, ledger: str | None = None) -> report:
     for label, relative, inside in files:
         suffix = Path(relative).suffix
 
-        if suffix in MODULE_SUFFIXES:
+        if suffix.lower() in MODULE_SUFFIXES:
             _record_module(result, book, relative, label, inside, matched)
+            continue
+
+        if module_is_pruned(inside):
             continue
 
         result.checked += 1
@@ -469,8 +489,21 @@ def _record_script(result: report, relative: str, repo_name: str, kind: str, rea
 def _record_module(result: report, book: ledger_book, relative: str, repo_name: str, inside: str, matched: set) -> None:
     """Fold one tracked module file into *result* (``mjs-source`` / ``js-source``)."""
 
-    if module_is_pruned(inside):
+    rule = module_rule(relative)
+    entry = book.baseline.get(relative)
+
+    # Prune ONLY a .js: .mjs/.cjs is never a build output, so a mod.mjs under
+    # dist/ is still an mjs-source finding. The prune set is the recorded
+    # trust boundary for the js-source half, and for that half alone.
+    if (rule == RULE_JS) and module_is_pruned(inside):
         result.skipped += 1
+
+        if entry is not None:
+            # The file EXISTS; the entry is redundant, not stale. Counting it
+            # as matched keeps baseline_stale meaning "the file is gone".
+            matched.add(relative)
+            result.baseline_pruned.append(entry)
+
         return
 
     result.checked += 1
@@ -481,10 +514,8 @@ def _record_module(result: report, book: ledger_book, relative: str, repo_name: 
     # a blanket per-repository exemption would hide those files from the one
     # list the ruling says must shrink to empty. The baseline is the only way
     # a module file stays tracked, which is what makes its remainder complete.
-    entry = book.baseline.get(relative)
-
     if entry is None:
-        result.findings.append(finding(path = relative, repo = repo_name, kind = Path(relative).suffix, rule = module_rule(relative)))
+        result.findings.append(finding(path = relative, repo = repo_name, kind = Path(relative).suffix, rule = rule))
         return
 
     matched.add(relative)
@@ -492,8 +523,8 @@ def _record_module(result: report, book: ledger_book, relative: str, repo_name: 
     result.baseline.append(entry)
 
 def _error_payload(workspace: Path, message: str, ledger: str | None = None) -> dict:
-    """The same fourteen keys as the success payload, for a gate error."""
-    return {"workspace": str(workspace.absolute()), "ledger": str(ledger_path_for(workspace, ledger)), "repositories": 0, "checked": 0, "exempted": 0, "baselined": 0, "skipped": 0, "script_files": 0, "module_files": 0, "findings": [], "baseline": [], "baseline_stale": [], "source_pending_by_repo": {}, "errors": [message], "ok": False}
+    """The success payload's key set (see :meth:`report.to_dict`), with the message in ``errors``."""
+    return {"workspace": str(workspace.absolute()), "ledger": str(ledger_path_for(workspace, ledger)), "repositories": 0, "checked": 0, "exempted": 0, "baselined": 0, "skipped": 0, "script_files": 0, "module_files": 0, "findings": [], "baseline": [], "baseline_stale": [], "baseline_pruned": [], "source_pending_by_repo": {}, "errors": [message], "ok": False}
 
 def render_finding(item: finding, ledger: str) -> str:
     """One per-file report line; the rule id is what makes it actionable."""
@@ -510,7 +541,7 @@ def render_baseline(result: report) -> List[str]:
     """The remainder block: the baseline is temporary, so every run prints it whole."""
     lines: List[str] = []
 
-    if not result.baseline and not result.baseline_stale:
+    if not result.baseline and not result.baseline_stale and not result.baseline_pruned:
         lines.append("baseline: empty — no .mjs/.cjs/.js entry is registered")
         return lines
 
@@ -536,6 +567,9 @@ def render_baseline(result: report) -> List[str]:
 
     if result.baseline_stale:
         lines.append("  stale: %d entry(ies) match no tracked file (delete them): %s" % (len(result.baseline_stale), ", ".join(entry.path for entry in result.baseline_stale)))
+
+    if result.baseline_pruned:
+        lines.append("  pruned: %d entry(ies) name a .js under a never-source directory (those files are never judged, so the entry is redundant — delete it; the file is not gone): %s" % (len(result.baseline_pruned), ", ".join(entry.path for entry in result.baseline_pruned)))
 
     return lines
 
@@ -618,8 +652,9 @@ def _selftest_audit(root: Path, body: str) -> report:
     _selftest_ledger(root, body)
     return audit(root)
 
-def _selftest_expect_error(root: Path, body: str, needle: str, failures: List[str], label: str) -> None:
+def _selftest_expect_error(root: Path, body: str, needle: str, failures: List[str], refusals: List[str], label: str) -> None:
     """Require the ledger in *body* to be REFUSED with *needle* in the message."""
+    refusals.append(label)
 
     try:
         _selftest_audit(root, body)
@@ -631,13 +666,22 @@ def _selftest_expect_error(root: Path, body: str, needle: str, failures: List[st
 
     failures.append("%s: the ledger was accepted instead of refused" % label)
 
+@dataclass
+class selftest_log:
+    """Labels of the controls that actually ran: the banner is derived from these, never hand-written."""
+
+    positives: List[str] = field(default_factory = list)
+    negatives: List[str] = field(default_factory = list)
+    refusals: List[str] = field(default_factory = list)
+
 def selftest() -> int:
     """Run the scanner against its own controls; ``0`` means every one held."""
     failures: List[str] = []
+    log = selftest_log()
     root = Path(tempfile.mkdtemp(prefix = "tool-audit-selftest-"))
 
     try:
-        _selftest_controls(root, failures)
+        _selftest_controls(root, failures, log)
     finally:
         shutil.rmtree(root, ignore_errors = True)
 
@@ -647,35 +691,70 @@ def selftest() -> int:
 
         return 1
 
-    print("selftest OK: 6 positive controls (mjs-source red, js-source red, artifact-tag red, script-source red, exempt_repos green, baseline green), " "4 negative controls (a glob entry silences nothing, a bogus path silences nothing, dist/ is pruned but distro/ is not, an artifact-tagged .mjs is refused), " "5 ledger refusals (glob-style key classification, unknown classification, missing reason, [exempt] naming a module file, blank repo), " "stale-entry and per-repository source-pending accounting, --json shape, rc contract")
+    print("selftest OK: %d positive control(s) [%s]; %d negative control(s) [%s]; %d ledger refusal(s) [%s]" % (len(log.positives), ", ".join(log.positives), len(log.negatives), ", ".join(log.negatives), len(log.refusals), ", ".join(log.refusals)))
     return 0
 
-def _selftest_controls(root: Path, failures: List[str]) -> None:
+def _selftest_controls(root: Path, failures: List[str], log: selftest_log) -> None:
     """The controls :func:`selftest` runs, split out so the body stays readable."""
-    _selftest_repo(root, "app", ["tools/run.sh", "dist/app.js", "distro/app.js", "src/new.mjs", "src/old.mjs", "src/tool.js", "src/gen.js", "vendor/lib.js"])
+    _selftest_repo(root, "app", ["tools/run.sh", "tools/rogue.sh", "dist/app.js", "dist/m0d.mjs", "distro/app.js", "src/new.mjs", "src/old.mjs", "src/tool.js", "src/gen.js", "vendor/lib.js"])
+    helper = root / "_tools" / "node_modules" / "dep"
+    helper.mkdir(parents = True, exist_ok = True)
+    (helper / "helper.sh").write_text("#!/bin/sh\n", encoding = "utf-8")
     body = "\n".join(["[exempt]", "\"app/tools/run.sh\" = \"installer\"", "", "[module_baseline]", "\"app/src/old.mjs\" = { classification = \"source-pending\", reason = \"migration wave\" }", "\"app/src/gen.js\" = { classification = \"artifact\", reason = \"generated bundle + drift test\" }"])
     result = _selftest_audit(root, body)
     by_path = {item.path: item for item in result.findings}
+
+    log.positives.append("mjs-source red")
 
     if by_path.get("app/src/new.mjs") is None:
         failures.append("positive control: a new .mjs outside the baseline was not reported")
     elif by_path["app/src/new.mjs"].rule != RULE_MJS:
         failures.append("rule id: a .mjs finding was keyed %r, not %r" % (by_path["app/src/new.mjs"].rule, RULE_MJS))
 
+    log.positives.append("js-source red")
+
     if by_path.get("app/src/tool.js") is None:
         failures.append("positive control: an unregistered .js was not reported")
     elif by_path["app/src/tool.js"].rule != RULE_JS:
         failures.append("rule id: a .js finding was keyed %r, not %r" % (by_path["app/src/tool.js"].rule, RULE_JS))
 
+    log.positives.append("script-source red")
+
+    if by_path.get("app/tools/rogue.sh") is None:
+        failures.append("positive control: an unregistered .sh was not reported")
+    elif by_path["app/tools/rogue.sh"].rule != RULE_SCRIPT:
+        failures.append("rule id: a .sh finding was keyed %r, not %r" % (by_path["app/tools/rogue.sh"].rule, RULE_SCRIPT))
+
+    log.positives.append(".mjs under dist/ red")
+
+    if by_path.get("app/dist/m0d.mjs") is None:
+        failures.append("positive control: a .mjs under dist/ was pruned; .mjs/.cjs is never build output")
+
+    log.positives.append("distro/ judged")
+
+    if "app/distro/app.js" not in by_path:
+        failures.append("ignore set: distro/ was pruned by a substring match instead of a component match")
+
+    log.negatives.append("baseline paths green")
+
     if ("app/src/old.mjs" in by_path) or ("app/src/gen.js" in by_path):
         failures.append("negative control: a registered baseline path was still reported")
+
+    log.negatives.append("registered .sh green")
+
+    if "app/tools/run.sh" in by_path:
+        failures.append("script-source: a registered .sh was still reported")
+
+    log.negatives.append("build-output .js pruned")
 
     for pruned in ("app/dist/app.js", "app/vendor/lib.js"):
         if pruned in by_path:
             failures.append("ignore set: %s is build output/dependencies but was reported" % pruned)
 
-    if "app/distro/app.js" not in by_path:
-        failures.append("ignore set: distro/ was pruned by a substring match instead of a component match")
+    log.negatives.append("_tools never-source script pruned")
+
+    if any(item.path == "_tools/node_modules/dep/helper.sh" for item in result.findings):
+        failures.append("ignore set: _tools/node_modules/dep/helper.sh was reported (the walk filter is missing)")
 
     if result.skipped != 2:
         failures.append("ignore set: expected 2 pruned module files, counted %d" % result.skipped)
@@ -683,15 +762,12 @@ def _selftest_controls(root: Path, failures: List[str]) -> None:
     if sorted(result.source_pending_by_repo().items()) != [("app", 1)]:
         failures.append("accounting: source-pending per repository was %r, want [('app', 1)]" % sorted(result.source_pending_by_repo().items()))
 
-    if (result.checked, result.module_files, result.script_files, result.baselined) != (6, 5, 1, 2):
-        failures.append("accounting: (checked, module, script, baselined) = %r, want (6, 5, 1, 2)" % ((result.checked, result.module_files, result.script_files, result.baselined),))
+    if (result.checked, result.module_files, result.script_files, result.baselined) != (8, 6, 2, 2):
+        failures.append("accounting: (checked, module, script, baselined) = %r, want (8, 6, 2, 2)" % ((result.checked, result.module_files, result.script_files, result.baselined),))
 
-    if [item.rule for item in result.findings if item.path == "app/tools/run.sh"]:
-        failures.append("script-source: a registered .sh was still reported")
-
-    # Negative control: a GLOB entry must never silence a real file. The entry
-    # below absorbs nothing because baseline keys are exact paths, so the
-    # unrelated .mjs beside it still reds; the glob itself is reported stale.
+    # Negative control: a GLOB entry must never silence a real file, and a
+    # bogus exact path must not either. Both are reported stale.
+    log.negatives.append("glob entry silences nothing")
     _selftest_ledger(root, "[module_baseline]\n\"app/src/*.mjs\" = { classification = \"source-pending\", reason = \"bogus glob\" }\n")
     globbed = audit(root)
 
@@ -701,7 +777,7 @@ def _selftest_controls(root: Path, failures: List[str]) -> None:
     if not any(entry.path == "app/src/*.mjs" for entry in globbed.baseline_stale):
         failures.append("negative control: a glob baseline entry was not reported stale")
 
-    # Negative control: a bogus exact path silences nothing either.
+    log.negatives.append("bogus path silences nothing")
     _selftest_ledger(root, "[module_baseline]\n\"app/src/does-not-exist.mjs\" = { classification = \"source-pending\", reason = \"bogus\" }\n")
     bogus = audit(root)
 
@@ -711,19 +787,17 @@ def _selftest_controls(root: Path, failures: List[str]) -> None:
     if not any(entry.path == "app/src/does-not-exist.mjs" for entry in bogus.baseline_stale):
         failures.append("negative control: a bogus baseline path was not reported stale")
 
-    # Negative control: the artifact tag is not a way out for .mjs.
-    _selftest_expect_error(root, "[module_baseline]\n\"app/src/new.mjs\" = { classification = \"artifact\", reason = \"x\" }\n", "never a build output", failures, "artifact-tagged .mjs")
-    _selftest_expect_error(root, "[module_baseline]\n\"app/src/tool.js\" = { classification = \"generated\", reason = \"x\" }\n", "needs classification", failures, "unknown classification")
-    _selftest_expect_error(root, "[module_baseline]\n\"app/src/tool.js\" = { classification = \"source-pending\", reason = \"  \" }\n", "has no reason", failures, "blank reason")
-    _selftest_expect_error(root, "[module_baseline]\n\"app/src/tool.js\" = \"source-pending\"\n", "must be an inline table", failures, "bare-string entry")
-    _selftest_expect_error(root, "[module_baseline]\n\"app/src/tool.ts\" = { classification = \"source-pending\", reason = \"x\" }\n", "does not name a .mjs/.cjs/.js file", failures, "non-module key")
-    _selftest_expect_error(root, "[module_baseline]\n\"app/src/tool.js\" = { classification = \"source-pending\", reason = \"x\", owner = \"y\" }\n", "unknown key(s)", failures, "unexpected entry key")
-    _selftest_expect_error(root, "[exempt]\n\"app/src/tool.js\" = \"looks like a script exemption\"\n", "never in [exempt]", failures, "[exempt] naming a module file")
-    _selftest_expect_error(root, "", "empty", failures, "blank ledger")
+    log.negatives.append("pruned baseline is redundant, not stale")
+    _selftest_ledger(root, "[module_baseline]\n\"app/dist/app.js\" = { classification = \"artifact\", reason = \"pruned js entry\" }\n")
+    pruned_entry = audit(root)
 
-    # NEGATIVE CONTROL: a frozen repository silences its SHELL scripts but not
-    # its module files. A blanket per-repository exemption on .mjs would hide
-    # files from the one list the ruling says must shrink to empty.
+    if [entry.path for entry in pruned_entry.baseline_pruned] != ["app/dist/app.js"]:
+        failures.append("accounting: a baseline entry for a pruned .js was not reported as pruned: %r" % [entry.path for entry in pruned_entry.baseline_pruned])
+
+    if [entry.path for entry in pruned_entry.baseline_stale]:
+        failures.append("accounting: a baseline entry for a pruned .js was reported stale: %r" % [entry.path for entry in pruned_entry.baseline_stale])
+
+    log.negatives.append("exempt_repos does not cover modules")
     frozen = _selftest_audit(root, "[exempt_repos]\napp = \"frozen repository\"\n")
     frozen_rules = {item.rule for item in frozen.findings}
 
@@ -732,6 +806,17 @@ def _selftest_controls(root: Path, failures: List[str]) -> None:
 
     if RULE_MJS not in frozen_rules:
         failures.append("exempt_repos: a frozen repository silenced its .mjs files (the baseline must stay the only escape)")
+
+    # Negative control: the artifact tag is not a way out for .mjs, and a
+    # module file cannot be parked in the [exempt] script allowlist either.
+    _selftest_expect_error(root, "[module_baseline]\n\"app/src/new.mjs\" = { classification = \"artifact\", reason = \"x\" }\n", "never a build output", failures, log.refusals, "artifact-tagged .mjs")
+    _selftest_expect_error(root, "[module_baseline]\n\"app/src/tool.js\" = { classification = \"generated\", reason = \"x\" }\n", "needs classification", failures, log.refusals, "unknown classification")
+    _selftest_expect_error(root, "[module_baseline]\n\"app/src/tool.js\" = { classification = \"source-pending\", reason = \"  \" }\n", "has no reason", failures, log.refusals, "blank reason")
+    _selftest_expect_error(root, "[module_baseline]\n\"app/src/tool.js\" = \"source-pending\"\n", "must be an inline table", failures, log.refusals, "bare-string entry")
+    _selftest_expect_error(root, "[module_baseline]\n\"app/src/tool.ts\" = { classification = \"source-pending\", reason = \"x\" }\n", "does not name a .mjs/.cjs/.js file", failures, log.refusals, "non-module key")
+    _selftest_expect_error(root, "[module_baseline]\n\"app/src/tool.js\" = { classification = \"source-pending\", reason = \"x\", owner = \"y\" }\n", "unknown key(s)", failures, log.refusals, "unexpected entry key")
+    _selftest_expect_error(root, "[exempt]\n\"app/src/tool.js\" = \"looks like a script exemption\"\n", "never in [exempt]", failures, log.refusals, "[exempt] naming a module file")
+    _selftest_expect_error(root, "", "empty", failures, log.refusals, "blank ledger")
 
     # The prune set is the cpp-style one, imported rather than copied: if a
     # future edit drops an entry there, this control reds instead of silently
@@ -759,8 +844,8 @@ def _selftest_controls(root: Path, failures: List[str]) -> None:
 
     rules = {item["rule"] for item in payload.get("findings", [])}
 
-    if not {RULE_MJS, RULE_JS} <= rules:
-        failures.append("--json shape: the findings did not carry both rule ids: %r" % sorted(rules))
+    if not {RULE_MJS, RULE_JS, RULE_SCRIPT} <= rules:
+        failures.append("--json shape: the findings did not carry all three rule ids: %r" % sorted(rules))
 
 def _capture_main(argv: Sequence[str]) -> int:
     """Run :func:`main` with its streams captured, returning the exit code."""

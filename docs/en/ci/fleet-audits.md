@@ -46,12 +46,16 @@ refuse breaks every dependent repository at once.
 tracked `.mjs`/`.cjs`/`.js` module files that have no registered reason in
 `_ledger/tool-exemptions.md`." Three rule ids key the report: `script-source`
 (`.sh`/`.ps1`), `mjs-source` (`.mjs`/`.cjs`, never a build output) and
-`js-source` (`.js` outside the build-output set). The only temporary escape is
+`js-source` (`.js` outside the build-output set). Scripts are registered in
+`[exempt]` / `[exempt_repos]`; for MODULE files the only escape is
 `[module_baseline]` — exact paths with a `classification` of `artifact` or
 `source-pending` and a reason — and every run prints how many entries remain,
 per repository for `source-pending`, so the list cannot be quietly forgotten.
-Documented surface continues in the module docstring; `--help` is
-authoritative.
+The never-source directory set (`node_modules/`, `dist/`, `target/`,
+`generated/`, `vendor/` …) is the trust boundary for the script rules and
+`js-source` ONLY: `.mjs`/`.cjs` is never build output and is never pruned, so a
+`mod.mjs` under `dist/` is still an `mjs-source` finding. Documented surface
+continues in the module docstring; `--help` is authoritative.
 
 ## `job-timeouts`
 
