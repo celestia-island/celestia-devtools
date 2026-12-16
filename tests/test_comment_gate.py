@@ -591,10 +591,29 @@ class test_relocated_prose_and_the_skip_lane:
         hidden = NL.join(["diff --git a/.gitattributes b/.gitattributes", "new file mode 100644", "--- /dev/null", "+++ b/.gitattributes", "@@ -0,0 +1,1 @@", "+tests/rendered_test.py -diff", "diff --git a/tests/rendered_test.py b/tests/rendered_test.py", "index 1..2 100644", "--- a/tests/rendered_test.py", "+++ b/tests/rendered_test.py", "Binary files a/tests/rendered_test.py and b/tests/rendered_test.py differ", ""])
         report = comment_gate.check_diff(hidden)
         assert (not report.ok) and (report.skipped is None)
-        assert any("cannot judge" in problem for problem in report.problems), report.problems
+        # the WHOLE tail after the path is pinned verbatim: a negated clause, a re-added
+        # false exit, or a reintroduced token all red here, whatever words they use
+        path, _, tail = report.problems[0].partition(": ")
+        assert path == "tests/rendered_test.py"
+        assert tail == ("a test file changed in a way the diff does not print (binary, or a -diff attribute) - the gate cannot judge it; refusing. One body entry covers every comment-gate refusal in this PR, so anchor or fix the rest first; the merge chain can release it, and a local run has no PR body and cannot waive it. Add the comment-gate waiver entry to the PR body to release it.")
         # a content-free rename into a test path is NOT hidden content: it still skips
         pure = NL.join(["diff --git a/src/f.ts b/tests/my b/R.md", "similarity index 100%", "rename from src/f.ts", "rename to tests/my b/R.md", ""])
         assert comment_gate.check_diff(pure).skipped is not None
+
+    def test_a_git_binary_patch_test_file_is_refused_too(self):
+        """The second spelling of an unprintable change: a GIT binary patch, with no
+
+        ``Binary files ... differ`` line. Both roads still count zero visible lines,
+        so without its own arm the guard would skip where the content is unreadable.
+        """
+        NL = chr(10)
+        gitbin = NL.join(["diff --git a/tests/b.test.py b/tests/b.test.py", "--- a/tests/b.test.py", "+++ b/tests/b.test.py", "index 1..2 100644", "GIT binary patch", "literal 12", "RcmZ?wbhEHbRAas-00000", ""])
+        report = comment_gate.check_diff(gitbin)
+        assert (not report.ok) and (report.skipped is None)
+        # the same verbatim tail as the other spelling: one message, not a shorter second one
+        path, _, tail = report.problems[0].partition(": ")
+        assert path == "tests/b.test.py"
+        assert tail == ("a test file changed in a way the diff does not print (binary, or a -diff attribute) - the gate cannot judge it; refusing. One body entry covers every comment-gate refusal in this PR, so anchor or fix the rest first; the merge chain can release it, and a local run has no PR body and cannot waive it. Add the comment-gate waiver entry to the PR body to release it.")
 
     def test_a_combined_merge_diff_is_refused_not_skipped(self):
         """#398 round 17 S0: a combined diff spells its hunks with @@@ and prefixes a line per parent.
@@ -609,7 +628,45 @@ class test_relocated_prose_and_the_skip_lane:
         cc = NL.join(["diff --cc tests/x_test.py", "index 111..222", "--- a/tests/x_test.py", "+++ b/tests/x_test.py", "@@@ -1,5 -1,5 +1,6 @@@", "  context", "++# never silently pass", ""])
         report = comment_gate.check_diff(cc)
         assert (not report.ok) and (report.skipped is None)
-        assert any("combined" in problem for problem in report.problems), report.problems
+        # the WHOLE refusal is pinned verbatim: any wording change, inversion,
+        assert report.problems == ("this is a combined (merge) diff - the gate reads two-way diffs only and refuses rather than guess at a multi-parent hunk; feed it the two-way diff",)
+
+    def test_which_ranges_carry_a_combined_diff(self, tmp_path):
+        """Which ranges carry a combined diff into this gate, checked on a real repository.
+
+        A range spanning a conflict-resolved merge commit (HEAD^!) and the --cc flag
+        over an unresolved conflict both produce @@@ lines; --cc over a clean worktree
+        yields none. This pins the facts the refusal text relies on.
+        """
+        NL = chr(10)
+        repo = tmp_path / "cc"
+        repo.mkdir()
+
+        def git(*args):
+            return subprocess.run(["git", "-C", str(repo), "-c", "core.hooksPath=", "-c", "user.email=a@b", "-c", "user.name=t", *args], capture_output = True, text = True)
+
+        def markers(text):
+            return text.count("@@@ ") + text.count("diff --cc ")
+
+        git("init", "-q")
+        base = git("symbolic-ref", "--short", "HEAD").stdout.strip()
+        (repo / "f.txt").write_text("base" + NL)
+        git("add", ".")
+        git("commit", "-qm", "base")
+        git("checkout", "-qb", "side")
+        (repo / "f.txt").write_text("side" + NL)
+        git("commit", "-qam", "side")
+        git("checkout", "-q", base)
+        (repo / "f.txt").write_text("main" + NL)
+        git("commit", "-qam", "main")
+        git("merge", "-m", "merge", "side")  # conflicts
+        unresolved = markers(git("diff", "--no-color", "-U0", "--cc").stdout)
+        (repo / "f.txt").write_text("resolved" + NL)
+        git("add", ".")
+        git("commit", "-qm", "merge resolved")
+        merge_span = markers(git("diff", "--no-color", "-U0", "HEAD^!").stdout)
+        clean = markers(git("diff", "--no-color", "-U0", "--cc").stdout)
+        assert (unresolved > 0) and (merge_span > 0) and (clean == 0), (unresolved, merge_span, clean)
 
     def test_the_file_lane_splits_on_lf_too(self):
         """#398 round 15 S2: the --file corpus lane reads a file with the same line semantics as the diff.
@@ -638,7 +695,7 @@ class test_relocated_prose_and_the_skip_lane:
         NL = chr(10)
         TAB = chr(9)
         gnu = NL.join(["--- tests/x_test.py" + TAB + "2024-01-01 00:00:00.000000000 +0000", "+++ tests/x_test.py" + TAB + "2024-01-02 00:00:00.000000000 +0000", "@@ -1,0 +1,1 @@", "+# measured: this catches it", ""])
-        assert comment_gate.iter_diff_files(gnu) and list(comment_gate.iter_diff_files(gnu)) == [("tests/x_test.py", "tests/x_test.py")]
+        assert comment_gate.iter_diff_files(gnu) and (list(comment_gate.iter_diff_files(gnu)) == [("tests/x_test.py", "tests/x_test.py")])
         report = comment_gate.check_diff(gnu)
         assert [(claim_.path, claim_.line) for claim_ in report.claims] == [("tests/x_test.py", 1)]
         # a GNU deletion: the old label is the only side that names the file
