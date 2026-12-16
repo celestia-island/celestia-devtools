@@ -36,8 +36,10 @@ def test_admits_reads_ranges_not_floors():
 def _floor() -> str:
     """The kirino line the bundled baseline declares, as a `major.minor` string.
 
-    Fixtures that mean "on the family floor" read it instead of spelling a
-    number, so bumping the baseline does not turn them into violations."""
+    Fixtures that mean "on the family floor" read this instead of spelling a
+    number, so bumping the baseline does not turn them into violations.
+    MUT: pin a fixture to the stale literal instead and the next baseline
+    bump reddens it (verified by the 0.13→0.14 wave)."""
     for name, (major, minor, _patch), _why in fv.RUST_LAYERS:
         if name == "kirino":
             return f"{major}.{minor}"
