@@ -2531,7 +2531,7 @@ class test_comment_gate_waiver:
                 if grant is None:
                     blocked.append((width, lead, problems))
 
-        assert blocked == [] and cases >= 500, (blocked[:3], cases)
+        assert (blocked == []) and (cases >= 500), (blocked[:3], cases)
 
     def test_a_wrapped_paste_of_the_truncated_refusal_mints_no_entry(self):
         """The truncated-diff refusal names the same waiver; a paste of it must not
@@ -2568,7 +2568,7 @@ class test_comment_gate_waiver:
                 if grant is None:
                     blocked.append((width, lead, problems))
 
-        assert blocked == [] and cases >= 500, (blocked[:3], cases)
+        assert (blocked == []) and (cases >= 500), (blocked[:3], cases)
 
     def test_a_wrapped_paste_of_the_advice_refusal_mints_no_entry(self, tmp_path):
         """The missing-head advice names the same waiver; a paste of it must not
@@ -2600,7 +2600,7 @@ class test_comment_gate_waiver:
                 if grant is None:
                     blocked.append((width, lead, problems))
 
-        assert blocked == [] and cases >= 500, (blocked[:3], cases)
+        assert (blocked == []) and (cases >= 500), (blocked[:3], cases)
 
     def test_the_advice_branches_carry_no_parseable_token(self, tmp_path):
         """All three missing-head advice branches, pinned: two verbatim, one by
@@ -2646,7 +2646,7 @@ class test_comment_gate_waiver:
                         blocked.append((lead, width))
                         blocked_count += 1
 
-        assert blocked_count == 0 and cases >= 1500, (blocked[:3], cases)
+        assert (blocked_count == 0) and (cases >= 1500), (blocked[:3], cases)
 
     def test_body_entry_does_not_excuse_a_bad_title(self, capsys):
         body = GOOD_BODY + GOOD_RECORD + "\ncomment-gate-waiver: the probe ids live in the linked issue, not the file\n"
