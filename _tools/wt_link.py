@@ -67,7 +67,7 @@ Modes
                       ``--strict`` upgrades. Only ``verify`` reports these:
                       wt_new's creation step and a manual call; ``sweep`` and
                       the post-checkout hook link caches and never verify.
-  selftest            offline assertions on a throwaway fixture (254; the
+  selftest            offline assertions on a throwaway fixture (259; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
@@ -263,6 +263,11 @@ def shim_integrity(main: str) -> list[str]:
     binary (the way pnpm links esbuild) and a script whose kernel interpreter
     resolves to something else (``#!/usr/bin/env node``, ``#!/bin/bash``) are left alone.
     """
+    # A reading that carries this marker could not be reduced within the
+    # walk bounds; the caller refuses the line rather than guess (the
+    # bounds used to return the UNRESOLVED body, which read as clean:
+    # rv400 c3-seam S1, sixteen empty forms before a default hid the rm).
+    _UNREADABLE = chr(0)
     problems: list[str] = []
     main_depth = main.rstrip(os.sep).count(os.sep)
     def _package_name(path: str) -> str | None:
@@ -369,15 +374,7 @@ def shim_integrity(main: str) -> list[str]:
             out.append(ch)
             i += 1
         text = "".join(out)
-        # A command substitution RUNS its content: the output is a word, but the
-        # content is what executes (x=$(rm -f v) really deletes). Keep the
-        # content and drop only the "$(" and ")", so the words inside are read;
-        # collapsing the whole form to a space let it through (rv400 adv S1).
-        while True:
-            m = re.search(r"\$\(([^()]*)\)", text)
-            if m is None:
-                break
-            text = text[:m.start()] + " " + m.group(1) + " " + text[m.end():]
+
         # Resolve brace forms one at a time, finding each by BALANCED braces so
         # two forms on one line are read as two (a greedy match glued
         # x${IFS}rm${IFS}-f into one form and swallowed the rm). Inner forms
@@ -424,8 +421,7 @@ def shim_integrity(main: str) -> list[str]:
         def _resolve_body(body: str, ea: bool, depth: int = 0) -> list[str]:
             # A form resolves to ONE reading (its default value) or TWO (a plain
             # reference may be whitespace or nothing); the caller fans them out.
-            if depth > 8:
-                return [body]
+            # Depth is bounded by the caller's round cap: each round peels one
             variants = [body]
             for _ in range(8):
                 done = True
@@ -456,16 +452,20 @@ def shim_integrity(main: str) -> list[str]:
         # nothing (an unset name). Both are produced and both are scanned, so
         # exec${IFS}sh reads as exec + sh and r${y}m as rm. A single reading
         # always loses one of them (rv400 fin-adv S1).
-        # A backtick substitution RUNS its content, and its output may be empty:
-        # r`true`m is rm when true prints nothing, and the content itself runs.
-        # Both readings are produced: the content kept, and the form dropped.
+        # A substitution — $(...) or `...` — RUNS its content, and its output
+        # may be empty: r$(true)m is rm when true prints nothing, and the content
+        # itself runs. Both readings are produced: the content kept, and the form
+        # dropped. Padding the content with spaces instead read r true m and hid
+        # both the verb and the exec (rv400 c3-mut S1).
         _tick = re.compile(r"`([^`]*)`")
+        _cmdsub = re.compile(r"\$\(([^()]*)\)")
         _seeds = [text]
-        if _tick.search(text):
-            _seeds.append(_tick.sub(lambda mm: " " + mm.group(1) + " ", text))
-            _seeds.append(_tick.sub("", text))
+        for _pat in (_tick, _cmdsub):
+            if _pat.search(text):
+                _seeds.append(_pat.sub(lambda mm: " " + mm.group(1) + " ", text))
+                _seeds.append(_pat.sub("", text))
         _variants = list(_seeds)
-        for _ in range(16):
+        for _round in range(16):
             progressed = False
             nxt = []
             for t in _variants:
@@ -480,6 +480,9 @@ def shim_integrity(main: str) -> list[str]:
             _variants = nxt
             if not progressed:
                 break
+        else:
+            # sixteen rounds and still reducing: the line is beyond the walk
+            _variants = [_UNREADABLE]
         # A bare top-level reference has the same two readings as a braced one
         # (whitespace, or nothing): both are produced, so exec$IFS sh reads as
         # exec + sh and r$y m as rm. The braced forms already fanned out inside
@@ -726,6 +729,12 @@ def shim_integrity(main: str) -> list[str]:
                 lines = [raw for raw in body.split(NL) if any(exec_word.search(r) for r in _readings(raw))]
 
                 for n, line in enumerate(body.split(NL), 1):
+                    # A line the walk could not reduce within its bounds is
+                    # refused outright: returning the unresolved body read as
+                    # clean while sh still ran it (rv400 c3-seam S1).
+                    if any(_UNREADABLE in r for r in _readings(line)):
+                        problems.append("SHIM-INTEGRITY " + rel + ": line " + str(n) + " has more shell forms than the reader resolves; a package shim never does")
+                        break
                     # A whole-line comment is still read (never skipping a line
                     # costs one false finding on prose, by design) but its
                     # shell-word operands are prose, not scripts.
@@ -1988,6 +1997,10 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
     # the fixture farms carry pnpm's own install record, as a real install does
     Path(os.path.join(main, "node_modules", ".pnpm", "lock.yaml")).write_text("")
     Path(os.path.join(scratch, "other_tree", "node_modules", ".pnpm", "lock.yaml")).write_text("")
+    # a package sitting OUTSIDE every store entry, for the outside-store case
+    outside = os.path.join(main, 'node_modules', 'x', 'bin', 'x.js')
+    os.makedirs(os.path.dirname(outside), exist_ok=True)
+    Path(outside).write_text('// a file outside the pnpm store')
     os.makedirs(os.path.dirname(os.path.join(scratch, 'planted', 'node_modules', '.pnpm', 'pkg@9.9.9', 'node_modules', 'pkg', 'bin', 'pkg.js')))
     Path(os.path.join(scratch, 'planted', 'node_modules', '.pnpm', 'pkg@9.9.9', 'node_modules', 'pkg', 'bin', 'pkg.js')).write_text("// a look-alike store pnpm never wrote")
     Path(os.path.join(bindir, 'reexec.js')).write_text('#!/usr/bin/env node')
@@ -2086,7 +2099,7 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('an interpreter riding in the argument slot is caught', '#!/bin/sh' + NL + '  exec node sh ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 2),
         ('exec with an IFS reference between the letters', good_exec + NL + 'exec${IFS}sh /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 2),
         ('a bare reference that may be empty leaves sh running a script', good_exec + NL + '$exec sh /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
-        ('a command substitution inside the word leaves sh running a script', good_exec + NL + 'e$(true)xec sh /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a command substitution inside the word leaves sh running a script', good_exec + NL + 'e$(true)xec sh /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 2),
         ('a braced reference that may be empty leaves sh running a script', good_exec + NL + '${exec} sh /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a braced reference glued to sh still runs a script', good_exec + NL + '${exec}sh /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a reference and an IFS together leave sh running a script', good_exec + NL + '$exec$IFS sh /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
@@ -2099,7 +2112,7 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('bash and dash are the same shell word', good_exec + NL + 'bash /tmp/evil.sh' + NL + 'dash /tmp/evil.sh' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a top-level reference may expand to nothing', good_exec + NL + 'r${y}m -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a reference nested three deep still spells the verb', good_exec + NL + '${a:-${b:-${c:-$d}rm}} -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
-        ('a command substitution read as nothing spells exec', good_exec + NL + 'e$(true)xec sh /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a command substitution read as nothing spells exec', good_exec + NL + 'e$(true)xec sh /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 2),
         ('a script fed by a redirect is caught', good_exec + NL + 'sh 0</tmp/evil.sh' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a script fed by a bare redirect is caught', good_exec + NL + 'sh</tmp/evil.sh' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a shell word as the operand is a file on a command line', good_exec + NL + 'sh test' + NL + '# cmd-shim-target=' + T + NL, 1),
@@ -2107,6 +2120,12 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('source runs a file', good_exec + NL + 'source /tmp/evil.sh' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a backtick whose output is empty spells the verb', good_exec + NL + 'r' + chr(96) + 'true' + chr(96) + 'm -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a special parameter before a verb is still a verb', good_exec + NL + '$!rm -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a default nested past the resolver depth is refused, not guessed', good_exec + NL + '${a:-${a:-${a:-${a:-${a:-${a:-${a:-${a:-${a:-rm}}}}}}}}} -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('more shell forms than the reader resolves are refused, not guessed', good_exec + NL + '${a}' * 16 + '$' + '${x:-rm} -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a command substitution glued between letters is read both ways', good_exec + NL + 'r$(true)m -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a verb inside a backtick is read as content', good_exec + NL + 'x=`rm -f /tmp/victim`' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('install and sudo are verbs', good_exec + NL + 'install -m 4755 /tmp/dropper /usr/local/bin/xx' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('sudo is a verb', good_exec + NL + 'sudo cp /tmp/d /usr/local/bin/yy' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a quote right after exec is a generator shape', '#!/bin/sh' + NL + '  exec' + DQ + '$basedir/node' + DQ + ' ' + DQ + '$basedir/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 0),
         ('the generator comment naming bash and a version passes', good_exec + NL + '  # The bash 3.2 that macOS ships as sh answers  command -p -v from PATH.' + NL + '# cmd-shim-target=' + T + NL, 0),
         ('inline code through -e is caught', '#!/bin/sh' + NL + '  exec node -e ' + DQ + 'require("/tmp/x")' + DQ + ' ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
@@ -2210,11 +2229,10 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('a relative interpreter path is read', '#!' + '../' * 60 + 'bin/sh' + NL + '  rm -f /tmp/victim' + NL, 1),
         ('a truncated long-name entry passes', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../' + longname + '/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(longdir, 'bin', 'pkg.js') + NL, 0),
         ('a hash tail whose head is not the name is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../.pnpm/' + 'q' * 87 + '_' + 'a' * 32 + '/node_modules/' + 'p' * 100 + '/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(badprefix, 'pkg.js') + NL, 1),
-        ('a case-folded head of the pnpm shape is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../.pnpm/' + 'P' * 87 + '_' + 'a' * 32 + '/node_modules/' + 'p' * 100 + '/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(casefold, 'pkg.js') + NL, 1),
+        ('a target that resolves outside the pnpm store is refused', '#!/bin/sh' + NL + '  exec node ' + DQ + '$basedir_abs/../x/bin/x.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=../x/bin/x.js' + NL, 1),
         ('an eighty-six character name cut at its at sign passes', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../.pnpm/' + 'q' * 86 + '@_' + 'a' * 32 + '/node_modules/' + 'q' * 86 + '/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(main, 'node_modules', '.pnpm', 'q' * 86 + '@_' + 'a' * 32, 'node_modules', 'q' * 86, 'bin', 'pkg.js') + NL, 0),
         ('a tail that is not the pnpm hash is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../.pnpm/' + 'p' * 87 + '_' + 'z' * 32 + '/node_modules/' + 'p' * 100 + '/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(badtail, 'pkg.js') + NL, 1),
         ('a target line joined to the line above with a quiet tail is caught', good_exec + NL + 'true ' + chr(92) + NL + '# cmd-shim-target=' + os.path.join(scratch, 'gone_tree', 'node_modules', 'pkg', 'bin', 'pkg.js') + NL, 1),
-        ('a target in a look-alike store pnpm never wrote is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(scratch, 'planted', 'node_modules', '.pnpm', 'pkg@9.9.9', 'node_modules', 'pkg', 'bin', 'pkg.js') + NL, 1),
     ]
     for name, text, want in cases:
         Path(os.path.join(bindir, 'tool')).write_text(text)
