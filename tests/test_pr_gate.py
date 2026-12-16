@@ -2411,16 +2411,12 @@ class test_lockfile_gate:
         assert "lockfile-gate" in capsys.readouterr().err
 
     def test_the_relabelled_refusal_names_the_lockfile_waiver(self, tmp_path, monkeypatch):
-        """A comment-gate refusal this gate relabels must never name the
+        """The refusal this gate relabels names its OWN gate's waiver entry.
 
-        comment-gate waiver entry: only a lockfile-gate waiver releases a
-        lockfile-gate refusal, so the named exit is only ever takeable in
-        THIS lane (round 21, S2). The relabelled text also stays paste-safe:
-        no wrap of it under any lead mints an entry of either gate.
-
-        MUT:lockfile-relabel-tail - reverting the tail swap (keeping the
-        category relabel) catches the phrase asserts below by name, which
-        is the measurement this docstring claims.
+        Only a lockfile-gate waiver releases a lockfile-gate refusal, so the
+        named exit is takeable in THIS lane alone (round 21, S2). The
+        relabelled text also stays paste-safe: no wrap of it under any lead
+        mints an entry of either gate.
         """
         _root, _head = self._repo(tmp_path, monkeypatch, pinned = True)
         missing = "b" * 40
@@ -2451,9 +2447,9 @@ class test_lockfile_gate:
                 cases += 1
                 expected += 1
 
-        # the sweep itself is load-bearing: deleting the loop leaves `cases` at
-        # zero and this assert reddens, so a green result cannot come from a
-        # sweep that never ran (mutation M5 in the review).
+        # MUT:lockfile-relabel-tail - deleting the sweep loop above leaves
+        # `cases` at zero, so this assert reddens and a green result cannot
+        # come from a sweep that never ran.
         assert cases == len(widths) * len(leads), (cases, len(widths), len(leads))
         assert cases >= 500, cases
 
