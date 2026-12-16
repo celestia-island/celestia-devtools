@@ -1444,7 +1444,7 @@ def check_diff(diff: str, *, root: str | Path | None = None, rev: str | None = N
     # (#398 round 17, S0). Refuse instead of guessing: master refuses such a
     # diff too, and a guess could hide a claim.
     if any(line.startswith("@@@ ") or line.startswith("diff --cc ") or line.startswith("diff --combined ") for line in diff.split(chr(10))):
-        problems.append("this is a combined (merge) diff - the gate reads two-way diffs only and refuses rather than guess at a multi-parent hunk")
+        problems.append("this is a combined (merge) diff - the gate reads two-way diffs only and refuses rather than guess at a multi-parent hunk; feed it the two-way diff")
 
     # A test file can change in a way the diff never prints: a binary file, or a
     # path marked -diff / binary by a .gitattributes edit. Both roads then count
@@ -1457,7 +1457,7 @@ def check_diff(diff: str, *, root: str | Path | None = None, rev: str | None = N
             continue
 
         if any(line.startswith(chr(66) + 'inary files ') or line.startswith(chr(71) + 'IT binary patch') for line in section):
-            problems.append(f'{new_path}: a test file changed in a way the diff does not print (binary, or a -diff attribute) - the gate cannot judge it; refusing')
+            problems.append(f"{new_path}: a test file changed in a way the diff does not print (binary, or a -diff attribute) - the gate cannot judge it; refusing. One body entry covers every comment-gate refusal in this PR, so anchor or fix the rest first; the merge chain can release it, and a local run has no PR body and cannot waive it. Add the comment-gate waiver entry to the PR body to release it.")
             break
 
     skipped: str | None = None

@@ -1263,7 +1263,7 @@ def comment_gate_problems(repo: str, pr: int, head: str, *, branch: str = "", ru
         return [f"{COMMENT_GATE_CATEGORY}: the PR diff is empty or unreadable — refusing blind"]
 
     if _DIFF_TRUNCATED_RE.search(diff_text):
-        return [f"{COMMENT_GATE_CATEGORY}: GitHub truncated the PR diff for a large PR — " "refusing to certify a diff the API cut short; split the PR or waive it " "explicitly with `comment-gate-waiver:` in the body"]
+        return [f"{COMMENT_GATE_CATEGORY}: GitHub truncated the PR diff for a large PR — " "refusing to certify a diff the API cut short; split the PR, or release it " "with the comment-gate waiver entry in the body"]
 
     if not any(comment_gate.is_test_path(path) for path in _diff_paths(diff_text)):
         print(f"⏭️  {COMMENT_GATE_CATEGORY}: no test-file changes in #{pr} — nothing to judge")
@@ -1509,7 +1509,7 @@ def _advice(root: str, head: str, branch: str) -> str:
     would be advice that does nothing.
     """
 
-    waiver = "or waive the gate explicitly with `comment-gate-waiver:` in the body"
+    waiver = "or waive the gate explicitly with the comment-gate waiver entry in the body"
 
     if _has_remote(root):
         refspec = _remote_refspec(root)
