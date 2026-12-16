@@ -67,7 +67,7 @@ Modes
                       ``--strict`` upgrades. Only ``verify`` reports these:
                       wt_new's creation step and a manual call; ``sweep`` and
                       the post-checkout hook link caches and never verify.
-  selftest            offline assertions on a throwaway fixture (259; the
+  selftest            offline assertions on a throwaway fixture (260; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
@@ -421,7 +421,12 @@ def shim_integrity(main: str) -> list[str]:
         def _resolve_body(body: str, ea: bool, depth: int = 0) -> list[str]:
             # A form resolves to ONE reading (its default value) or TWO (a plain
             # reference may be whitespace or nothing); the caller fans them out.
-            # Depth is bounded by the caller's round cap: each round peels one
+            # Depth is bounded and a too-deep body is UNREADABLE, never the
+            # unresolved text: without a cap a ~950-deep default nesting
+            # recursed until the interpreter gave up and verify crashed
+            # (rv400 fin2-seam S2); returning the body read as clean.
+            if depth > 32:
+                return [_UNREADABLE]
             variants = [body]
             for _ in range(8):
                 done = True
@@ -2231,6 +2236,7 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('a hash tail whose head is not the name is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../.pnpm/' + 'q' * 87 + '_' + 'a' * 32 + '/node_modules/' + 'p' * 100 + '/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(badprefix, 'pkg.js') + NL, 1),
         ('a target that resolves outside the pnpm store is refused', '#!/bin/sh' + NL + '  exec node ' + DQ + '$basedir_abs/../x/bin/x.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=../x/bin/x.js' + NL, 1),
         ('an eighty-six character name cut at its at sign passes', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../.pnpm/' + 'q' * 86 + '@_' + 'a' * 32 + '/node_modules/' + 'q' * 86 + '/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(main, 'node_modules', '.pnpm', 'q' * 86 + '@_' + 'a' * 32, 'node_modules', 'q' * 86, 'bin', 'pkg.js') + NL, 0),
+        ('a case-folded head of the pnpm shape is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../.pnpm/' + 'P' * 87 + '_' + 'a' * 32 + '/node_modules/' + 'p' * 100 + '/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(casefold, 'pkg.js') + NL, 1),
         ('a tail that is not the pnpm hash is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../.pnpm/' + 'p' * 87 + '_' + 'z' * 32 + '/node_modules/' + 'p' * 100 + '/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(badtail, 'pkg.js') + NL, 1),
         ('a target line joined to the line above with a quiet tail is caught', good_exec + NL + 'true ' + chr(92) + NL + '# cmd-shim-target=' + os.path.join(scratch, 'gone_tree', 'node_modules', 'pkg', 'bin', 'pkg.js') + NL, 1),
     ]
