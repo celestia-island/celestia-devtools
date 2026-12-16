@@ -67,7 +67,7 @@ Modes
                       ``--strict`` upgrades. Only ``verify`` reports these:
                       wt_new's creation step and a manual call; ``sweep`` and
                       the post-checkout hook link caches and never verify.
-  selftest            offline assertions on a throwaway fixture (225; the
+  selftest            offline assertions on a throwaway fixture (227; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
@@ -255,13 +255,13 @@ def shim_integrity(main: str) -> list[str]:
     never writes: a delete, a download, an interpreter, a chmod, an install.
 
     What is read: a file whose first two bytes are ``#!`` and whose interpreter
-    token, resolved the way the kernel resolves a path, is ``bin/sh`` -- a
-    doubled slash, a dot segment, a parent segment, a relative climb and a NUL
-    cut all resolve to that -- or a file that names ``$basedir``. Anything else
-    under ``.bin`` is not a package shim and is not read as shell, so a symlink
-    to a native binary (the way pnpm links esbuild) and a script whose kernel
-    interpreter resolves elsewhere (``#!/usr/bin/env sh``, ``#!/bin/bash``) are
-    left alone.
+    token, resolved the way the kernel resolves a path, has ``sh`` as its
+    basename -- a doubled slash, a dot segment, a parent segment, a relative
+    climb, optional whitespace and a NUL cut all resolve to that -- or a file,
+    with ``#!`` or not, that names ``$basedir``. Anything else under ``.bin`` is
+    not a package shim and is not read as shell, so a symlink to a native
+    binary (the way pnpm links esbuild) and a script whose kernel interpreter
+    resolves elsewhere (``#!/usr/bin/env sh``, ``#!/bin/bash``) are left alone.
     """
     problems: list[str] = []
     main_depth = main.rstrip(os.sep).count(os.sep)
@@ -419,15 +419,12 @@ def shim_integrity(main: str) -> list[str]:
         dirname = parts[i + 1]
         name = ("@" + dirname[1:].split("@", 1)[0]) if dirname.startswith("@") else dirname.split("@", 1)[0]
         if held != name.replace("+", "/"):
-            # pnpm truncates a long dep path to a prefix and appends a hash, so the
-            # directory can spell only the head of the package name: accept it when
-            # that head is a prefix of the name under node_modules
-            nm = (dirname[1:] if dirname.startswith("@") else dirname).split("@", 1)[0].replace("+", "/").lower()
-            nm = re.sub(r"_[0-9a-z]+$", "", nm)
-            h = held.lower()
-            if dirname.startswith("@"):
-                h = h[1:]
-            if not (re.search(r"_[0-9a-z]+$", dirname) and h.startswith(nm)):
+            # pnpm cuts a dep path it must hash to 87 characters and appends a
+            # 32-character lowercase hex hash, so the directory can spell only the
+            # head of the package name: accept it when the shape is exactly that
+            # and the head is a prefix of the name under node_modules, case kept
+            h = held.replace("/", "+")
+            if not (len(dirname) == 120 and re.fullmatch(r"_[0-9a-f]{32}", dirname[87:]) and h.startswith(dirname[:87])):
                 return None
             return held
         bare = dirname[1:] if dirname.startswith("@") else dirname
@@ -1791,8 +1788,8 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
     Path(peer_entry).write_text('// a real peer-suffixed store entry')
     os.symlink(os.path.dirname(os.path.dirname(peer_entry)), os.path.join(scratch, 'other_tree', 'node_modules', 'vue'))
     # a package whose name carries a capital
-    # a name that is not all lowercase is truncated to fifty characters and
-    # given a hash suffix; the case itself is kept
+    # a name that is not all lowercase is truncated with a hash appended and
+    # the case itself is kept
     cap_dir = "JSONStream@1.3.5_" + "0123456789abcdef" * 2
     cap_entry = os.path.join(main, "node_modules", ".pnpm", cap_dir, "node_modules", "JSONStream", "bin", "pkg.js")
     os.makedirs(os.path.dirname(cap_entry))
@@ -1834,6 +1831,9 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
     os.makedirs(os.path.dirname(os.path.join(scratch, 'planted', 'node_modules', '.pnpm', 'pkg@9.9.9', 'node_modules', 'pkg', 'bin', 'pkg.js')))
     Path(os.path.join(scratch, 'planted', 'node_modules', '.pnpm', 'pkg@9.9.9', 'node_modules', 'pkg', 'bin', 'pkg.js')).write_text("// a look-alike store pnpm never wrote")
     Path(os.path.join(bindir, 'reexec.js')).write_text('#!/usr/bin/env node')
+    badtail = os.path.join(main, 'node_modules', '.pnpm', 'p' * 87 + '_' + 'z' * 32, 'node_modules', 'p' * 100, 'bin')
+    os.makedirs(badtail)
+    Path(os.path.join(badtail, 'pkg.js')).write_text('// a short look-alike tail')
     shorttail = os.path.join(main, 'node_modules', '.pnpm', 'pkg@1.0.2_x', 'node_modules', 'pkg', 'bin')
     os.makedirs(shorttail)
     Path(os.path.join(shorttail, 'pkg.js')).write_text('// a short look-alike tail')
@@ -2018,6 +2018,8 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('a same-package file outside any store with a stale target is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../../../planted/node_modules/pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(scratch, 'gone_tree', 'node_modules', 'pkg', 'bin', 'pkg.js') + NL, 1),
         ('a relative interpreter path is read', '#!' + '../' * 60 + 'bin/sh' + NL + '  rm -f /tmp/victim' + NL, 1),
         ('a truncated long-name entry passes', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../' + longname + '/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(longdir, 'bin', 'pkg.js') + NL, 0),
+        ('a tail that is not the pnpm hash is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../.pnpm/' + 'p' * 87 + '_' + 'z' * 32 + '/node_modules/' + 'p' * 100 + '/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(badtail, 'pkg.js') + NL, 1),
+        ('a hash tail at the wrong length is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../.pnpm/' + 'p' * 80 + '_' + 'a' * 32 + '/node_modules/' + 'p' * 100 + '/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(main, 'node_modules', '.pnpm', 'p' * 80 + '_' + 'a' * 32, 'node_modules', 'p' * 100, 'bin', 'pkg.js') + NL, 1),
         ('a target line joined to the line above with a quiet tail is caught', good_exec + NL + 'true ' + chr(92) + NL + '# cmd-shim-target=' + os.path.join(scratch, 'gone_tree', 'node_modules', 'pkg', 'bin', 'pkg.js') + NL, 1),
         ('a target in a look-alike store pnpm never wrote is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + os.path.join(scratch, 'planted', 'node_modules', '.pnpm', 'pkg@9.9.9', 'node_modules', 'pkg', 'bin', 'pkg.js') + NL, 1),
     ]
