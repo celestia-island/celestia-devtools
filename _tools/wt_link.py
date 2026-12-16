@@ -377,9 +377,6 @@ def shim_integrity(main: str) -> list[str]:
             if m is None:
                 break
             text = text[:m.start()] + " " + text[m.end():]
-        # A backtick substitution RUNS its content, so the content stays and
-        # only the ticks go.
-        text = re.sub(r"`([^`]*)`", r" \1 ", text)
         # Resolve brace forms one at a time, finding each by BALANCED braces so
         # two forms on one line are read as two (a greedy match glued
         # x${IFS}rm${IFS}-f into one form and swallowed the rm). Inner forms
@@ -409,9 +406,6 @@ def shim_integrity(main: str) -> list[str]:
                 j += 1
             return None
 
-        def _fold_bare(s: str, in_value: bool) -> str:
-            return re.sub(r"\$[A-Za-z_][A-Za-z0-9_]*", "" if in_value else " ", s)
-
         _value_re = re.compile(r"^([^:}]*)(:?)([-+=])(.*)$", re.S)
         while True:
             fr = _first_brace(text)
@@ -432,7 +426,6 @@ def shim_integrity(main: str) -> list[str]:
             else:
                 keeps = q.group(2) == ":" and q.group(3) in "-="
                 rep = q.group(4) if (not empty_alternate or keeps) else " "
-                rep = _fold_bare(rep, True)
             text = text[:i] + rep + text[j:]
         return re.sub(r"\$[@0-9*!#?$-]", "", text)
 
