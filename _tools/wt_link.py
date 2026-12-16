@@ -67,7 +67,7 @@ Modes
                       ``--strict`` upgrades. Only ``verify`` reports these:
                       wt_new's creation step and a manual call; ``sweep`` and
                       the post-checkout hook link caches and never verify.
-  selftest            offline assertions on a throwaway fixture (243; the
+  selftest            offline assertions on a throwaway fixture (254; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
@@ -407,38 +407,88 @@ def shim_integrity(main: str) -> list[str]:
                 j += 1
             return None
 
-        def _fold_bare(s: str, in_value: bool) -> str:
-            """A bare $name reference.
+        def _fold_bare(s: str, boundary: bool) -> str:
+            '''A bare $name reference.
 
-            EMPTY inside a ${...} value — it is concatenated into the word, so
-            ${x:-$y}rm is rm. A word BOUNDARY at top level — a reference may be
-            empty, so the words either side stand alone.
-            """
-            return re.sub(r"\$[A-Za-z_][A-Za-z0-9_]*", "" if in_value else " ", s)
+            EMPTY when boundary is off: it is concatenated into the word, so
+            r${y}m and ${x:-${y:-$z}rm} are rm. A word BOUNDARY when on: the
+            reference may expand to whitespace (IFS) or to nothing, so a
+            top-level reference is read BOTH ways by the caller.
+            '''
+            s = re.sub(r"\$[A-Za-z_][A-Za-z0-9_]*", " " if boundary else "", s)
+            return re.sub(r"\$[@0-9*!#?\\$-]", " " if boundary else "", s)
 
         _value_re = re.compile(r"^([^:}]*)(:?)([-+=])(.*)$", re.S)
-        while True:
-            fr = _first_brace(text)
-            if fr is None:
-                break
-            i, j = fr
-            body = text[i + 2 : j - 1]
+        # Resolve one brace form and recurse into its body; every reference
+        # INSIDE a value is EMPTY (concatenated), whatever its nesting.
+        def _resolve_body(body: str, ea: bool, depth: int = 0) -> list[str]:
+            # A form resolves to ONE reading (its default value) or TWO (a plain
+            # reference may be whitespace or nothing); the caller fans them out.
+            if depth > 8:
+                return [body]
+            variants = [body]
             for _ in range(8):
-                fr2 = _first_brace(body)
-                if fr2 is None:
+                done = True
+                nxt: list[str] = []
+                for t in variants:
+                    fr2 = _first_brace(t)
+                    if fr2 is None:
+                        nxt.append(t)
+                        continue
+                    done = False
+                    a, b = fr2
+                    for inner in _resolve_body(t[a + 2 : b - 1], ea, depth + 1):
+                        nxt.append(t[:a] + inner + t[b:])
+                variants = nxt
+                if done:
                     break
-                a, b = fr2
-                q2 = _value_re.match(body[a + 2 : b - 1])
-                body = body[:a] + (q2.group(4) if q2 else "") + body[b:]
-            q = _value_re.match(body)
-            if q is None:
-                rep = " "
-            else:
+            out: list[str] = []
+            for t in variants:
+                q = _value_re.match(t)
+                if q is None:
+                    out.extend([" ", ""])  # a plain reference: whitespace or nothing
+                    continue
                 keeps = q.group(2) == ":" and q.group(3) in "-="
-                rep = q.group(4) if (not empty_alternate or keeps) else " "
-                rep = _fold_bare(rep, True)
-            text = text[:i] + rep + text[j:]
-        return re.sub(r"\$[@0-9*!#?$-]", "", _fold_bare(text, False))
+                out.append(_fold_bare(q.group(4), False) if (not ea or keeps) else " ")
+            return out
+
+        # A top-level plain reference has TWO readings: whitespace (IFS) and
+        # nothing (an unset name). Both are produced and both are scanned, so
+        # exec${IFS}sh reads as exec + sh and r${y}m as rm. A single reading
+        # always loses one of them (rv400 fin-adv S1).
+        # A backtick substitution RUNS its content, and its output may be empty:
+        # r`true`m is rm when true prints nothing, and the content itself runs.
+        # Both readings are produced: the content kept, and the form dropped.
+        _tick = re.compile(r"`([^`]*)`")
+        _seeds = [text]
+        if _tick.search(text):
+            _seeds.append(_tick.sub(lambda mm: " " + mm.group(1) + " ", text))
+            _seeds.append(_tick.sub("", text))
+        _variants = list(_seeds)
+        for _ in range(16):
+            progressed = False
+            nxt = []
+            for t in _variants:
+                fr = _first_brace(t)
+                if fr is None:
+                    nxt.append(t)
+                    continue
+                progressed = True
+                i, j = fr
+                for body in _resolve_body(t[i + 2 : j - 1], empty_alternate):
+                    nxt.append(t[:i] + body + t[j:])
+            _variants = nxt
+            if not progressed:
+                break
+        # A bare top-level reference has the same two readings as a braced one
+        # (whitespace, or nothing): both are produced, so exec$IFS sh reads as
+        # exec + sh and r$y m as rm. The braced forms already fanned out inside
+        # _resolve_body; this is the unbraced half.
+        out = []
+        for t in _variants:
+            out.append(_fold_bare(t, True))
+            out.append(_fold_bare(t, False))
+        return out
 
 
     def _store_package(path: str) -> str | None:
@@ -518,15 +568,16 @@ def shim_integrity(main: str) -> list[str]:
     _Q = chr(34) + chr(39) + chr(96) + chr(92) * 2  # quotes, backtick, a doubled backslash: kept out of the source literal
     never = re.compile(
         r"(?:^|[\s;|&()=>" + _Q + r"])(?:[^\s;|&()" + _Q + r"]*/)?"
-        r"(rm|mv|cp|ln|curl|wget|eval|python3?|perl|chmod|chown|tee|unlink|dd|install|sudo)"
+        r"(rm|mv|cp|ln|curl|wget|eval|python3?|perl|chmod|chown|tee|unlink|dd|install|sudo|source)"
         r"(?![\w-])")
+    dot_source = re.compile(r"(?:^|[\s;|&()=>" + _Q + r"])(\.)(?=[\s;|&()]+[^\s;|&()])")
     # A shell run with a script argument runs whatever the argument names,
     # whatever spelled the word before it: $exec sh x, ${exec} sh x and
     # e$(true)xec sh x all collapse to a bare sh with a path. A bare sh
     # with no argument is the generator shebang word and is not read.
     shell_run = re.compile(
         r"(?:^|[\s;|&()=>" + _Q + r"])((?:[^\s;|&()" + _Q + r"]*/)?(?:ba|da)?sh)"
-        r"(?=[\s;|&()]+([^\s;|&()" + _Q + r"]+))")
+        r"(?=[\s;|&()<>]+(?:[0-9]+<[\s;|&()]*)?([^\s;|&()<>" + _Q + r"]+))")
 
     # A shell word is a finding only when its argument could NAME something
     # to run. pnpm resolved shim carries a comment about the bash macOS
@@ -541,21 +592,28 @@ def shim_integrity(main: str) -> list[str]:
          " ships that").split()
     )
 
-    def _script_argument(arg: str) -> bool:
-        """Whether an argument to a shell word could name something to run."""
-        if not arg or arg[0].isdigit():
+    def _script_argument(arg: str, on_comment_line: bool = False) -> bool:
+        if not arg:
             return False
-        return "/" in arg or "." in arg or arg.startswith("-") or arg not in _shell_words
+        # 3.2, 1, 22: a version or a count in prose, not a file
+        if re.fullmatch(r"[0-9]+(\.[0-9]+)*", arg):
+            return False
+        # Only PROSE may name a shell word as the operand: pnpm's own comment
+        # says "the bash macOS ships as sh answers ...", while a command line
+        # "sh echo" really runs a file called echo. The exemption is keyed to
+        # a comment line, not to a word list a hostile line can borrow.
+        if on_comment_line and arg in _shell_words:
+            return False
+        return True
 
-    def _shell_run_hit(code: str):
+    def _shell_run_hit(code: str, on_comment_line: bool = False):
         """The FIRST shell_run match whose argument could be a script.
 
-        Every match is read, not only the first: a decoy "sh <version>" or a
         shell word earlier on the line would otherwise hide a real "sh
         /tmp/x" behind it (rv400 adv S1: echo "sh 3.2 is old" ; sh /tmp/x was
         read as clean)."""
         for m in shell_run.finditer(code):
-            if _script_argument(m.group(2)):
+            if _script_argument(m.group(2), on_comment_line):
                 return m
         return None
 
@@ -659,18 +717,27 @@ def shim_integrity(main: str) -> list[str]:
                 elif not alone:
                     problems.append("SHIM-INTEGRITY " + rel + ": the cmd-shim-target line is not a record; the generator ends the file with one")
 
-                lines = [raw for raw in body.split(NL) if any(exec_word.search(_word_text(raw, empty_alternate)) for empty_alternate in (False, True))]
+                def _readings(raw: str):
+                    out = []
+                    for ea in (False, True):
+                        out.extend(_word_text(raw, ea))
+                    return out
+
+                lines = [raw for raw in body.split(NL) if any(exec_word.search(r) for r in _readings(raw))]
 
                 for n, line in enumerate(body.split(NL), 1):
+                    # A whole-line comment is still read (never skipping a line
+                    # costs one false finding on prose, by design) but its
+                    # shell-word operands are prose, not scripts.
+                    on_comment_line = line.lstrip(" " + chr(9)).startswith("#")
                     # The verb scan reads the same line state as the exec scan: a line that
                     # opens inside a string is not a comment at its first hash, and sh runs
                     # what follows it. Reading the stripped line here missed the verb half.
                     hit = None
-                    for empty_alternate in (False, True):
-                        code = _word_text(line, empty_alternate)
+                    for code in _readings(line):
                         if not code:
                             continue
-                        hit = never.search(code) or _shell_run_hit(code)
+                        hit = never.search(code) or _shell_run_hit(code, on_comment_line) or dot_source.search(code)
                         if hit:
                             break
                     if hit:
@@ -690,7 +757,7 @@ def shim_integrity(main: str) -> list[str]:
                 # lines over 56 trees carry one). Both open visibly when a real package
                 # needs them, and a reader can admit the exact flag or the exact node.
                 exec_shape = re.compile(
-                    r"^exec(?: +(?:node(?:\.exe)?|\"\$basedir(?:_win)?/node(?:\.exe)?\")?)?"
+                    r"^exec(?: *+(?:node(?:\.exe)?|\"\$basedir(?:_win)?/node(?:\.exe)?\")?)?"
                     r" +\"(\$basedir(?:_abs|_win)?/[-+./0-9@_A-Za-z]*)\"(?: +\"\$@\")? *$")
                 # A trailing backslash joins the next physical line, so the join
                 # happens before anything is read: a line ending in \ followed by
@@ -2030,6 +2097,17 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('a bare script name after sh is caught too', good_exec + NL + 'sh payload' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a bare reference inside a default value is empty', good_exec + NL + '${x:-$y}rm -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('bash and dash are the same shell word', good_exec + NL + 'bash /tmp/evil.sh' + NL + 'dash /tmp/evil.sh' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a top-level reference may expand to nothing', good_exec + NL + 'r${y}m -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a reference nested three deep still spells the verb', good_exec + NL + '${a:-${b:-${c:-$d}rm}} -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a command substitution read as nothing spells exec', good_exec + NL + 'e$(true)xec sh /tmp/evil.sh ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a script fed by a redirect is caught', good_exec + NL + 'sh 0</tmp/evil.sh' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a script fed by a bare redirect is caught', good_exec + NL + 'sh</tmp/evil.sh' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a shell word as the operand is a file on a command line', good_exec + NL + 'sh test' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('dot runs a file', good_exec + NL + '. /tmp/evil.sh' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('source runs a file', good_exec + NL + 'source /tmp/evil.sh' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a backtick whose output is empty spells the verb', good_exec + NL + 'r' + chr(96) + 'true' + chr(96) + 'm -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a special parameter before a verb is still a verb', good_exec + NL + '$!rm -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a quote right after exec is a generator shape', '#!/bin/sh' + NL + '  exec' + DQ + '$basedir/node' + DQ + ' ' + DQ + '$basedir/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 0),
         ('the generator comment naming bash and a version passes', good_exec + NL + '  # The bash 3.2 that macOS ships as sh answers  command -p -v from PATH.' + NL + '# cmd-shim-target=' + T + NL, 0),
         ('inline code through -e is caught', '#!/bin/sh' + NL + '  exec node -e ' + DQ + 'require("/tmp/x")' + DQ + ' ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a bare path after a shebang argument is caught', '#!/bin/sh' + NL + '  exec node --experimental-vm-modules /tmp/evil.js ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
