@@ -80,8 +80,9 @@ from this help)::
                        (check | fix | list-rules)
     cpp-style          Check C and C++ sources against the org's custom layout
                        rules (check | list-rules)
-    tool-audit         Report tracked .sh/.ps1 scripts that have no registered
-                       reason in _ledger/tool-exemptions.md
+    tool-audit         Report tracked .sh/.ps1 scripts and tracked .mjs/.cjs/.js
+                       module files that have no registered reason in
+                       _ledger/tool-exemptions.md
     job-timeouts       Audit and bulk-fill timeout-minutes on GitHub Actions jobs
     ci-audit           Fail a workflow file GitHub would silently refuse to run
     ci-cache           Fail a self-hosted actions/cache step that costs more than it saves

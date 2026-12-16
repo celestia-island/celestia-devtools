@@ -5,10 +5,14 @@ import json
 import subprocess
 import pytest
 from pathlib import Path
-from celestia_devtools.lint.tool_audit import load_ledger, main, tool_audit_error
+from celestia_devtools.lint.tool_audit import load_ledger, main, selftest, tool_audit_error
 
 BEGIN = "<!-- tool-audit:begin -->"
 END = "<!-- tool-audit:end -->"
+
+#: The report schema, pinned in one place: the success payload and the error
+#: payload must carry exactly these keys, or a consumer cannot parse one shape.
+REPORT_KEYS = {"workspace", "ledger", "repositories", "checked", "exempted", "baselined", "skipped", "script_files", "module_files", "findings", "baseline", "baseline_stale", "source_pending_by_repo", "errors", "ok"}
 
 def write_ledger(workspace: Path, toml_body: str) -> Path:
     ledger_dir = workspace / "_ledger"
@@ -39,7 +43,7 @@ def test_registered_exact_path_passes(tmp_path, capsys):
     make_repo(workspace, "app", {"tools/run.sh": "#!/bin/sh\necho hi\n"})
     assert main([str(workspace)]) == 0
     captured = capsys.readouterr()
-    assert "1 script(s) across 1 repositories, 1 exempted, 0 unregistered" in captured.err
+    assert "1 file(s) across 1 repositories — 1 script(s) + 0 module(s) in scope" in captured.err
 
 def test_unregistered_script_fails(tmp_path, capsys):
     workspace = workspace_with(tmp_path, '[exempt]\n"app/tools/other.sh" = "installer"\n')
@@ -122,7 +126,7 @@ def test_json_report(tmp_path, capsys):
     assert payload["repositories"] == 1
     assert payload["checked"] == 2
     assert payload["exempted"] == 1
-    assert payload["findings"] == [{"path": "app/bad.sh", "repo": "app", "kind": ".sh"}]
+    assert payload["findings"] == [{"path": "app/bad.sh", "repo": "app", "kind": ".sh", "rule": "script-source"}]
 
 def test_warn_only_exits_zero(tmp_path):
     workspace = workspace_with(tmp_path, '[exempt]\n"app/ok.sh" = "installer"\n')
@@ -144,7 +148,7 @@ def test_workspace_tools_are_scanned(tmp_path, capsys):
     (tools / "rogue.sh").write_text("x\n", encoding = "utf-8")
     assert main([str(workspace), "--json"]) == 1
     payload = json.loads(capsys.readouterr().out)
-    assert {"path": "_tools/rogue.sh", "repo": "_tools", "kind": ".sh"} in payload["findings"]
+    assert {"path": "_tools/rogue.sh", "repo": "_tools", "kind": ".sh", "rule": "script-source"} in payload["findings"]
 
 def test_workspace_tools_glob_registration(tmp_path):
     workspace = workspace_with(tmp_path, '[exempt]\n"_tools/*.sh" = "workspace shim"\n')
@@ -179,7 +183,7 @@ def test_json_error_payload_has_the_full_schema(tmp_path, capsys):
     for argv in ([str(tmp_path), "--json"], [str(tmp_path / "missing"), "--json"]):
         assert main(argv) == 2
         payload = json.loads(capsys.readouterr().out)
-        assert set(payload) == {"workspace", "ledger", "repositories", "checked", "exempted", "findings", "errors", "ok"}
+        assert set(payload) == REPORT_KEYS
         assert payload["ok"] is False
         assert payload["findings"] == []
         assert Path(payload["workspace"]).is_absolute()
@@ -193,4 +197,199 @@ def test_symlink_loop_stays_a_json_gate_error(tmp_path, capsys):
     assert main([str(loop_a), "--json"]) == 2
     payload = json.loads(capsys.readouterr().out)
     assert payload["ok"] is False
-    assert set(payload) == {"workspace", "ledger", "repositories", "checked", "exempted", "findings", "errors", "ok"}
+    assert set(payload) == REPORT_KEYS
+# ── module-source rules (mjs-source / js-source, 2026-12-16 ruling) ──
+
+def make_module_repo(workspace: Path, name: str, files: dict) -> Path:
+    """A git checkout holding *files*, staged so ``git ls-files`` sees them."""
+    repo = workspace / name
+
+    for relative, content in files.items():
+        target = repo / relative
+        target.parent.mkdir(parents = True, exist_ok = True)
+        target.write_text(content, encoding = "utf-8")
+
+    repo.mkdir(parents = True, exist_ok = True)
+    subprocess.run(["git", "init", "-q"], cwd = repo, check = True)
+    subprocess.run(["git", "add", "-A"], cwd = repo, check = True)
+    return repo
+
+def baseline_body(*lines: str) -> str:
+    """A ledger body whose only table is ``[module_baseline]``."""
+    return "\n".join(("[module_baseline]", *lines))
+
+def test_new_mjs_outside_the_baseline_is_a_violation(tmp_path, capsys):
+    workspace = workspace_with(tmp_path, baseline_body('"app/src/old.mjs" = { classification = "source-pending", reason = "migration" }'))
+    make_module_repo(workspace, "app", {"src/old.mjs": "export {}\n", "src/new.mjs": "export {}\n"})
+    assert main([str(workspace)]) == 1
+    captured = capsys.readouterr()
+    assert "app/src/new.mjs: mjs-source" in captured.err
+    assert "app/src/old.mjs: mjs-source" not in captured.err
+    assert "baseline: 1 entry(ies) still registered" in captured.err
+
+def test_cjs_is_judged_by_mjs_source(tmp_path, capsys):
+    workspace = workspace_with(tmp_path, '[exempt]\n"app/a.sh" = "installer"\n')
+    make_module_repo(workspace, "app", {"a.sh": "x\n", "tools/legacy.cjs": "module.exports = {}\n"})
+    assert main([str(workspace), "--json"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert {"path": "app/tools/legacy.cjs", "repo": "app", "kind": ".cjs", "rule": "mjs-source"} in payload["findings"]
+
+def test_unregistered_js_is_a_violation(tmp_path, capsys):
+    workspace = workspace_with(tmp_path, '[exempt]\n"app/a.sh" = "installer"\n')
+    make_module_repo(workspace, "app", {"a.sh": "x\n", "src/helper.js": "export {}\n"})
+    assert main([str(workspace), "--json"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert {"path": "app/src/helper.js", "repo": "app", "kind": ".js", "rule": "js-source"} in payload["findings"]
+
+def test_js_artifact_entry_satisfies_the_rule(tmp_path):
+    body = baseline_body('"app/src/bundle.js" = { classification = "artifact", reason = "generated bundle + drift test" }')
+    workspace = workspace_with(tmp_path, body)
+    make_module_repo(workspace, "app", {"src/bundle.js": "export {}\n"})
+    assert main([str(workspace)]) == 0
+
+def test_mjs_artifact_entry_is_a_ledger_error(tmp_path, capsys):
+    """The artifact tag is not a way out for .mjs: the ruling bans them outright."""
+    body = baseline_body('"app/src/mod.mjs" = { classification = "artifact", reason = "generated" }')
+    workspace = workspace_with(tmp_path, body)
+    make_module_repo(workspace, "app", {"src/mod.mjs": "export {}\n"})
+    assert main([str(workspace)]) == 2
+    captured = capsys.readouterr()
+    assert "never a build output" in captured.err
+
+def test_baseline_keys_are_exact_paths_not_globs(tmp_path, capsys):
+    """NEGATIVE CONTROL: a glob entry must not silence the next new .mjs.
+
+    A fnmatch-based baseline would absorb ``src/next.mjs`` under the glob and
+    the ban would be gone for that directory forever — which is the whole
+    failure mode the ruling exists to stop. The glob is also reported stale,
+    so an author who writes one sees it on the very next run.
+    """
+    workspace = workspace_with(tmp_path, baseline_body('"app/src/*.mjs" = { classification = "source-pending", reason = "bogus glob" }'))
+    make_module_repo(workspace, "app", {"src/next.mjs": "export {}\n"})
+    assert main([str(workspace), "--json"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert [item["path"] for item in payload["findings"]] == ["app/src/next.mjs"]
+    assert [entry["path"] for entry in payload["baseline_stale"]] == ["app/src/*.mjs"]
+
+def test_bogus_baseline_path_silences_nothing(tmp_path, capsys):
+    """NEGATIVE CONTROL: registering a path that is not the offending file.
+
+    The unrelated file must still red, and the entry must be reported stale —
+    otherwise a typo in the ledger would read as a green gate.
+    """
+    workspace = workspace_with(tmp_path, baseline_body('"app/src/typo.mjs" = { classification = "source-pending", reason = "typo" }'))
+    make_module_repo(workspace, "app", {"src/real.mjs": "export {}\n"})
+    assert main([str(workspace), "--json"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert [item["path"] for item in payload["findings"]] == ["app/src/real.mjs"]
+    assert [entry["path"] for entry in payload["baseline_stale"]] == ["app/src/typo.mjs"]
+
+def test_build_output_directories_are_pruned(tmp_path, capsys):
+    workspace = workspace_with(tmp_path, '[exempt]\n"app/a.sh" = "installer"\n')
+    make_module_repo(workspace, "app", {"a.sh": "x\n", "dist/app.js": "export {}\n", "packages/web/node_modules/dep/index.js": "export {}\n", "crates/ui/target/debug/a.js": "x\n", "packages/x/generated/b.js": "x\n"})
+    assert main([str(workspace), "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["findings"] == []
+    assert payload["skipped"] == 4
+    assert payload["module_files"] == 0
+
+def test_distro_is_not_pruned_by_the_dist_substring(tmp_path, capsys):
+    """The ignore set matches path COMPONENTS: ``distro/`` is a real source dir."""
+    workspace = workspace_with(tmp_path, '[exempt]\n"app/a.sh" = "installer"\n')
+    make_module_repo(workspace, "app", {"a.sh": "x\n", "distro/app.js": "export {}\n"})
+    assert main([str(workspace), "--json"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert [item["path"] for item in payload["findings"]] == ["app/distro/app.js"]
+
+def test_untracked_module_file_is_ignored(tmp_path, capsys):
+    workspace = workspace_with(tmp_path, '[exempt]\n"app/a.sh" = "installer"\n')
+    repo = make_module_repo(workspace, "app", {"a.sh": "x\n"})
+    (repo / "untracked.mjs").write_text("export {}\n", encoding = "utf-8")
+    assert main([str(workspace)]) == 0
+
+def test_exempt_repos_does_not_cover_module_files(tmp_path, capsys):
+    """A frozen repository keeps its shell scripts, never its .mjs/.cjs.
+
+    A blanket per-repository exemption would hide module files from the one
+    list the ruling says must shrink to empty, so the baseline stays the only
+    escape for them. The shell script beside them is still covered.
+    """
+    workspace = workspace_with(tmp_path, '[exempt_repos]\nkei = "frozen repository"\n')
+    make_module_repo(workspace, "kei", {"tools/a.mjs": "export {}\n", "tools/b.js": "export {}\n", "tools/legacy.sh": "x\n"})
+    assert main([str(workspace), "--json"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert sorted(item["path"] for item in payload["findings"]) == ["kei/tools/a.mjs", "kei/tools/b.js"]
+    assert payload["exempted"] == 1
+
+def test_source_pending_counts_are_reported_per_repo(tmp_path, capsys):
+    body = baseline_body('"one/src/a.mjs" = { classification = "source-pending", reason = "delay" }', '"two/src/b.mjs" = { classification = "source-pending", reason = "delay" }', '"two/src/c.js" = { classification = "artifact", reason = "generated" }')
+    workspace = workspace_with(tmp_path, body)
+    make_module_repo(workspace, "one", {"src/a.mjs": "export {}\n"})
+    make_module_repo(workspace, "two", {"src/b.mjs": "export {}\n", "src/c.js": "export {}\n"})
+    assert main([str(workspace), "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["source_pending_by_repo"] == {"one": 1, "two": 1}
+    assert payload["baselined"] == 3
+
+def test_baseline_remainder_is_printed_every_run(tmp_path, capsys):
+    """The baseline is temporary, so a green run still names what is left."""
+    body = baseline_body('"app/src/legacy.mjs" = { classification = "source-pending", reason = "wave 2" }', '"app/src/bundle.js" = { classification = "artifact", reason = "generated" }')
+    workspace = workspace_with(tmp_path, body)
+    make_module_repo(workspace, "app", {"src/legacy.mjs": "export {}\n", "src/bundle.js": "export {}\n"})
+    assert main([str(workspace)]) == 0
+    captured = capsys.readouterr()
+    assert "baseline: 2 entry(ies) still registered" in captured.err
+    assert "mjs-source 1" in captured.err
+    assert "js-source 1 — 0 source-pending, 1 artifact" in captured.err
+    assert "source-pending by repository: app 1" in captured.err
+
+def test_empty_baseline_says_so(tmp_path, capsys):
+    workspace = workspace_with(tmp_path, '[exempt]\n"app/a.sh" = "installer"\n')
+    make_module_repo(workspace, "app", {"a.sh": "x\n"})
+    assert main([str(workspace)]) == 0
+    assert "baseline: empty" in capsys.readouterr().err
+
+def test_baseline_entry_needs_a_classification(tmp_path, capsys):
+    workspace = workspace_with(tmp_path, baseline_body('"app/src/a.js" = { reason = "no classification" }'))
+    make_module_repo(workspace, "app", {"src/a.js": "export {}\n"})
+    assert main([str(workspace)]) == 2
+    assert "needs classification" in capsys.readouterr().err
+
+def test_baseline_entry_needs_a_reason(tmp_path, capsys):
+    workspace = workspace_with(tmp_path, baseline_body('"app/src/a.js" = { classification = "source-pending", reason = "  " }'))
+    make_module_repo(workspace, "app", {"src/a.js": "export {}\n"})
+    assert main([str(workspace)]) == 2
+    assert "has no reason" in capsys.readouterr().err
+
+def test_baseline_entry_rejects_unknown_keys(tmp_path, capsys):
+    workspace = workspace_with(tmp_path, baseline_body('"app/src/a.js" = { classification = "source-pending", reason = "x", owner = "y" }'))
+    make_module_repo(workspace, "app", {"src/a.js": "export {}\n"})
+    assert main([str(workspace)]) == 2
+    assert "unknown key(s)" in capsys.readouterr().err
+
+def test_baseline_key_must_name_a_module_file(tmp_path, capsys):
+    workspace = workspace_with(tmp_path, baseline_body('"app/src/a.ts" = { classification = "source-pending", reason = "x" }'))
+    make_module_repo(workspace, "app", {"src/a.ts": "export {}\n"})
+    assert main([str(workspace)]) == 2
+    assert "does not name a .mjs/.cjs/.js file" in capsys.readouterr().err
+
+def test_exempt_table_refuses_module_files(tmp_path, capsys):
+    """One table per policy: a .mjs cannot be parked in the script allowlist."""
+    workspace = workspace_with(tmp_path, '[exempt]\n"app/src/a.mjs" = "looks like a script exemption"\n')
+    make_module_repo(workspace, "app", {"src/a.mjs": "export {}\n"})
+    assert main([str(workspace)]) == 2
+    assert "never in [exempt]" in capsys.readouterr().err
+
+def test_workspace_tools_module_files_are_scanned(tmp_path, capsys):
+    workspace = workspace_with(tmp_path, '[exempt]\n"app/a.sh" = "installer"\n')
+    make_module_repo(workspace, "app", {"a.sh": "x\n"})
+    tools = workspace / "_tools"
+    tools.mkdir()
+    (tools / "rogue.mjs").write_text("export {}\n", encoding = "utf-8")
+    assert main([str(workspace), "--json"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert {"path": "_tools/rogue.mjs", "repo": "_tools", "kind": ".mjs", "rule": "mjs-source"} in payload["findings"]
+
+def test_selftest_passes():
+    """The scanner own controls: known positives, negative controls, refusals."""
+    assert selftest() == 0

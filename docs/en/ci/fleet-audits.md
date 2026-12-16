@@ -42,9 +42,16 @@ refuse breaks every dependent repository at once.
 
 ## `tool-audit`
 
-`celestia-devtools tool-audit` — "Report tracked `.sh`/`.ps1` scripts that
-have no registered reason in `_ledger/tool-exemptions.md`." Documented surface
-ends here; `--help` is authoritative.
+`celestia-devtools tool-audit` — "Report tracked `.sh`/`.ps1` scripts and
+tracked `.mjs`/`.cjs`/`.js` module files that have no registered reason in
+`_ledger/tool-exemptions.md`." Three rule ids key the report: `script-source`
+(`.sh`/`.ps1`), `mjs-source` (`.mjs`/`.cjs`, never a build output) and
+`js-source` (`.js` outside the build-output set). The only temporary escape is
+`[module_baseline]` — exact paths with a `classification` of `artifact` or
+`source-pending` and a reason — and every run prints how many entries remain,
+per repository for `source-pending`, so the list cannot be quietly forgotten.
+Documented surface continues in the module docstring; `--help` is
+authoritative.
 
 ## `job-timeouts`
 
