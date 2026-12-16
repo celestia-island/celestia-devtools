@@ -67,7 +67,7 @@ Modes
                       ``--strict`` upgrades. Only ``verify`` reports these:
                       wt_new's creation step and a manual call; ``sweep`` and
                       the post-checkout hook link caches and never verify.
-  selftest            offline assertions on a throwaway fixture (260; the
+  selftest            offline assertions on a throwaway fixture (279; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
@@ -445,6 +445,20 @@ def shim_integrity(main: str) -> list[str]:
                     break
             out: list[str] = []
             for t in variants:
+                # A word operator (${x#word}, ${x%word}, ${x##}, ${x%%}) runs any
+                # substitution inside its word and yields the value, so the word
+                # is kept as a reading of its own (rv400 fin2-adv S1).
+                q = re.match(r"^([^:#%}]*)([:#%]{1,2})(.*)$", t, re.S)
+                if q is not None and q.group(2)[0] in "#%":
+                    # A word operator runs any substitution inside its word. The
+                    # generator never nests one there, so a word that carries a
+                    # substitution or a reference is refused rather than read.
+                    w = q.group(3)
+                    if "$" in w or chr(96) in w:
+                        out.append(_UNREADABLE)
+                    else:
+                        out.append(_fold_bare(w, False))
+                    continue
                 q = _value_re.match(t)
                 if q is None:
                     out.extend([" ", ""])  # a plain reference: whitespace or nothing
@@ -465,10 +479,34 @@ def shim_integrity(main: str) -> list[str]:
         _tick = re.compile(r"`([^`]*)`")
         _cmdsub = re.compile(r"\$\(([^()]*)\)")
         _seeds = [text]
+        # Each substitution on the line is independently kept or dropped: the
+        # fleet carries at most two per line (measured), so four readings cover
+        # every combination, and two stacked ones can no longer concatenate a
+        # verb only when BOTH are kept (rv400 fin2-adv S1: $(echo r)$(echo m)).
         for _pat in (_tick, _cmdsub):
-            if _pat.search(text):
-                _seeds.append(_pat.sub(lambda mm: " " + mm.group(1) + " ", text))
-                _seeds.append(_pat.sub("", text))
+            _hits = list(_pat.finditer(text))
+            for _mask in range(1 << min(len(_hits), 2)):
+                _out = []
+                _pos = 0
+                for _k, _mm in enumerate(_hits[:2]):
+                    _out.append(text[_pos:_mm.start()])
+                    _out.append(" " + _mm.group(1) + " " if (_mask >> _k) & 1 else "")
+                    _pos = _mm.end()
+                _out.append(text[_pos:])
+                _seeds.append("".join(_out))
+        # pair), two command substitutions, one brace form per line. A line
+        # past that is not a generator line and its fan-out is beyond this
+        # reader; refused rather than read (rv400 fin2-adv S1: two stacked
+        # substitutions concatenate into a verb, sixteen empty references
+        # hide one behind a fan-out the walk cannot finish).
+        if (text.count(chr(96)) > 2 or text.count("$(") > 2
+                or len(re.findall(r"\$\{", text)) > 1
+                # Two substitutions back to back concatenate their OUTPUTS into
+                # one word, and the output of a substitution is anything: the
+                # readings below cannot name it. The fleet nests its two
+                # ($(a $(b))) and never stacks them ($(a)$(b)).
+                or ")$(" in text or chr(96) + chr(96) in text):
+            return [_UNREADABLE]
         _variants = list(_seeds)
         for _round in range(16):
             progressed = False
@@ -571,59 +609,33 @@ def shim_integrity(main: str) -> list[str]:
     plain_path = re.compile(r"[-+./0-9@_A-Za-z]+")
 
     # A verb is a finding wherever it appears as a word: at the start, after
-    # whitespace or a separator, after a bracket, an assignment or a redirect, or
-    # right after a quote (sh -c 'rm ...'). It may be given by path (/bin/rm).
-    _Q = chr(34) + chr(39) + chr(96) + chr(92) * 2  # quotes, backtick, a doubled backslash: kept out of the source literal
-    never = re.compile(
-        r"(?:^|[\s;|&()=>" + _Q + r"])(?:[^\s;|&()" + _Q + r"]*/)?"
-        r"(rm|mv|cp|ln|curl|wget|eval|python3?|perl|chmod|chown|tee|unlink|dd|install|sudo|source)"
-        r"(?![\w-])")
-    dot_source = re.compile(r"(?:^|[\s;|&()=>" + _Q + r"])(\.)(?=[\s;|&()]+[^\s;|&()])")
-    # A shell run with a script argument runs whatever the argument names,
-    # whatever spelled the word before it: $exec sh x, ${exec} sh x and
-    # e$(true)xec sh x all collapse to a bare sh with a path. A bare sh
-    # with no argument is the generator shebang word and is not read.
-    shell_run = re.compile(
-        r"(?:^|[\s;|&()=>" + _Q + r"])((?:[^\s;|&()" + _Q + r"]*/)?(?:ba|da)?sh)"
-        r"(?=[\s;|&()<>]+(?:[0-9]+<[\s;|&()]*)?([^\s;|&()<>" + _Q + r"]+))")
+    # whitespace or a separator, after a bracket, an assignment or a redirect,
+    # or right after a quote (sh -c 'rm ...'). It may be given by path (/bin/rm).
+    # The exec line is held to the whitelist above; everything ELSE in the body
+    # is read here, and the generator writes none of these words as a command,
+    # so there is no shape to exempt. install and source are matched as the bare
+    # word only, so a store path segment named source or install is not a verb.
+    _Q = chr(34) + chr(39) + chr(96) + chr(92) * 2
+    _lead = r"(?:^|[\s;|&()=>" + _Q + r"])"
+    _tail = r"(?![\w-])"
+    never = re.compile(_lead + r"(?:[^\s;|&()" + _Q + r"]*/)?(rm|mv|cp|ln|curl|wget|eval|python3?|perl|chmod|chown|tee|unlink|dd|sudo)" + _tail)
+    never_bare = re.compile(_lead + r"(install|source)" + _tail)
+    dot_source = re.compile(_lead + r"(\.)(?=[\s;|&()]+[^\s;|&()])")
+    # Any shell word on a body line runs a script: with an argument it runs the
+    # file the argument names, with none it reads one from stdin (cat x | sh).
+    # The generator never writes one on a body line, so there is no operand
+    # shape to judge: the word is the finding.
+    shell_run = re.compile(_lead + r"((?:[^\s;|&()" + _Q + r"]*/)?(?:ba|da)?sh)" + _tail)
+    # The ONE prose in the fleet that names a shell word: pnpm own comment about
+    # the bash macOS ships as sh (two phrasings across pnpm versions). Matched
+    # as the exact line, not as a shape a command line can borrow.
+    _pnpm_bash_note = re.compile(
+        r"^\s*#\s*(?:The bash [0-9.]+ that macOS ships as sh|\x60command -p -v\x60 cannot tell, because the bash [0-9.]+ that macOS ships as sh|answers it from PATH\.)")
 
-    # A shell word is a finding only when its argument could NAME something
-    # to run. pnpm resolved shim carries a comment about the bash macOS
-    # ships as sh, and reading that prose as a command reports every real
-    # shim in the fleet. A version number, or a word a shell already knows,
-    # is not a script: the argument must look like one (a path, a dotted
-    # name, a flag) or be a bare name that is not a shell word.
-    _shell_words = frozenset(
-        ("command if then else elif fi for while until do done case esac"
-         " function in set export local return exit echo printf read test"
-         " source shift trap umask unset wait cd pwd true false answers"
-         " ships that").split()
-    )
-
-    def _script_argument(arg: str, on_comment_line: bool = False) -> bool:
-        if not arg:
-            return False
-        # 3.2, 1, 22: a version or a count in prose, not a file
-        if re.fullmatch(r"[0-9]+(\.[0-9]+)*", arg):
-            return False
-        # Only PROSE may name a shell word as the operand: pnpm's own comment
-        # says "the bash macOS ships as sh answers ...", while a command line
-        # "sh echo" really runs a file called echo. The exemption is keyed to
-        # a comment line, not to a word list a hostile line can borrow.
-        if on_comment_line and arg in _shell_words:
-            return False
-        return True
-
-    def _shell_run_hit(code: str, on_comment_line: bool = False):
-        """The FIRST shell_run match whose argument could be a script.
-
-        shell word earlier on the line would otherwise hide a real "sh
-        /tmp/x" behind it (rv400 adv S1: echo "sh 3.2 is old" ; sh /tmp/x was
-        read as clean)."""
-        for m in shell_run.finditer(code):
-            if _script_argument(m.group(2), on_comment_line):
-                return m
-        return None
+    def _verb_hit(code: str, line_is_pnpm_bash_note: bool):
+        if line_is_pnpm_bash_note:
+            return None
+        return never.search(code) or never_bare.search(code) or dot_source.search(code) or shell_run.search(code)
 
     for root, dirs, files in os.walk(main):
         depth = root.rstrip(os.sep).count(os.sep) - main_depth
@@ -740,18 +752,21 @@ def shim_integrity(main: str) -> list[str]:
                     if any(_UNREADABLE in r for r in _readings(line)):
                         problems.append("SHIM-INTEGRITY " + rel + ": line " + str(n) + " has more shell forms than the reader resolves; a package shim never does")
                         break
-                    # A whole-line comment is still read (never skipping a line
-                    # costs one false finding on prose, by design) but its
-                    # shell-word operands are prose, not scripts.
-                    on_comment_line = line.lstrip(" " + chr(9)).startswith("#")
                     # The verb scan reads the same line state as the exec scan: a line that
                     # opens inside a string is not a comment at its first hash, and sh runs
-                    # what follows it. Reading the stripped line here missed the verb half.
+                    # what follows it. The pnpm bash note is matched as the exact
+                    # physical line, before any backslash join, so a comment that
+                    # continues onto the next line does not inherit the exemption.
                     hit = None
+                    # A line starting with the interpreter marker is a comment to sh
+                    # (the shebang on line 1, or a stray one a fixture leaves
+                    # later); the read gate handles the interpreter.
+                    if line.startswith("#!"):
+                        continue
                     for code in _readings(line):
                         if not code:
                             continue
-                        hit = never.search(code) or _shell_run_hit(code, on_comment_line) or dot_source.search(code)
+                        hit = _verb_hit(code, _pnpm_bash_note.match(line) is not None)
                         if hit:
                             break
                     if hit:
@@ -770,9 +785,31 @@ def shim_integrity(main: str) -> list[str]:
                 # interpreter to run, and any executable is that shape (0 of 2575 exec
                 # lines over 56 trees carry one). Both open visibly when a real package
                 # needs them, and a reader can admit the exact flag or the exact node.
+                # THE WHITELIST. The generator writes an exec line in exactly these
+                # token shapes (measured over every shim under the workspace: 35
+                # exec lines, pnpm 12.16 and 12.29, zero shell metacharacters):
+                #
+                #   exec  INTERPRETER?  ENTRY  "$@"?
+                #
+                # INTERPRETER is one of  "$basedir/node"  /  "$basedir/node.exe"  /
+                # node  /  node.exe  (the generator's own four). ENTRY is either
+                # "$basedir_abs/../<store path>" in one token, or "$basedir_win"/
+                # '../<store path>' split at the quote boundary (pnpm 12.29). A store
+                # path is [-+./0-9@_A-Za-z]: names, versions, peer suffixes, scope
+                # and platform separators. Nothing else is a generator line: any
+                # other character in the line is refused without being read as
+                # shell, so an obfuscated exec has no reading to hide behind.
                 exec_shape = re.compile(
-                    r"^exec(?: *+(?:node(?:\.exe)?|\"\$basedir(?:_win)?/node(?:\.exe)?\")?)?"
-                    r" +\"(\$basedir(?:_abs|_win)?/[-+./0-9@_A-Za-z]*)\"(?: +\"\$@\")? *$")
+                    r'''^exec(?: *(?:"\$basedir/node(?:\.exe)?"|node(?:\.exe)?))? *(?:"(\$basedir(?:_abs|_win)?/[-+./0-9@_A-Za-z]+)"|"(\$basedir(?:_abs|_win)?)"/'([-+./0-9@_A-Za-z]+)')(?: *"\$@")? *$''')
+                # group(1) = a one-token entry, group(2)+group(3) = the split entry
+                # An exec line is any line that carries the exec WORD under any
+                # reading (a reference or substitution may spell it, a hash may
+                # not be a comment); the whitelist then decides whether the line
+                # IS a generator shape, and anything else is refused as a whole.
+                # Finding the word widely and judging it narrowly is what keeps
+                # x=1#;exec /tmp/x and then exec /tmp/x from passing.
+                exec_word = re.compile(r"(?<![\w./$@+-])exec(?![\w-])")
+                lines = [raw for raw in body.split(NL) if any(exec_word.search(r) for r in _readings(raw))]
                 # A trailing backslash joins the next physical line, so the join
                 # happens before anything is read: a line ending in \ followed by
                 # #;exec ... is one line to sh, and splitting it first would make
@@ -780,18 +817,21 @@ def shim_integrity(main: str) -> list[str]:
                 if not lines:
                     problems.append("SHIM-INTEGRITY " + rel + ": a shim that execs nothing")
                 for line in lines:
-                    m = exec_shape.match(line.strip(" " + chr(9)).rstrip(chr(13)))
-                    if m is None and not line.strip(" " + chr(9)).startswith("exec"):
-                        # the exec sits inside a control construct (then ... exec); the
-                        # generator never writes one, so the line is not in shape
-                        problems.append("SHIM-INTEGRITY " + rel + ": an exec outside the generator shape (" + line.strip()[:60] + ")")
-                        continue
+                    # Every exec line must be a generator shape. A line the
+                    # whitelist does not match is refused as a whole; its words
+                    # are not read as shell (the earlier reader tried to, and
+                    # every reading it produced was another shape to hide in).
+                    m = exec_shape.fullmatch(line.strip(" " + chr(9)).rstrip(chr(13)))
                     if m is None:
                         problems.append(
                             "SHIM-INTEGRITY " + rel + ": an exec line not in the generator's shape ("
                             + line.strip()[:60] + ")")
                         continue
-                    got = _resolve_entry(m.group(1), root)
+                    # One-token entry (group 1) or the split form (group 2 is the
+                    # quoted variable, group 3 the single-quoted tail); join the
+                    # split form back into the one path it names.
+                    entry = m.group(1) if m.group(1) is not None else m.group(2) + "/" + m.group(3)
+                    got = _resolve_entry(entry, root)
                     if got is None:
                         problems.append("SHIM-INTEGRITY " + rel + ": an exec line with no entry")
                     elif not os.path.exists(got):
@@ -2131,6 +2171,26 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('a verb inside a backtick is read as content', good_exec + NL + 'x=`rm -f /tmp/victim`' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('install and sudo are verbs', good_exec + NL + 'install -m 4755 /tmp/dropper /usr/local/bin/xx' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('sudo is a verb', good_exec + NL + 'sudo cp /tmp/d /usr/local/bin/yy' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('two substitutions stacked back to back are refused', good_exec + NL + '$(echo r)$(echo m) -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('two backticks stacked back to back are refused', good_exec + NL + 'x=`true``true`' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('sixteen empty references before a verb are refused', good_exec + NL + '${a}${a}${a}${a}${a}${a}${a}${a}${a}${a}${a}${a}${a}${a}${a}${a}${x:-rm} -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('nine nested defaults are refused, not guessed', good_exec + NL + '${a:-${a:-${a:-${a:-${a:-${a:-${a:-${a:-${a:-rm}}}}}}}}} -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('three substitutions on one line are refused', good_exec + NL + 'x=$(a)$(b)$(c)' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a script piped into a shell is a finding', good_exec + NL + 'cat /tmp/evil.sh | sh' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('xargs feeding a shell is a finding', good_exec + NL + 'echo /tmp/evil.sh | xargs sh' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a shell with a reference operand is a finding', good_exec + NL + 'x=/tmp/evil.sh; sh $x' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a shell with an fd redirect before the script is a finding', good_exec + NL + 'sh 2>/dev/null /tmp/evil.sh' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a shell with a version-shaped operand is a finding', good_exec + NL + 'sh 3.2' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a shell word borrowed by a continued comment is a finding', good_exec + NL + '  # note \
+sh test' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('an exec in a comment is refused as a non-shape', good_exec + NL + '  # the generator does not exec here' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('an exec after a control word is refused as a non-shape', good_exec + NL + 'if [ -f x ]; then exec /tmp/evil.sh "$@"; fi' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a word operator carrying a substitution is refused', good_exec + NL + '${IFS#$(touch /tmp/V)}' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('trailing junk after a generator-shaped exec is refused', good_exec + NL + '  exec node "$basedir_abs/../pkg/bin/pkg.js" "$@" "extra"' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('two brace forms on one line are refused, verb or not', good_exec + NL + 'x=${a}${b}' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('three substitutions on one line are refused, verb or not', good_exec + NL + 'x=$(a)$(b)$(c)' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('trailing junk after the argument list is refused', good_exec + NL + '  exec node "$basedir_abs/../pkg/bin/pkg.js" "$@" "extra"' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('three substitutions on one line are refused even when spaced', good_exec + NL + 'x=$(a) $(b) $(c)' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a quote right after exec is a generator shape', '#!/bin/sh' + NL + '  exec' + DQ + '$basedir/node' + DQ + ' ' + DQ + '$basedir/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 0),
         ('the generator comment naming bash and a version passes', good_exec + NL + '  # The bash 3.2 that macOS ships as sh answers  command -p -v from PATH.' + NL + '# cmd-shim-target=' + T + NL, 0),
         ('inline code through -e is caught', '#!/bin/sh' + NL + '  exec node -e ' + DQ + 'require("/tmp/x")' + DQ + ' ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
