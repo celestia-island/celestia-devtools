@@ -575,6 +575,7 @@ def render_baseline(result: report) -> List[str]:
     modules = [entry for entry in result.baseline if entry.rule == RULE_JS]
     pending = [entry for entry in modules if entry.classification == "source-pending"]
     artifacts = [entry for entry in modules if entry.classification == "artifact"]
+    mjs_findings = any(item.rule == RULE_MJS for item in result.findings)
     lines.append("baseline: %d entry(ies) still registered (temporary; the .mjs/.cjs list must reach zero)" % len(result.baseline))
 
     if banned:
@@ -582,7 +583,8 @@ def render_baseline(result: report) -> List[str]:
 
         for entry in banned:
             lines.append("    %s" % entry.path)
-    else:
+    elif not mjs_findings:
+        # An unregistered .mjs/.cjs finding also contradicts the all-clear line.
         lines.append("  mjs-source 0 — no .mjs/.cjs entry remains: the ban is fully enforced")
 
     lines.append("  js-source %d — %d source-pending, %d artifact" % (len(modules), len(pending), len(artifacts)))

@@ -467,6 +467,26 @@ def test_all_clear_line_is_absent_while_banned_entries_remain(tmp_path, capsys):
     assert "mjs-source 0" not in captured.err
     assert "ban is fully enforced" not in captured.err
 
+def test_all_clear_line_is_absent_while_mjs_findings_exist(tmp_path, capsys):
+    """An unregistered .mjs finding suppresses the all-clear line (MUT:all-clear-findings)."""
+    workspace = workspace_with(tmp_path, baseline_body('"app/src/bundle.js" = { classification = "artifact", reason = "generated" }'))
+    make_module_repo(workspace, "app", {"src/bundle.js": "export {}\n", "src/new.mjs": "export {}\n"})
+    assert main([str(workspace)]) == 1
+    captured = capsys.readouterr()
+    assert "src/new.mjs: mjs-source" in captured.err
+    assert "mjs-source 0" not in captured.err
+    assert "ban is fully enforced" not in captured.err
+
+def test_hooks_module_files_are_scanned(tmp_path, capsys):
+    workspace = workspace_with(tmp_path, '[exempt]\n"app/a.sh" = "installer"\n')
+    make_module_repo(workspace, "app", {"a.sh": "x\n"})
+    hooks = workspace / "_hooks"
+    hooks.mkdir()
+    (hooks / "rogue.mjs").write_text("export {}\n", encoding = "utf-8")
+    assert main([str(workspace), "--json"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert {"path": "_hooks/rogue.mjs", "repo": "_hooks", "kind": ".mjs", "rule": "mjs-source"} in payload["findings"]
+
 def test_workspace_tools_walk_prunes_never_source_directories(tmp_path, capsys):
     """A .sh under _tools/node_modules is out of scope; a .mjs beside it is not (MUT:tools-walk-prune)."""
     workspace = workspace_with(tmp_path, '[exempt]\n"app/a.sh" = "installer"\n')
