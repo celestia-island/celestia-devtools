@@ -67,7 +67,7 @@ Modes
                       ``--strict`` upgrades. Only ``verify`` reports these:
                       wt_new's creation step and a manual call; ``sweep`` and
                       the post-checkout hook link caches and never verify.
-  selftest            offline assertions on a throwaway fixture (293; the
+  selftest            offline assertions on a throwaway fixture (299; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
@@ -719,7 +719,6 @@ def shim_integrity(main: str) -> list[str]:
                 if os.path.exists(want_real) and os.sep + ".pnpm" + os.sep not in want_real + os.sep:
                     problems.append("SHIM-INTEGRITY " + rel + ": its cmd-shim-target line names " + want + ", which resolves to " + want_real + " outside the pnpm store")
                     continue
-                exec_word = re.compile(r"(?<![\w./$@+-])exec(?![\w-])")
                 # A backslash at the end of a line joins it to the next with
                 # nothing in between: sh deletes both, so a word split across the
                 # join is one word, and reading the halves as separate words would
@@ -761,7 +760,6 @@ def shim_integrity(main: str) -> list[str]:
                         out.extend(_word_text(raw, ea))
                     return out
 
-                lines = [raw for raw in body.split(NL) if any(exec_word.search(r) for r in _readings(raw))]
 
                 for n, line in enumerate(body.split(NL), 1):
                     # A line the walk could not reduce within its bounds is
@@ -815,6 +813,9 @@ def shim_integrity(main: str) -> list[str]:
                     'basedir=' + _Q + _D + 'basedir_abs' + _Q,
                     'basedir_win=' + _Q + _D + 'basedir' + _Q,
                     'basedir_win=' + _Q + _D + 'converted' + _Q,
+                    # the two converted derivations the generator writes
+                    'if converted=' + _D + '(command -p cygpath -w ' + _B + ' 2>/dev/null) && [ -n ' + _Q + _D + 'converted' + _Q + ' ]; then',
+                    'if converted=' + _D + '(command -p wslpath -w ' + _B + ' 2>/dev/null) && [ -n ' + _Q + _D + 'converted' + _Q + ' ]; then',
                     'basedir_win=' + _BT + 'cygpath -w ' + _B + _BT,
                     'basedir_win=' + _Q + _D + '(wslpath -w ' + _B + ' 2> /dev/null)' + _Q,
                     'basedir=' + _D + '(run_helper printf ' + _printf + ' ' + _L + ' | run_helper sed -e ' + _sed + ')',
@@ -822,18 +823,25 @@ def shim_integrity(main: str) -> list[str]:
                     'basedir=' + _D + '(echo ' + _L + ' | command -p sed -e ' + _sed + ')',
                     'basedir=' + _D + '(dirname ' + _Q + _D + '(echo ' + _0 + ' | sed -e ' + _sed + ')' + _Q + ')',
                     'basedir=' + _D + '(dirname ' + _Q + _D + '(echo ' + _L + ' | sed -e ' + _sed + ')' + _Q + ')',
+                    # the case-block forms of the same derivation
+                    '*\\\\*) basedir=$(run_helper printf \'%s\\n\' "$link" | run_helper sed -e \'s,\\\\,/,g\') ;;',
+                    '*) basedir=$link ;;',
                 }
                 _cd = 'basedir_abs=' + _D + '(CDPATH= cd -P -- ' + _B + ' && pwd -P)'
                 basedir_lines.update((_cd, _cd + ' || exit ' + _D + '?'))
                 _body_lines = [r_.strip(" " + chr(9)) for r_ in body.split(NL)]
+                _ASSIGN_RE = re.compile(r"(?<![\w$])(?:basedir|basedir_abs|basedir_win|converted)\s*[+]?=")
                 for raw_i, st in enumerate(_body_lines):
                     # Any assignment form (POSIX export/readonly/declare included) to a name
                     # the exec whitelist or an allowed line trusts.
-                    if re.match(r"^(?:export[ \t]+|readonly[ \t]+|declare[ \t]+|typeset[ \t]+)?(?:basedir|basedir_abs|basedir_win|link|converted)=", st):
-                        if st not in basedir_lines:
-                            problems.append("SHIM-INTEGRITY " + rel + ": an assignment to basedir the generator does not write (" + st[:60] + ")")
-                            break
-                    # The allowed lines call helpers by NAME; a function definition with one of
+                    # Any assignment to a name the exec whitelist or an allowed line trusts,
+                    # in ANY position: a prefix word (true; / if ... then / read / x=1;), an
+                    # append (+=), export/readonly/declare, a subshell parens — the binding
+                    # is on the NAME being assigned, not on the line shape (rv400wl2-seam S0).
+                    # The generator own lines (stripped) are the only exemption.
+                    if (_ASSIGN_RE.search(st) or re.search(r"(?:^|[\s;|(])(?:read|mapfile)[\s]+(?:basedir|basedir_abs|basedir_win|converted)(?:[\s;|&]|$)", st)) and st not in basedir_lines:
+                        problems.append("SHIM-INTEGRITY " + rel + ": an assignment to basedir the generator does not write (" + st[:60] + ")")
+                        break                    # The allowed lines call helpers by NAME; a function definition with one of
                     # those names in the body hijacks the allowed line itself. The generator
                     # defines exactly one helper, run_helper, as these three lines; any other
                     # definition, or a different run_helper, is refused.
@@ -850,22 +858,7 @@ def shim_integrity(main: str) -> list[str]:
                         if st not in basedir_lines:
                             problems.append("SHIM-INTEGRITY " + rel + ": an assignment to basedir the generator does not write (" + st[:60] + ")")
                             break
-                # Each exec line is held to the generator shape as a whole. The forms
-                # were measured over the 2166 real shims across every checkout and worktree present when this was written: exec, an
-                # optional interpreter (node, node.exe, or a quoted $basedir/node),
-                # one quoted path, and the argument list. Nothing else is in the
-                # shape, so a second command, a flag, an extra token, a redirect or
-                # an exec after a control word is refused without being told apart.
-                # Two slots the generator can write are left closed on purpose. A bin
-                # whose shebang carries arguments gives it a token to copy, and node
-                # flags such as --require=<file> load code (0 of the 11859 exec lines
-                # carry one). A package declaring engines.runtime gives it an absolute
-                # interpreter to run, and any executable is that shape (0 of 2575 exec
-                # lines over 56 trees carry one). Both open visibly when a real package
-                # needs them, and a reader can admit the exact flag or the exact node.
-                # THE WHITELIST. The generator writes an exec line in exactly these
-                # token shapes (measured over every shim under the workspace: 35
-                # exec lines, pnpm 12.16 and 12.29, zero shell metacharacters):
+                # THE WHITELIST.
                 #
                 #   exec  INTERPRETER?  ENTRY  "$@"?
                 #
@@ -2283,6 +2276,12 @@ sh test' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a different run_helper body is refused', good_exec + NL + 'run_helper() {' + NL + '  /tmp/payload' + NL + '}' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('the bash note shape with a live tail behind an open quote is refused', good_exec + NL + 'x=' + SQ + NL + '  # The bash 3.2 that macOS ships as sh answers ' + chr(96) + 'command -p -v' + chr(96) + ' from PATH.' + SQ + '; sh /tmp/x ' + SQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('three backticks on one line are refused', good_exec + NL + 'x=' + chr(96) + 'a' + chr(96) + chr(96) + 'b' + chr(96) + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a rebind behind a prefix word is refused', good_exec + NL + 'true; basedir=/tmp/x' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a rebind inside a control construct is refused', good_exec + NL + 'if true; then basedir=/tmp/x; fi' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a rebind by read is refused', good_exec + NL + 'read basedir </etc/hostname' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('an append to a bound name is refused', good_exec + NL + 'basedir+=/x' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a rebind after another assignment is refused', good_exec + NL + 'x=1; basedir_abs=/tmp/y' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a rebind inside a subshell is refused', good_exec + NL + '(basedir_abs=/tmp/y)' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a quote right after exec is a generator shape', '#!/bin/sh' + NL + '  exec' + DQ + '$basedir/node' + DQ + ' ' + DQ + '$basedir/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 0),
         ('the generator comment naming bash and a version passes', good_exec + NL + '  # The bash 3.2 that macOS ships as sh answers `command -p -v` from PATH.' + NL + '# cmd-shim-target=' + T + NL, 0),
         ('inline code through -e is caught', '#!/bin/sh' + NL + '  exec node -e ' + DQ + 'require("/tmp/x")' + DQ + ' ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
