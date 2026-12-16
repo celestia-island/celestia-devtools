@@ -91,7 +91,7 @@ def test_empty_block_fails_closed(tmp_path, capsys):
     make_repo(workspace, "app", {"a.sh": "x\n"})
     assert main([str(workspace)]) == 2
     captured = capsys.readouterr()
-    assert "empty" in captured.err
+    assert "declares nothing" in captured.err
 
 def test_reason_is_required(tmp_path, capsys):
     workspace = workspace_with(tmp_path, '[exempt]\n"a.sh" = "   "\n')
@@ -262,7 +262,7 @@ def test_baseline_keys_are_exact_paths_not_globs(tmp_path, capsys):
     A fnmatch-based baseline would absorb ``src/next.mjs`` under the glob and
     the ban would be gone for that directory forever — which is the whole
     failure mode the ruling exists to stop. The glob is also reported stale,
-    so an author who writes one sees it on the very next run.
+    so an author who writes one sees it on the very next run (MUT:baseline-exact-path).
     """
     workspace = workspace_with(tmp_path, baseline_body('"app/src/*.mjs" = { classification = "source-pending", reason = "bogus glob" }'))
     make_module_repo(workspace, "app", {"src/next.mjs": "export {}\n"})
@@ -275,7 +275,7 @@ def test_bogus_baseline_path_silences_nothing(tmp_path, capsys):
     """NEGATIVE CONTROL: registering a path that is not the offending file (MUT:baseline-stale-report).
 
     The unrelated file must still red, and the entry must be reported stale —
-    otherwise a typo in the ledger would read as a green gate.
+    otherwise a typo in the ledger would read as a green gate (MUT:baseline-stale-report).
     """
     workspace = workspace_with(tmp_path, baseline_body('"app/src/typo.mjs" = { classification = "source-pending", reason = "typo" }'))
     make_module_repo(workspace, "app", {"src/real.mjs": "export {}\n"})
@@ -312,7 +312,7 @@ def test_exempt_repos_does_not_cover_module_files(tmp_path, capsys):
 
     A blanket per-repository exemption would hide module files from the one
     list the ruling says must shrink to empty, so the baseline stays the only
-    escape for them. The shell script beside them is still covered.
+    escape for them. The shell script beside them is still covered (MUT:exempt-repos-modules).
     """
     workspace = workspace_with(tmp_path, '[exempt_repos]\nkei = "frozen repository"\n')
     make_module_repo(workspace, "kei", {"tools/a.mjs": "export {}\n", "tools/b.js": "export {}\n", "tools/legacy.sh": "x\n"})
@@ -442,6 +442,92 @@ def test_workspace_tools_walk_prunes_never_source_directories(tmp_path, capsys):
     payload = json.loads(capsys.readouterr().out)
     assert payload["findings"] == [{"path": "_tools/node_modules/dep/helper.mjs", "repo": "_tools", "kind": ".mjs", "rule": "mjs-source"}]
     assert payload["skipped"] == 1
+
+def test_uppercase_mjs_artifact_entry_is_a_ledger_error(tmp_path, capsys):
+    """An uppercase .MJS baselined as artifact is the same ledger error (MUT:mjs-artifact-case)."""
+    body = baseline_body('"app/src/B.MJS" = { classification = "artifact", reason = "generated" }')
+    workspace = workspace_with(tmp_path, body)
+    make_module_repo(workspace, "app", {"src/B.MJS": "export {}\n"})
+    assert main([str(workspace)]) == 2
+    captured = capsys.readouterr()
+    assert "never a build output" in captured.err
+
+def test_workspace_tools_walk_judges_uppercase_suffixes(tmp_path, capsys):
+    """Uppercase suffixes under _tools/ are walked and routed by kind (MUT:tools-walk-case)."""
+    workspace = workspace_with(tmp_path, '[exempt]\n"app/a.sh" = "installer"\n')
+    make_module_repo(workspace, "app", {"a.sh": "x\n"})
+    tools = workspace / "_tools"
+    tools.mkdir()
+    (tools / "Rogue.MJS").write_text("export {}\n", encoding = "utf-8")
+    (tools / "Rogue.SH").write_text("#!/bin/sh\n", encoding = "utf-8")
+    assert main([str(workspace), "--json"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert sorted((item["path"], item["rule"]) for item in payload["findings"]) == [("_tools/Rogue.MJS", "mjs-source"), ("_tools/Rogue.SH", "script-source")]
+
+def test_exempt_table_refuses_uppercase_module_files(tmp_path, capsys):
+    """An uppercase .MJS or .JS in [exempt] is the same ledger error (MUT:exempt-table-case)."""
+
+    for index, spelling in enumerate(("app/src/B.MJS", "app/src/C.JS")):
+        workspace = tmp_path / ("case%d" % index)
+        workspace.mkdir()
+        workspace_with(workspace, '[exempt]\n"%s" = "looks like a script exemption"\n' % spelling)
+        make_module_repo(workspace, "app", {"src/" + spelling.rsplit("/", 1)[1]: "export {}\n"})
+        assert main([str(workspace)]) == 2
+        assert "never in [exempt]" in capsys.readouterr().err
+
+def test_selftest_banner_enumerates_the_controls_that_ran(capsys):
+    """The banner is derived from the control lists, not hand-written (MUT:selftest-banner)."""
+    assert selftest() == 0
+    banner = capsys.readouterr().out.strip()
+    assert banner == "selftest OK: 5 positive control(s) [mjs-source red, js-source red, script-source red, .mjs under dist/ red, distro/ judged]; 8 negative control(s) [baseline paths green, registered .sh green, build-output .js pruned, _tools never-source script pruned, glob entry silences nothing, bogus path silences nothing, pruned baseline is redundant, not stale, exempt_repos does not cover modules]; 8 ledger refusal(s) [artifact-tagged .mjs, unknown classification, blank reason, bare-string entry, non-module key, unexpected entry key, [exempt] naming a module file, blank ledger]"
+
+def test_tracked_script_under_a_never_source_dir_is_pruned(tmp_path, capsys):
+    """The never-source set prunes a tracked .sh in a checkout too (MUT:script-prune-boundary)."""
+    workspace = workspace_with(tmp_path, '[exempt]\n"app/tools/a.sh" = "installer"\n')
+    make_module_repo(workspace, "app", {"tools/a.sh": "x\n", "dist/build.sh": "x\n"})
+    assert main([str(workspace), "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["findings"] == []
+    assert payload["script_files"] == 1
+
+def test_uppercase_script_suffix_is_audited_and_exempt_glob_stays_case_sensitive(tmp_path, capsys):
+    """Suffix selection is case-insensitive; [exempt] globs remain fnmatchcase (MUT:script-suffix-case)."""
+    workspace = tmp_path / "case"
+    workspace.mkdir()
+    workspace_with(workspace, '[exempt]\n"app/tools/legacy.SH" = "installer"\n"*.ps1" = "Windows-only"\n')
+    make_module_repo(workspace, "app", {"tools/legacy.SH": "x\n", "tools/other.SH": "x\n", "tools/Install.PS1": "Write-Host hi\n"})
+    assert main([str(workspace), "--json"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert sorted(item["path"] for item in payload["findings"]) == ["app/tools/Install.PS1", "app/tools/other.SH"]
+
+def test_dangling_symlink_under_tools_is_not_a_script(tmp_path, capsys):
+    """A dangling symlink under _tools/ is not a regular file and is skipped (MUT:dangling-symlink)."""
+    workspace = workspace_with(tmp_path, '[exempt]\n"app/a.sh" = "installer"\n')
+    make_module_repo(workspace, "app", {"a.sh": "x\n"})
+    tools = workspace / "_tools"
+    tools.mkdir()
+    (tools / "broken.sh").symlink_to(tools / "missing.sh")
+    assert main([str(workspace), "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["findings"] == []
+
+def test_ledger_without_a_fenced_block_is_a_gate_error(tmp_path, capsys):
+    workspace = tmp_path
+    ledger = workspace / "_ledger" / "tool-exemptions.md"
+    ledger.parent.mkdir(parents = True)
+    ledger.write_text("# no fence here\n\n" + BEGIN + "\n" + END + "\n", encoding = "utf-8")
+    make_repo(workspace, "app", {"a.sh": "x\n"})
+    assert main([str(workspace)]) == 2
+    assert "no fenced TOML block" in capsys.readouterr().err
+
+def test_ledger_with_an_unclosed_fence_is_a_gate_error(tmp_path, capsys):
+    workspace = tmp_path
+    ledger = workspace / "_ledger" / "tool-exemptions.md"
+    ledger.parent.mkdir(parents = True)
+    ledger.write_text(BEGIN + "\n\n```toml\n[exempt]\n" + END + "\n", encoding = "utf-8")
+    make_repo(workspace, "app", {"a.sh": "x\n"})
+    assert main([str(workspace)]) == 2
+    assert "fence is not closed" in capsys.readouterr().err
 
 def test_selftest_passes():
     """The scanner's own controls: known positives, negative controls, refusals (MUT:script-source-selftest)."""

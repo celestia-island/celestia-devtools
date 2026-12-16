@@ -53,9 +53,15 @@ tracked `.mjs`/`.cjs`/`.js` module files that have no registered reason in
 per repository for `source-pending`, so the list cannot be quietly forgotten.
 The never-source directory set (`node_modules/`, `dist/`, `target/`,
 `generated/`, `vendor/` …) is the trust boundary for the script rules and
-`js-source` ONLY: `.mjs`/`.cjs` is never build output and is never pruned, so a
-`mod.mjs` under `dist/` is still an `mjs-source` finding. Documented surface
-continues in the module docstring; `--help` is authoritative.
+`js-source` ONLY, applied uniformly: a tracked script under `dist/` is pruned
+like a tracked `.js` there, and the `_tools/`/`_hooks/` walk prunes both kinds.
+`.mjs`/`.cjs` is never build output and is never pruned, so a `mod.mjs` under
+`dist/` is still an `mjs-source` finding. Suffix selection is case-insensitive
+(`U.SH`, `Rogue.MJS` and `Tool.JS` are judged by the same rule as their
+lowercase spellings), while `[exempt]` patterns are matched with
+`fnmatch.fnmatchcase` and stay case-sensitive — an accepted uppercase script
+needs its own pattern (`"*.PS1"`). Documented surface continues in the module
+docstring; `--help` is authoritative.
 
 ## `job-timeouts`
 

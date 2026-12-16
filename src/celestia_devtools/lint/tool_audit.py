@@ -40,12 +40,25 @@ internals are pruned with the same directory set ``cpp-style`` prunes
 (:data:`celestia_devtools.lint.cpp_style.DEFAULT_SKIP_DIRS`, imported rather
 than copied), matched as path COMPONENTS: ``node_modules/``, ``dist/``,
 ``target/``, ``generated/``, ``vendor/``, ``build/`` and friends. That set is the
-recorded TRUST BOUNDARY for two file kinds only: the script rules and
-``js-source``. ``.mjs`` / ``.cjs`` are NEVER pruned — they are never build
-output — so a ``mod.mjs`` under ``dist/`` is still an ``mjs-source`` finding.
-Pruned `.js` files are counted as ``skipped`` so a run over a pruned tree
-cannot read as no sources at all. Only TRACKED files are judged
-(``git ls-files``), so untracked build output is invisible by construction.
+recorded TRUST BOUNDARY for two file kinds only — the script rules and
+``js-source`` — and it is applied uniformly: a tracked script under
+``dist/`` is pruned exactly like a tracked ``.js`` there, and the ``_tools/`` /
+``_hooks/`` walk prunes both kinds. ``.mjs`` / ``.cjs`` are NEVER pruned — they
+are never build output — so a ``mod.mjs`` under ``dist/`` is still an
+``mjs-source`` finding. Pruned `.js` files are counted as ``skipped`` so a run
+over a pruned tree cannot read as no sources at all.
+
+*Suffix selection is case-insensitive.* A tracked ``U.SH``, ``Rogue.MJS`` or
+``Tool.JS`` is judged by the same rule as its lowercase spelling (the rule is
+about the FILE KIND). ``[exempt]`` patterns, however, are matched with
+:func:`fnmatch.fnmatchcase` and stay case-sensitive: an accepted uppercase
+script needs its own pattern (``"*.PS1"``), because ``"*.ps1"`` does not match
+``X.PS1``.
+
+*Only TRACKED files are judged in a checkout* (``git ls-files``), so untracked
+build output there is invisible by construction. ``_tools/`` and ``_hooks/``
+are not checkouts and are read from the filesystem — regular files only, so a
+dangling symlink is skipped.
 
 *Baseline keys are exact paths, never globs.* ``[exempt]`` matches with
 ``fnmatch``; ``[module_baseline]`` deliberately does not, because a glob would
@@ -419,7 +432,14 @@ def workspace_files(workspace: Path) -> List[Tuple[str, str, str]]:
                 if not name.lower().endswith(suffixes):
                     continue
 
-                inside = (Path(current) / name).relative_to(root).as_posix()
+                path = Path(current) / name
+
+                if not path.is_file():
+                    # A dangling symlink (or any non-regular entry) is not a
+                    # script: the filesystem walk only judges real files.
+                    continue
+
+                inside = path.relative_to(root).as_posix()
                 found.append((label, "%s/%s" % (label, inside), inside))
 
     return found
@@ -452,6 +472,12 @@ def audit(workspace: Path, ledger: str | None = None) -> report:
 
     for repo in repositories:
         for script in tracked_files(repo, SCRIPT_SUFFIXES):
+            if module_is_pruned(script):
+                # Same never-source boundary as the .js half and the
+                # _tools/_hooks walk: build output and dependencies are not
+                # audited for scripts either.
+                continue
+
             relative = "%s/%s" % (repo.name, script)
             result.checked += 1
             result.script_files += 1
@@ -816,7 +842,7 @@ def _selftest_controls(root: Path, failures: List[str], log: selftest_log) -> No
     _selftest_expect_error(root, "[module_baseline]\n\"app/src/tool.ts\" = { classification = \"source-pending\", reason = \"x\" }\n", "does not name a .mjs/.cjs/.js file", failures, log.refusals, "non-module key")
     _selftest_expect_error(root, "[module_baseline]\n\"app/src/tool.js\" = { classification = \"source-pending\", reason = \"x\", owner = \"y\" }\n", "unknown key(s)", failures, log.refusals, "unexpected entry key")
     _selftest_expect_error(root, "[exempt]\n\"app/src/tool.js\" = \"looks like a script exemption\"\n", "never in [exempt]", failures, log.refusals, "[exempt] naming a module file")
-    _selftest_expect_error(root, "", "empty", failures, log.refusals, "blank ledger")
+    _selftest_expect_error(root, "", "declares nothing", failures, log.refusals, "blank ledger")
 
     # The prune set is the cpp-style one, imported rather than copied: if a
     # future edit drops an entry there, this control reds instead of silently
