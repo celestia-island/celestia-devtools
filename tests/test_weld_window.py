@@ -171,11 +171,53 @@ def test_the_shipped_table_welds_the_ruling_and_laggard_repos():
         "celestia-island/celestia-erp",
         "celestia-island/evernight",
         "celestia-island/entelecheia",
+        # 2026-12-15 kirino 0.14 wave, second tier: these three have no plana
+        # debt, only an older kirino line, so they weld kirino alone.
+        "langyo/0721",
+        "celestia-island/ayane",
+        "celestia-island/e.celestia.world",
+    }
+
+    plana_welded = {
+        "celestia-island/arona",
+        "celestia-island/shittim-chest",
+        "celestia-island/celestia-erp",
+        "celestia-island/evernight",
+        "celestia-island/entelecheia",
+    }
+    kirino_only = set(fv.WELD_WINDOW) - plana_welded
+
+    kirino_welded = {
+        # The 2026-12-15 kirino 0.14 wave: repos still on an older kirino line.
+        # arona/shittim-chest/evernight moved to 0.14 and must NOT be welded on
+        # the main line, or a silent regression to 0.13 would pass.
+        "celestia-island/entelecheia",
+        "celestia-island/celestia-erp",
+        "langyo/0721",
+        "celestia-island/ayane",
+        "celestia-island/e.celestia.world",
     }
 
     for repo, entry in fv.WELD_WINDOW.items():
         assert entry["until"] == "external-beta", repo
-        assert "plana" in entry["lines"], repo
+        if repo in plana_welded:
+            assert "plana" in entry["lines"], repo
+        else:
+            # The kirino-only tier must not smuggle in a plana exemption.
+            assert "plana" not in entry["lines"], repo
+        assert ("kirino" in entry["lines"]) == (repo in kirino_welded), repo
+
+    # The three repos that moved to 0.14 keep a clean kirino verdict.
+    for repo in ("celestia-island/arona", "celestia-island/shittim-chest", "celestia-island/evernight"):
+        assert "kirino" not in fv.WELD_WINDOW[repo]["lines"], repo
+
+    assert kirino_only == {
+        "langyo/0721",
+        "celestia-island/ayane",
+        "celestia-island/e.celestia.world",
+    }
+    for repo in kirino_only:
+        assert tuple(fv.WELD_WINDOW[repo]["lines"]) == ("kirino",), repo
 
     assert "kirino_session" not in fv.WELD_WINDOW["celestia-island/shittim-chest"]["lines"], (
         "chest migrated kirino-session to 0.8 for real (chest#2230); its weld is plana-only"
