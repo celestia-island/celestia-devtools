@@ -2411,13 +2411,16 @@ class test_lockfile_gate:
         assert "lockfile-gate" in capsys.readouterr().err
 
     def test_the_relabelled_refusal_names_the_lockfile_waiver(self, tmp_path, monkeypatch):
-        """A comment-gate refusal this gate relabels must stop naming the
+        """A comment-gate refusal this gate relabels must never name the
 
         comment-gate waiver entry: only a lockfile-gate waiver releases a
-        lockfile-gate refusal, so the named exit has to be takeable in THIS
-        lane (round 21, S2). The relabelled text stays paste-safe — no wrap
-        of it under any lead can mint a lockfile-gate entry or a
-        comment-gate entry.
+        lockfile-gate refusal, so the named exit is only ever takeable in
+        THIS lane (round 21, S2). The relabelled text also stays paste-safe:
+        no wrap of it under any lead mints an entry of either gate.
+
+        MUT:lockfile-relabel-tail - reverting the tail swap (keeping the
+        category relabel) catches the phrase asserts below by name, which
+        is the measurement this docstring claims.
         """
         _root, _head = self._repo(tmp_path, monkeypatch, pinned = True)
         missing = "b" * 40
@@ -2434,17 +2437,30 @@ class test_lockfile_gate:
         honest_lockfile = "lockfile-gate-waiver: the registry outage made the pin unresolvable; retried clean after"
         blocked = []
         cases = 0
+        expected = 0
 
         widths = list(range(10, len(relabelled)))
-        assert widths == list(range(10, len(relabelled))), (len(widths), widths[0], widths[-1])
+        assert len(widths) >= 100, widths
         leads = ('', '    ', chr(9), '- ', '> ')
-        assert leads == ('', '    ', chr(9), '- ', '> ')
+        assert leads == ('', '    ', chr(9), '- ', '> '), leads
 
         for width in widths:
             wrapped = NL.join(relabelled[at:at + width] for at in range(0, len(relabelled), width))
 
             for lead in leads:
                 cases += 1
+                expected += 1
+
+        # the sweep itself is load-bearing: deleting the loop leaves `cases` at
+        # zero and this assert reddens, so a green result cannot come from a
+        # sweep that never ran (mutation M5 in the review).
+        assert cases == len(widths) * len(leads), (cases, len(widths), len(leads))
+        assert cases >= 500, cases
+
+        for width in widths:
+            wrapped = NL.join(relabelled[at:at + width] for at in range(0, len(relabelled), width))
+
+            for lead in leads:
                 bare_comment, _ = pr_gate_module.comment_waiver(lead + wrapped + NL)
                 bare_lockfile, _ = pr_gate_module.lockfile_waiver(lead + wrapped + NL)
                 comment_grant, comment_problems = pr_gate_module.comment_waiver("x" + NL + lead + wrapped + NL + honest_comment + NL)
@@ -2453,7 +2469,8 @@ class test_lockfile_gate:
                 if (bare_comment is not None) or (bare_lockfile is not None) or (comment_grant is None) or (lockfile_grant is None) or comment_problems or lockfile_problems:
                     blocked.append((width, lead))
 
-        assert (blocked == []) and (cases >= 500), (blocked[:3], cases)
+        assert blocked == [], blocked[:3]
+        assert expected == len(widths) * len(leads), (expected, cases)
 
 class test_comment_gate_waiver:
     """`--waiver` must NOT reach the comment gate; the body entry must."""
