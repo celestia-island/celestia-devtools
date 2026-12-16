@@ -457,6 +457,16 @@ def test_all_clear_line_is_rendered_for_an_mjs_free_baseline(tmp_path, capsys):
     captured = capsys.readouterr()
     assert "mjs-source 0 — no .mjs/.cjs entry remains: the ban is fully enforced" in captured.err
 
+def test_all_clear_line_is_absent_while_banned_entries_remain(tmp_path, capsys):
+    """A non-empty .mjs baseline prints the list, never the all-clear line (MUT:all-clear-absence)."""
+    workspace = workspace_with(tmp_path, baseline_body('"app/src/legacy.mjs" = { classification = "source-pending", reason = "wave 2" }'))
+    make_module_repo(workspace, "app", {"src/legacy.mjs": "export {}\n"})
+    assert main([str(workspace)]) == 0
+    captured = capsys.readouterr()
+    assert "mjs-source 1 — migrate each" in captured.err
+    assert "mjs-source 0" not in captured.err
+    assert "ban is fully enforced" not in captured.err
+
 def test_workspace_tools_walk_prunes_never_source_directories(tmp_path, capsys):
     """A .sh under _tools/node_modules is out of scope; a .mjs beside it is not (MUT:tools-walk-prune)."""
     workspace = workspace_with(tmp_path, '[exempt]\n"app/a.sh" = "installer"\n')
