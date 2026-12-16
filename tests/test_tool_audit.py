@@ -444,5 +444,5 @@ def test_workspace_tools_walk_prunes_never_source_directories(tmp_path, capsys):
     assert payload["skipped"] == 1
 
 def test_selftest_passes():
-    """The scanner's own controls: known positives, negative controls, refusals (MUT:selftest-controls)."""
+    """The scanner's own controls: known positives, negative controls, refusals (MUT:script-source-selftest)."""
     assert selftest() == 0
