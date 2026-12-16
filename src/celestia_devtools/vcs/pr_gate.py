@@ -1884,7 +1884,18 @@ def lockfile_pin_problems(repo: str, pr: int, *, runner = None, head: str = "", 
     root, root_problems = _comment_gate_root(head, required = True, branch = branch, repo_hint = repo)
 
     if root_problems:
-        return [problem.replace(f"{COMMENT_GATE_CATEGORY}:", f"{LOCKFILE_GATE_CATEGORY}:", 1) for problem in root_problems]
+        # The relabelled refusal keeps the comment-gate advice tail naming the
+        # comment-gate waiver entry, but only a lockfile-gate waiver releases a
+        # lockfile-gate refusal (round 21, S2): swap the tail along with the
+        # category so the named exit is takeable in this lane.
+        relabelled = []
+
+        for problem in root_problems:
+            fixed = problem.replace(f"{COMMENT_GATE_CATEGORY}:", f"{LOCKFILE_GATE_CATEGORY}:", 1)
+            fixed = fixed.replace("the comment-gate waiver entry in the body", f"the {LOCKFILE_GATE_CATEGORY} waiver entry in the body")
+            relabelled.append(fixed)
+
+        return relabelled
 
     if root is None:
         return [f"{LOCKFILE_GATE_CATEGORY}: cannot resolve a checkout that contains this PR's head — refusing rather than certifying a pin list taken from a tree nobody reviewed"]
