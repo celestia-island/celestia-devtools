@@ -2603,9 +2603,9 @@ class test_comment_gate_waiver:
         assert (blocked == []) and (cases >= 500), (blocked[:3], cases)
 
     def test_the_advice_branches_carry_no_parseable_token(self, tmp_path):
-        """All three missing-head advice branches, pinned: two verbatim, one by
+        """All three missing-head advice branches, each pinned verbatim:
 
-        its distinguishing clause. No branch names the entry with its colon,
+        full text equality. No branch names the entry with its colon,
         and no paste of any branch can parse as an entry.
         """
         NL = chr(10)
