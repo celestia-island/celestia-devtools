@@ -420,6 +420,17 @@ def test_baseline_entry_under_a_pruned_directory_is_redundant_not_stale(tmp_path
     assert payload["baseline_stale"] == []
     assert [entry["path"] for entry in payload["baseline_pruned"]] == ["app/dist/app.js"]
 
+def test_baselined_entry_stays_live_in_the_remainder_audit(tmp_path, capsys):
+    """A live baselined file matches its entry: 0 stale, 1 baselined, no stale line (MUT:baselined-not-stale)."""
+    body = baseline_body('"app/src/live.mjs" = { classification = "source-pending", reason = "wave 2" }')
+    workspace = workspace_with(tmp_path, body)
+    make_module_repo(workspace, "app", {"src/live.mjs": "export {}\n"})
+    assert main([str(workspace)]) == 0
+    captured = capsys.readouterr()
+    assert "baseline: 1 entry(ies) still registered" in captured.err
+    assert "stale:" not in captured.err
+    assert "1 baselined" in captured.err
+
 def test_baseline_pruned_is_reported_in_the_text_output(tmp_path, capsys):
     """The pruned entry gets its own line, not the stale one (MUT:pruned-baseline)."""
     workspace = workspace_with(tmp_path, baseline_body('"app/dist/app.js" = { classification = "artifact", reason = "pruned" }'))
