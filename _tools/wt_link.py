@@ -254,12 +254,14 @@ def shim_integrity(main: str) -> list[str]:
     that, the body before the target line may not run anything the generator
     never writes: a delete, a download, an interpreter, a chmod, an install.
 
-    What is read: a file whose first two bytes are ``#!`` and whose first line
-    names ``/bin/sh`` (a space after ``#!`` is allowed: the kernel takes it), or
-    a file that names ``$basedir``. Anything else under ``.bin`` is not a package
-    shim and is not read as shell, so a symlink to a native binary (the way pnpm
-    links esbuild) and a script with an interpreter line of its own are left
-    alone.
+    What is read: a file whose first two bytes are ``#!`` and whose interpreter
+    token, resolved the way the kernel resolves a path, is ``bin/sh`` -- a
+    doubled slash, a dot segment, a parent segment, a relative climb and a NUL
+    cut all resolve to that -- or a file that names ``$basedir``. Anything else
+    under ``.bin`` is not a package shim and is not read as shell, so a symlink
+    to a native binary (the way pnpm links esbuild) and a script whose kernel
+    interpreter resolves elsewhere (``#!/usr/bin/env sh``, ``#!/bin/bash``) are
+    left alone.
     """
     problems: list[str] = []
     main_depth = main.rstrip(os.sep).count(os.sep)
@@ -304,10 +306,11 @@ def shim_integrity(main: str) -> list[str]:
     def _store_shaped(path: str) -> bool:
         """True when the path spells a pnpm store but is not one pnpm wrote.
 
-        Two shapes read as a store and are refused here: a `.pnpm` entry whose
-        farm carries no install record, and a `.pnpm` segment anywhere else on
-        the path (beside the shim, or under a node_modules that is not the
-        farm). Only a real entry is a place a generated shim execs into.
+        A path is refused here when any `.pnpm` segment on it sits in a farm
+        that carries no install record -- a look-alike tree pnpm never wrote.
+        A `.pnpm` segment in a farm that does carry one is accepted: pnpm's
+        own truncation of long dependency names can leave a directory whose
+        name cannot be parsed back, and the entry tests that follow judge it.
         """
         parts = os.path.normpath(path).replace(os.sep, "/").split("/")
         if ".pnpm" not in parts:
