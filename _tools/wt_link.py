@@ -67,7 +67,7 @@ Modes
                       ``--strict`` upgrades. Only ``verify`` reports these:
                       wt_new's creation step and a manual call; ``sweep`` and
                       the post-checkout hook link caches and never verify.
-  selftest            offline assertions on a throwaway fixture (287; the
+  selftest            offline assertions on a throwaway fixture (291; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
@@ -803,7 +803,7 @@ def shim_integrity(main: str) -> list[str]:
                 # from character codes so no escape can drift between this
                 # source and the shim text.
                 _D = chr(36)
-                _Q, _SQ, _BS, _BT = chr(34), chr(39), chr(92), chr(96)
+                _Q, _SQ, _BS, _BT, DQ_ = chr(34), chr(39), chr(92), chr(96), chr(34)
                 _sed = _SQ + 's,' + _BS * 2 + ',/,g' + _SQ
                 _printf = _SQ + '%s' + _BS + 'n' + _SQ
                 _L = _Q + _D + 'link' + _Q
@@ -825,9 +825,28 @@ def shim_integrity(main: str) -> list[str]:
                 }
                 _cd = 'basedir_abs=' + _D + '(CDPATH= cd -P -- ' + _B + ' && pwd -P)'
                 basedir_lines.update((_cd, _cd + ' || exit ' + _D + '?'))
-                for raw in body.split(NL):
-                    st = raw.strip(" " + chr(9))
-                    if re.match(r"^(?:basedir|basedir_abs|basedir_win|link)=", st):
+                _body_lines = [r_.strip(" " + chr(9)) for r_ in body.split(NL)]
+                for raw_i, st in enumerate(_body_lines):
+                    # Any assignment form (POSIX export/readonly/declare included) to a name
+                    # the exec whitelist or an allowed line trusts.
+                    if re.match(r"^(?:export[ \t]+|readonly[ \t]+|declare[ \t]+|typeset[ \t]+)?(?:basedir|basedir_abs|basedir_win|link|converted)=", st):
+                        if st not in basedir_lines:
+                            problems.append("SHIM-INTEGRITY " + rel + ": an assignment to basedir the generator does not write (" + st[:60] + ")")
+                            break
+                    # The allowed lines call helpers by NAME; a function definition with one of
+                    # those names in the body hijacks the allowed line itself. The generator
+                    # defines exactly one helper, run_helper, as these three lines; any other
+                    # definition, or a different run_helper, is refused.
+                    _RH_ALT = '  if [ -x "/usr/bin/$1" ] || [ -x "/bin/$1" ] || ! command -v "$1" >/dev/null 2>&1; then command -p "$@"; else command "$@"; fi'
+                    _RH = ('run_helper() {', '  if command -p -v "$1" >/dev/null 2>&1 || ! command -v "$1" >/dev/null 2>&1; then command -p "$@"; else command "$@"; fi', '}')
+                    if st == _RH[0]:
+                        _j = raw_i + 1
+                        if _body_lines[_j] not in (_RH[1].strip(), _RH_ALT.strip()) or _body_lines[_j + 1] != _RH[2].strip():
+                            problems.append("SHIM-INTEGRITY " + rel + ": run_helper is not the generator definition")
+                            break
+                    elif re.match(r"^[ \t]*(?:dirname|sed|cygpath|wslpath|command|uname|printf|readlink|run_helper)[ \t]*\(", st):
+                        problems.append("SHIM-INTEGRITY " + rel + ": a function named for a helper the generator calls (" + st[:60] + ")")
+                        break
                         if st not in basedir_lines:
                             problems.append("SHIM-INTEGRITY " + rel + ": an assignment to basedir the generator does not write (" + st[:60] + ")")
                             break
@@ -2258,6 +2277,10 @@ sh test' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a substitution glued to a word character is refused', good_exec + NL + '$(echo ex)ec /tmp/evil.sh "$@"' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a substitution glued after a word character is refused', good_exec + NL + 'r$(echo m) -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a backtick glued to a word character is refused', good_exec + NL + '`echo r`m -f /tmp/victim' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('export of a bound name is refused', good_exec + NL + 'export basedir_abs=/tmp/x' + NL + '  exec "$basedir_abs/../pkg/bin/pkg.js" "$@"' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('the converted variable the win line reads is bound too', good_exec + NL + 'converted=/tmp/x' + NL + 'basedir_win="$converted"' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a function named for a helper the generator calls is refused', good_exec + NL + 'dirname() { /tmp/payload; }' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a different run_helper body is refused', good_exec + NL + 'run_helper() {' + NL + '  /tmp/payload' + NL + '}' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a quote right after exec is a generator shape', '#!/bin/sh' + NL + '  exec' + DQ + '$basedir/node' + DQ + ' ' + DQ + '$basedir/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 0),
         ('the generator comment naming bash and a version passes', good_exec + NL + '  # The bash 3.2 that macOS ships as sh answers `command -p -v` from PATH.' + NL + '# cmd-shim-target=' + T + NL, 0),
         ('inline code through -e is caught', '#!/bin/sh' + NL + '  exec node -e ' + DQ + 'require("/tmp/x")' + DQ + ' ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
