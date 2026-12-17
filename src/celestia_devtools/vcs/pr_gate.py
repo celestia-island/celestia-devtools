@@ -1719,7 +1719,14 @@ def artifact_drift_problems(repo: str, pr: int, *, runner = None) -> list[str]:
     relevant = artifact_drift.relevant_paths(manifest)
 
     if not relevant:
-        print(f"⏭️  {ARTIFACT_GATE_CATEGORY}: no WIT / wasm-binding changes in #{pr} — nothing to judge")
+        # The reach is HIKARI-SHAPED (packages/wasm/<component>/wit + packages/vue/src/wasm).
+        # Saying "no WIT changes" when a tairitsu-shaped PR changed six .wit files
+        # elsewhere is a lie a reader could act on (tairitsu #265 round-9 seam S3).
+        # Name the surface the gate actually judges, and say the skip is not a
+        # verdict on anything outside it.
+        surface = artifact_drift.RELEVANT_SURFACE
+        message = f"⏭️  {ARTIFACT_GATE_CATEGORY}: no hikari-shaped WIT / wasm-binding change ({surface}) in #{pr} — nothing judged; this skip says nothing about WIT under any other layout"
+        print(message)
         return []
 
     root, root_problems = _artifact_root()
