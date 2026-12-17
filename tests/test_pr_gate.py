@@ -212,8 +212,10 @@ class test_body:
 
     def test_lanes_triple_accepted_and_incomplete_or_dirty_refused(self):
         # 2026-12-17 user ruling B: the closure triple (lanes=123 or
-        # adv,mut,seam) replaces the c3 floor. It requires gate evidence and a
-        # clean record; a single lane name is a delta record and passes.
+        # adv,mut,seam) replaces the c3 floor. It never accepts a record without
+        # gate evidence or with an unfixed blocker; a single lane name is a
+        # delta record and passes.
+        # MUT:lanes-triple-requires-gates-and-clean
         ok = body_problems("verify: rounds=2 clean=2 S0=0 S1=0 S2=0 S3=1 gates=3 lanes=123 head=aaaaaaaaaaaaa")
         assert ok == [], ok
         named = body_problems("verify: rounds=2 clean=2 S0=0 S1=0 S2=0 S3=1 gates=3 lanes=adv,mut,seam head=aaaaaaaaaaaaa")
@@ -227,16 +229,18 @@ class test_body:
 
     def test_lanes_incomplete_and_unknown_refused(self):
         # Negative controls: an incomplete digit set and an unknown lane name
-        # both refuse (the declaration must not silently degrade into "a
-        # closure" when three lanes were claimed).
+        # are both refused — a lanes declaration never silently degrades into
+        # "a closure" when three lanes were claimed.
+        # MUT:lanes-incomplete-refused
         incomplete = body_problems("verify: rounds=1 clean=1 S0=0 S1=0 S2=0 S3=0 gates=1 lanes=12 head=aaaaaaaaaaaaa")
         assert any("not one lane of each kind" in p for p in incomplete), incomplete
         unknown = body_problems("verify: rounds=1 clean=1 S0=0 S1=0 S2=0 S3=0 gates=1 lanes=bogus")
         assert any("unknown lane" in p for p in unknown), unknown
 
     def test_models_heterogeneity_shape_and_policy(self):
-        # T2 heterogeneity: two provider families are accepted, one family (or
-        # the same provider twice) is self-contradictory and refused.
+        # T2 heterogeneity: two provider families are accepted; one family (or
+        # the same provider twice) never satisfies it and is refused.
+        # MUT:heterogeneity-single-family-refused
         ok = body_problems("verify: rounds=2 clean=2 S0=0 S1=0 S2=0 S3=1 gates=3 lanes=123 head=aaaaaaaaaaaaa models=celestia/glm-5.3-flash|zai-coding-cn/glm-5.3-flash")
         assert ok == [], ok
         one = body_problems("verify: rounds=2 clean=2 S0=0 S1=0 S2=0 S3=1 gates=3 lanes=123 head=aaaaaaaaaaaaa models=celestia/glm-5.3-flash")
@@ -3266,6 +3270,37 @@ class test_verify_chain_join:
         # 账本记录存全 SHA、join 用 MIN_HEAD_PREFIX 前缀比对
         monkeypatch.setattr(pr_gate_module, "pilot_repos", lambda: {"noa"})
         root = self._ledger(tmp_path, "celestia-island/noa", ("f" * 40) + "0000")
+        problems, _ = ledger_join("celestia-island/noa", "f" * 40, ledger_root = root)
+        assert problems == []
+
+    def test_pilot_lanes_coverage_required_and_missing_refused(self, tmp_path, monkeypatch):
+        # 2026-12-17 user ruling B: a body that declares the closure triple
+        # (lanes=) must have all three LANE reports in the ledger; "some record
+        # for this head" does not prove closure any more.
+        # MUT:ledger-lanes-coverage-required
+        monkeypatch.setattr(pr_gate_module, "pilot_repos", lambda: {"noa"})
+        root = tmp_path / "ledger"
+        root.mkdir()
+        rows = []
+
+        for lane in ("adv", "mut", "seam"):
+            rows.append(json.dumps({"schema": "verify.run/1", "kind": "sampled", "repo": "celestia-island/noa", "head": "f" * 40, "agent": lane, "commands": [{"argv": [], "exit": 0}]}))
+
+        (root / "celestia-island__noa.jsonl").write_text("\n".join(rows) + "\n", encoding = "utf-8")
+        problems, _ = ledger_join("celestia-island/noa", "f" * 40, ledger_root = root, require_lanes = True)
+        assert problems == [], problems
+        # Negative control: drop the mutation lane's report.
+        (root / "celestia-island__noa.jsonl").write_text("\n".join(rows[:2]) + "\n", encoding = "utf-8")
+        problems, _ = ledger_join("celestia-island/noa", "f" * 40, ledger_root = root, require_lanes = True)
+        assert problems and "mut" in problems[0], problems
+
+    def test_lanes_not_required_for_old_c3_records(self, tmp_path, monkeypatch):
+        # A record with just a generic agent (no lane) still satisfies the join
+        # when the body does not declare lanes= — old c3-lane PRs are never
+        # blocked by this gate.
+        # MUT:lanes-gate-scoped-to-declaration
+        monkeypatch.setattr(pr_gate_module, "pilot_repos", lambda: {"noa"})
+        root = self._ledger(tmp_path, "celestia-island/noa", "f" * 40)
         problems, _ = ledger_join("celestia-island/noa", "f" * 40, ledger_root = root)
         assert problems == []
 

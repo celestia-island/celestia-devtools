@@ -261,7 +261,55 @@ def _ledger_has_head(repo: str, head: str, ledger_root: Path) -> bool:
 
     return False
 
-def ledger_join(repo: str, head: str, *, ledger_root: str | Path | None = None) -> tuple[list[str], str]:
+#: 2026-12-17 用户裁决 B：三件套复核报告进账本 + 闸 join（L14616 ②）。
+#:
+#: 在此之前，复核结论只活在 PR 正文的自述里 —— verify_account 的门自述
+#: 「它证不了三次复核是否真的独立」。现在每席复核在结束时用
+#: `verify_record.py record --kind sampled --agent "<lane>" --note "<lane> CLEAN head=<sha>"`
+#: 往同一个 head 账本里写一条；这一格把「账本有没有记录」升级为「账本的
+#: 记录有没有覆盖三类活」。它仍证不了「那份报告是否真的独立」（自述），
+#: 但它证得了「三席是否真的都报过」——这正是 #3099 事故缺的那一格。
+#:
+#: 兼容：旧账本里没有 `agent` 类标记的记录照旧算「这条 head 有记录」，
+#: 只是覆盖不了三件套——所以 pilot 仓要求三席时它们会红，非 pilot 照旧顾问。
+def _ledger_lanes(repo: str, head: str, ledger_root: Path) -> set[str]:
+    """该 head 的账本记录里出现了哪几类活（`adv` / `mut` / `seam`）。
+
+    以记录的 `agent` 字段为准（复核者用 `verify_record record --agent <lane>`
+    写入）。字段缺失或名字不在三件套词表里的记录不计入 —— 「做了复核」和
+    「做了哪一类活」是两件事，后者才是三件套的判据。
+    """
+    short = repo.rsplit("/", 1)[-1]
+    path = ledger_root / f"{repo.split('/', 1)[0]}__{short}.jsonl"
+
+    if not path.is_file():
+        return set()
+
+    prefix = head[:MIN_HEAD_PREFIX]
+    lanes: set[str] = set()
+
+    for line in path.read_text(encoding = "utf-8").splitlines():
+        if not line.strip():
+            continue
+
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+
+        if not str(rec.get("head") or "").startswith(prefix):
+            continue
+
+        agent = str(rec.get("agent") or "").strip().lower()
+
+        # 前缀匹配：复核者可以写 `adv-r1` / `mut-1864` / `adversarial`
+        for lane, aliases in (("adv", ("adv", "adversarial")), ("mut", ("mut", "mutation")), ("seam", ("seam", "closeout", "接缝", "收口"))):
+            if any(agent == a or agent.startswith(a + "-") or agent.startswith(a + " ") for a in aliases):
+                lanes.add(lane)
+
+    return lanes
+
+def ledger_join(repo: str, head: str, *, ledger_root: str | Path | None = None, require_lanes: bool = False) -> tuple[list[str], str]:
     """Merge-time join of the closing record to the verify.run ledger.
 
     Returns ``(blocking_problems, advisory_note)``: pilot repos get a blocking
@@ -300,6 +348,22 @@ def ledger_join(repo: str, head: str, *, ledger_root: str | Path | None = None) 
 
     if not _ledger_has_head(repo, head, root):
         return ([f"verify ledger carries no record for head {head[:MIN_HEAD_PREFIX]} — " f"pilot repo {short} must record its closing run (verify_record.py run)"], "")
+
+    # 2026-12-17 用户裁决 B（L14616 ②）：pilot 仓 + 正文声明 lanes= 时，账本
+    # 必须覆盖三类活。「有记录」不再是收口证据 —— 三份 LANE 报告才算。
+    # 只在正文自己声明了 `lanes=` 时要求（老 c3 口径与结构豁免车道不受影响，
+    # 否则这条会把两个 pilot 仓的在飞合并全线堵死、而不是只堵不实的收口声明）。
+    if require_lanes:
+        lanes = _ledger_lanes(repo, head, root)
+
+        missing = {"adv", "mut", "seam"} - lanes
+
+        if missing:
+            return ([f"verify ledger covers only {sorted(lanes) or '[]'} for head "
+                     f"{head[:MIN_HEAD_PREFIX]} — the body declares `lanes=` (the closure "
+                     f"triple) but {', '.join(sorted(missing))} has no recorded report; each "
+                     f"reviewer records with `verify_record.py record --kind sampled "
+                     f"--agent <lane> --note \"<lane> CLEAN head=<sha>\"`"], "")
 
     return [], ""
 
@@ -2223,7 +2287,11 @@ def _gate(repo: str, pr: int, expect_head: str | None, *, allow_cjk: bool, do_me
     # run for THIS head; other repos get the advisory line. Runs after
     # check_pr so the body `head=` shape problems are the first report.
     payload_head = (data.get("head") or {}).get("sha") or ""
-    join_problems, join_advisory = ledger_join(repo, payload_head)
+    # 2026-12-17 用户裁决 B: when the body declares the closure triple (lanes=)
+    # the ledger must cover adv/mut/seam, not merely "some record for this head".
+    body_fields = _record_fields(data.get("body") or "")
+    _declares_lanes = any(token in body_fields.get("lanes", "") for token in ("adv", "mut", "seam", "1", "2", "3"))
+    join_problems, join_advisory = ledger_join(repo, payload_head, require_lanes = _declares_lanes)
 
     if join_problems:
         problems.extend(join_problems)
