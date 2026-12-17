@@ -2981,8 +2981,10 @@ class test_artifact_gate_plumbing:
         assert _gate("o/r", 1, "a" * 40, allow_cjk = False, do_merge = False, runner = diff_runner(pr, diff, files = files)) == 0
         out = capsys.readouterr().out
         assert "artifact-drift: no hikari-shaped WIT / wasm-binding change" in out
-        # The skip must SAY it judges nothing outside its reach: a tairitsu-shaped
-        # PR changing WIT must not read this as "no WIT changed" (tairitsu #265).
+        # MUT:artifact-drift-skip-reach — the skip used to print "no WIT /
+        # wasm-binding changes", which never reds whether or not it judged
+        # anything; the limit sentence is what pins that it does not claim a
+        # verdict outside its hikari-shaped reach (tairitsu #265 round-9 seam).
         assert "says nothing about WIT under any other layout" in out
 
     def test_a_matching_tree_passes(self, tmp_path, monkeypatch, capsys):
