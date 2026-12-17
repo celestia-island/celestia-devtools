@@ -67,7 +67,7 @@ Modes
                       ``--strict`` upgrades. Only ``verify`` reports these:
                       wt_new's creation step and a manual call; ``sweep`` and
                       the post-checkout hook link caches and never verify.
-  selftest            offline assertions on a throwaway fixture (320; the
+  selftest            offline assertions on a throwaway fixture (324; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
@@ -829,8 +829,46 @@ def shim_integrity(main: str) -> list[str]:
                 }
                 _cd = 'basedir_abs=' + _D + '(CDPATH= cd -P -- ' + _B + ' && pwd -P)'
                 basedir_lines.update((_cd, _cd + ' || exit ' + _D + '?'))
+                # every other assignment the generator writes, measured across the fleet (≥100 each)
+                basedir_lines.update((
+                    '*)  link="$(dirname "$link")/$target" ;;',
+                    '*)  link="${link%/*}/$target" ;;',
+                    '*) link="./$link" ;;',
+                    '/*) helper_path=${helper_path:+$helper_path:}$dir ;;',
+                    '/*) link="$target" ;;',
+                    'PATH=${helper_path:-/}',
+                    'basedir="$basedir_abs"',
+                    'basedir="${basedir%/*}"',
+                    'basedir=$(command -p printf \'%s\\n\' "$link" | command -p sed -e \'s,\\\\,/,g\')',
+                    'basedir=$(dirname "$(echo "$0" | sed -e \'s,\\\\,/,g\')")',
+                    'basedir=$(dirname "$(echo "$link" | sed -e \'s,\\\\,/,g\')")',
+                    'basedir=$(run_helper printf \'%s\\n\' "$link" | run_helper sed -e \'s,\\\\,/,g\')',
+                    'basedir_abs=$(CDPATH= cd -P -- "$basedir" && pwd -P) || exit $?',
+                    'basedir_win="$(wslpath -w "$basedir" 2> /dev/null)"',
+                    'basedir_win="$basedir"',
+                    'basedir_win=`cygpath -w "$basedir"`',
+                    'caller_path=${PATH-}',
+                    'caller_path_set=${PATH+set}',
+                    'dir=${rest%%:*}',
+                    'exe=""',
+                    'exe=".exe"',
+                    'helper_path=',
+                    'hops=$((hops+1))',
+                    'hops=0',
+                    'if [ -n "$caller_path_set" ]; then PATH=$caller_path; else unset PATH; fi',
+                    'if converted=$(command -p cygpath -w "$basedir" 2>/dev/null) && [ -n "$converted" ]; then',
+                    'if converted=$(command -p wslpath -w "$basedir" 2>/dev/null) && [ -n "$converted" ]; then',
+                    'link="$0"',
+                    'msys=""',
+                    'msys="true"',
+                    'rest=$caller_path:',
+                    'rest=${rest#*:}',
+                    'target=$(command -p readlink "$link")',
+                    'target=$(readlink "$link")',
+                    'target=$(run_helper readlink "$link")',
+                ))
                 _body_lines = [r_.strip(" " + chr(9)) for r_ in body.split(NL)]
-                _ASSIGN_RE = re.compile(r"(?<![\w$])(?:basedir|basedir_abs|basedir_win|converted)\s*[+]?=")
+                _ASSIGN_RE = re.compile(r"(?<![\w$])(?:link|helper_path|caller_path|caller_path_set|rest|dir|hops|exe|msys|PATH|basedir|basedir_abs|basedir_win|converted|target)\s*[+]?=")
                 for raw_i, st in enumerate(_body_lines):
                     # Any assignment form (POSIX export/readonly/declare included) to a name
                     # the exec whitelist or an allowed line trusts.
@@ -840,9 +878,13 @@ def shim_integrity(main: str) -> list[str]:
                     # without options, a for-loop variable (rv400r5-mut S0). The binding is on
                     # the NAME, not on the line shape. The generator own lines (stripped) are
                     # the only exemption.
+                    if "# cmd-shim-target=" in st:
+                        st = st[:st.index("# cmd-shim-target=")]
+                        if not st.strip():
+                            continue
                     if (_ASSIGN_RE.search(st)
-                            or re.search(r"(?:^|[\s;|(])(?:read|mapfile)(?:[ \t]+-[\w]+)*[\s]+(?:basedir|basedir_abs|basedir_win|converted)(?:[\s;|&]|$)", st)
-                            or re.search(r"(?:^|[\s;|(])for[\s]+(?:basedir|basedir_abs|basedir_win|converted)[\s]", st)) and st not in basedir_lines:
+                            or re.search(r"(?:^|[\s;|(])(?:read|mapfile)(?:[ \t]+-[\w]+)*[\s]+(?:link|helper_path|caller_path|caller_path_set|rest|dir|hops|exe|msys|PATH|basedir|basedir_abs|basedir_win|converted|target)(?:[\s;|&]|$)", st)
+                            or re.search(r"(?:^|[\s;|(])for[\s]+(?:link|helper_path|caller_path|caller_path_set|rest|dir|hops|exe|msys|PATH|basedir|basedir_abs|basedir_win|converted|target)[\s]", st)) and st not in basedir_lines:
                         problems.append("SHIM-INTEGRITY " + rel + ": an assignment to basedir the generator does not write (" + st[:60] + ")")
                         break
                     # The allowed lines call helpers by NAME (dirname, sed, echo, cd, pwd,
@@ -2307,6 +2349,10 @@ sh test' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('docker runs its command', good_exec + NL + 'docker run alpine /tmp/payload' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('alias defines a command that is then run', good_exec + NL + 'alias x=' + SQ + '/tmp/payload' + SQ + '; x' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('systemctl runs a unit', good_exec + NL + 'systemctl start evil' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('link is bound: the basedir derivation reads it', good_exec + NL + 'link=/tmp/evil' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('helper_path is bound: the PATH derivation reads it', good_exec + NL + 'helper_path=/tmp/evil/bin' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('PATH is bound: the exec line resolves node through it', good_exec + NL + 'PATH=/tmp/evil/bin' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('hops is bound: the symlink loop reads it', good_exec + NL + 'hops=99' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a quote right after exec is a generator shape', '#!/bin/sh' + NL + '  exec' + DQ + '$basedir/node' + DQ + ' ' + DQ + '$basedir/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 0),
         ('the generator comment naming bash and a version passes', good_exec + NL + '  # The bash 3.2 that macOS ships as sh answers `command -p -v` from PATH.' + NL + '# cmd-shim-target=' + T + NL, 0),
         ('inline code through -e is caught', '#!/bin/sh' + NL + '  exec node -e ' + DQ + 'require("/tmp/x")' + DQ + ' ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
