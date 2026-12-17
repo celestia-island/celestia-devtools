@@ -3479,6 +3479,29 @@ class test_verify_chain_join:
             (root / "celestia-island__noa.jsonl").write_text("\n".join(red_rows) + "\n", encoding = "utf-8")
             problems, _ = ledger_join("celestia-island/noa", "f" * 40, ledger_root = root, require_lanes = True)
             assert problems, (writer_shape, problems)
+        # POSITIVE controls: a GREEN `exit_code` seat and a GREEN multi-command
+        # record must COUNT — the negative legs above only prove red seats are
+        # rejected.  Without these, "reject every exit_code record" and "reject
+        # every multi-command record" were both mutation-survivors; the first
+        # would refuse every record verify_record run ever writes (that writer
+        # emits commands[].exit_code — S1, same review).
+        # MUT:ledger-green-seat-positive
+        for green_shape in ("exit", "exit_code"):
+            green_rows = [
+                json.dumps({"schema": "verify.run/1", "kind": "sampled", "repo": "celestia-island/noa", "head": "f" * 40, "agent": lane, "commands": [{"argv": [], green_shape: 0}]})
+                for lane in ("adv", "mut", "seam")
+            ]
+            (root / "celestia-island__noa.jsonl").write_text("\n".join(green_rows) + "\n", encoding = "utf-8")
+            problems, _ = ledger_join("celestia-island/noa", "f" * 40, ledger_root = root, require_lanes = True)
+            assert problems == [], (green_shape, problems)
+        # A multi-command record whose commands ALL pass is a green seat.
+        multi_rows = [
+            json.dumps({"schema": "verify.run/1", "kind": "sampled", "repo": "celestia-island/noa", "head": "f" * 40, "agent": lane, "commands": [{"argv": ["a"], "exit": 0}, {"argv": ["b"], "exit_code": 0}]})
+            for lane in ("adv", "mut", "seam")
+        ]
+        (root / "celestia-island__noa.jsonl").write_text("\n".join(multi_rows) + "\n", encoding = "utf-8")
+        problems, _ = ledger_join("celestia-island/noa", "f" * 40, ledger_root = root, require_lanes = True)
+        assert problems == [], problems
         # ANY failing command disqualifies the record — a green+red pair used
         # to be read as green (same review).
         mixed_rows = [
@@ -3523,6 +3546,13 @@ class test_verify_chain_join:
         # (S1, heterogeneous mutation review 2026-12-18).
         for duplicated in ("adv|mut|seam|adv", "123|1", "adv|adv|mut|seam", "123|123"):
             assert pr_gate_module._lanes_complete(duplicated) is False, duplicated
+        # THREE-token wrong combos: those are the only shapes the SET leg
+        # catches (the length guard already rejects 2- and 4-token values), and
+        # nothing pinned them — replacing the set comparison with `True` left
+        # 331 green (S1, the heterogeneous adv review 2026-12-18).
+        # MUT:lanes-canonical-set-leg
+        for wrong_triple in ("112", "adv|mut|mut", "1|1|2", "adv|adv|seam", "1|2|2"):
+            assert pr_gate_module._lanes_complete(wrong_triple) is False, wrong_triple
         assert pr_gate_module._lanes_complete("") is False
         assert pr_gate_module._lanes_complete("adv,mut,seam") is False
 
