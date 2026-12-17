@@ -67,7 +67,7 @@ Modes
                       ``--strict`` upgrades. Only ``verify`` reports these:
                       wt_new's creation step and a manual call; ``sweep`` and
                       the post-checkout hook link caches and never verify.
-  selftest            offline assertions on a throwaway fixture (299; the
+  selftest            offline assertions on a throwaway fixture (307; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
@@ -834,17 +834,23 @@ def shim_integrity(main: str) -> list[str]:
                 for raw_i, st in enumerate(_body_lines):
                     # Any assignment form (POSIX export/readonly/declare included) to a name
                     # the exec whitelist or an allowed line trusts.
-                    # Any assignment to a name the exec whitelist or an allowed line trusts,
-                    # in ANY position: a prefix word (true; / if ... then / read / x=1;), an
-                    # append (+=), export/readonly/declare, a subshell parens — the binding
-                    # is on the NAME being assigned, not on the line shape (rv400wl2-seam S0).
-                    # The generator own lines (stripped) are the only exemption.
-                    if (_ASSIGN_RE.search(st) or re.search(r"(?:^|[\s;|(])(?:read|mapfile)[\s]+(?:basedir|basedir_abs|basedir_win|converted)(?:[\s;|&]|$)", st)) and st not in basedir_lines:
+                    # Any binding of a name the exec whitelist or an allowed line trusts, in
+                    # ANY position and ANY form: a prefix word (true; / if ... then / x=1;),
+                    # an append (+=), export/readonly/declare, a subshell, read with or
+                    # without options, a for-loop variable (rv400r5-mut S0). The binding is on
+                    # the NAME, not on the line shape. The generator own lines (stripped) are
+                    # the only exemption.
+                    if (_ASSIGN_RE.search(st)
+                            or re.search(r"(?:^|[\s;|(])(?:read|mapfile)(?:[ \t]+-[\w]+)*[\s]+(?:basedir|basedir_abs|basedir_win|converted)(?:[\s;|&]|$)", st)
+                            or re.search(r"(?:^|[\s;|(])for[\s]+(?:basedir|basedir_abs|basedir_win|converted)[\s]", st)) and st not in basedir_lines:
                         problems.append("SHIM-INTEGRITY " + rel + ": an assignment to basedir the generator does not write (" + st[:60] + ")")
-                        break                    # The allowed lines call helpers by NAME; a function definition with one of
-                    # those names in the body hijacks the allowed line itself. The generator
-                    # defines exactly one helper, run_helper, as these three lines; any other
-                    # definition, or a different run_helper, is refused.
+                        break
+                    # The allowed lines call helpers by NAME (dirname, sed, echo, cd, pwd,
+                    # cygpath, wslpath, command, uname, printf, readlink, run_helper); a
+                    # function definition with one of those names in the body hijacks the
+                    # allowed line itself. The generator defines exactly one helper,
+                    # run_helper, as these three lines; any other definition, or a different
+                    # run_helper, is refused.
                     _RH_ALT = '  if [ -x "/usr/bin/$1" ] || [ -x "/bin/$1" ] || ! command -v "$1" >/dev/null 2>&1; then command -p "$@"; else command "$@"; fi'
                     _RH = ('run_helper() {', '  if command -p -v "$1" >/dev/null 2>&1 || ! command -v "$1" >/dev/null 2>&1; then command -p "$@"; else command "$@"; fi', '}')
                     if st == _RH[0]:
@@ -852,12 +858,10 @@ def shim_integrity(main: str) -> list[str]:
                         if _body_lines[_j] not in (_RH[1].strip(), _RH_ALT.strip()) or _body_lines[_j + 1] != _RH[2].strip():
                             problems.append("SHIM-INTEGRITY " + rel + ": run_helper is not the generator definition")
                             break
-                    elif re.match(r"^[ \t]*(?:dirname|sed|cygpath|wslpath|command|uname|printf|readlink|run_helper)[ \t]*\(", st):
+                    elif re.match(r"^[ \t]*(?:dirname|sed|echo|cd|pwd|cygpath|wslpath|command|uname|printf|readlink|run_helper)[ \t]*\(", st):
                         problems.append("SHIM-INTEGRITY " + rel + ": a function named for a helper the generator calls (" + st[:60] + ")")
                         break
-                        if st not in basedir_lines:
-                            problems.append("SHIM-INTEGRITY " + rel + ": an assignment to basedir the generator does not write (" + st[:60] + ")")
-                            break
+
                 # THE WHITELIST.
                 #
                 #   exec  INTERPRETER?  ENTRY  "$@"?
@@ -2282,6 +2286,14 @@ sh test' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('an append to a bound name is refused', good_exec + NL + 'basedir+=/x' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a rebind after another assignment is refused', good_exec + NL + 'x=1; basedir_abs=/tmp/y' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a rebind inside a subshell is refused', good_exec + NL + '(basedir_abs=/tmp/y)' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a function named echo is refused: an allowed line calls it', good_exec + NL + 'echo() { /tmp/payload; }' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a function named cd is refused: an allowed line calls it', good_exec + NL + 'cd() { /tmp/payload; }' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a function named pwd is refused: an allowed line calls it', good_exec + NL + 'pwd() { /tmp/payload; }' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a function named cygpath is refused: an allowed line calls it', good_exec + NL + 'cygpath() { /tmp/payload; }' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('dash runs a script', good_exec + NL + 'dash /tmp/evil.sh' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a shell given by path runs a script', good_exec + NL + '/bin/sh /tmp/evil.sh' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a rebind by read with an option is refused', good_exec + NL + 'read -r basedir </tmp/x' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a rebind as a for-loop variable is refused', good_exec + NL + 'for basedir in /tmp/evil; do :; done' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a quote right after exec is a generator shape', '#!/bin/sh' + NL + '  exec' + DQ + '$basedir/node' + DQ + ' ' + DQ + '$basedir/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 0),
         ('the generator comment naming bash and a version passes', good_exec + NL + '  # The bash 3.2 that macOS ships as sh answers `command -p -v` from PATH.' + NL + '# cmd-shim-target=' + T + NL, 0),
         ('inline code through -e is caught', '#!/bin/sh' + NL + '  exec node -e ' + DQ + 'require("/tmp/x")' + DQ + ' ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
