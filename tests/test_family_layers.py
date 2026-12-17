@@ -9,14 +9,14 @@ from celestia_devtools.repo.family_versions import _FAMILY_LAYERS_PATH
 
 def test_bundled_table_is_pinned():
     layers = load_family_layers()
-    assert layers["updated_at"] == "2026-12-08"
+    assert layers["updated_at"] == "2026-12-17"
     assert layers["source"].startswith("plana/.github/workflows/publish.yml")
-    assert layers["plana_published"] == {"plana": (0, 10, 0), "plana-billing": (0, 10, 0), "plana-bootloader": (0, 8, 0), "plana-build-info": (0, 10, 0), "plana-celestia-types": (0, 6, 0), "plana-config": (0, 9, 0), "plana-content-loader": (0, 10, 0), "plana-core": (0, 10, 0), "plana-custom-agent": (0, 10, 0), "plana-dev-server": (0, 10, 0), "plana-dispatch-client": (0, 3, 0), "plana-domain-agent": (0, 10, 0), "plana-domain-skills": (0, 10, 0), "plana-domain-skills-permissions": (0, 10, 0), "plana-error-landing": (0, 10, 0), "plana-i18n": (0, 10, 0), "plana-identity-relay": (0, 10, 0), "plana-infra-services": (0, 9, 0), "plana-infra-utils": (0, 10, 0), "plana-llm-provider": (0, 10, 0), "plana-macros": (0, 10, 0), "plana-prompt": (0, 10, 0), "plana-provider-catalog": (0, 10, 0), "plana-rpc-client": (0, 2, 0), "plana-rpc-server": (0, 2, 0), "plana-sibling": (0, 10, 0), "plana-state-sync": (0, 9, 0), "plana-tauri": (0, 1, 0), "plana-text": (0, 10, 0), "plana-timeline": (0, 10, 0)}
+    assert layers["plana_published"] == {"plana": (0, 11, 0), "plana-billing": (0, 11, 0), "plana-bootloader": (0, 9, 0), "plana-build-info": (0, 11, 0), "plana-celestia-types": (0, 7, 0), "plana-config": (0, 9, 0), "plana-content-loader": (0, 11, 0), "plana-core": (0, 11, 0), "plana-custom-agent": (0, 11, 0), "plana-dev-server": (0, 11, 0), "plana-dispatch-client": (0, 4, 0), "plana-domain-agent": (0, 11, 0), "plana-domain-skills": (0, 11, 0), "plana-domain-skills-permissions": (0, 11, 0), "plana-error-landing": (0, 11, 0), "plana-i18n": (0, 11, 0), "plana-identity-relay": (0, 11, 0), "plana-infra-services": (0, 10, 0), "plana-infra-utils": (0, 11, 0), "plana-llm-provider": (0, 11, 0), "plana-macros": (0, 11, 0), "plana-prompt": (0, 11, 0), "plana-provider-catalog": (0, 11, 0), "plana-rpc-client": (0, 3, 0), "plana-rpc-server": (0, 3, 0), "plana-sibling": (0, 11, 0), "plana-state-sync": (0, 10, 0), "plana-tauri": (0, 2, 0), "plana-text": (0, 11, 0), "plana-timeline": (0, 11, 0)}
     assert [entry[0] for entry in layers["rust_layers"]] == ["kirino", "plana", "hikari"]
-    assert dict((name, line) for name, line, _why in layers["rust_layers"]) == {"kirino": (0, 14, 0), "plana": (0, 10, 0), "hikari": (0, 6, 0)}
-    assert layers["rust_overrides"] == {"kirino_session": ("kirino", (0, 10, 0), layers["rust_overrides"]["kirino_session"][2]), "kirino_config": ("kirino", (0, 10, 0), layers["rust_overrides"]["kirino_config"][2])}
-    assert load_family_layers()["rust_overrides"]["kirino_session"][:2] == ("kirino", (0, 10, 0))
-    assert dict((name, line) for name, line, _why in layers["npm_layers"]) == {"@celestia-island/hikari": (0, 55, 0), "@celestia-island/kirino": (0, 9, 0), "@celestia-island/plana-types": (0, 1, 0), "@celestia-island/plana-rpc-client": (0, 1, 0)}
+    assert dict((name, line) for name, line, _why in layers["rust_layers"]) == {"kirino": (0, 14, 0), "plana": (0, 11, 0), "hikari": (0, 6, 0)}
+    assert layers["rust_overrides"] == {"kirino_config": ("kirino", (0, 10, 0), layers["rust_overrides"]["kirino_config"][2]), "kirino_crypto": ("kirino", (0, 4, 0), layers["rust_overrides"]["kirino_crypto"][2]), "kirino_envelope": ("kirino", (0, 10, 0), layers["rust_overrides"]["kirino_envelope"][2]), "kirino_session": ("kirino", (0, 11, 0), layers["rust_overrides"]["kirino_session"][2])}
+    assert load_family_layers()["rust_overrides"]["kirino_session"][:2] == ("kirino", (0, 11, 0))
+    assert dict((name, line) for name, line, _why in layers["npm_layers"]) == {"@celestia-island/hikari": (0, 55, 0), "@celestia-island/kirino": (0, 14, 0), "@celestia-island/plana-types": (0, 1, 0), "@celestia-island/plana-rpc-client": (0, 2, 0)}
     weld = {"until": "external-beta", "reason": "plana 0.1 weld ruling 2026-11-07", "lines": ("plana", "kirino_session")}
     assert layers["weld_window"] == {
         "celestia-island/arona": weld,
@@ -32,7 +32,7 @@ def test_bundled_table_is_pinned():
     }
 
 def test_module_constants_come_from_the_data_file():
-    assert PLANA_PUBLISHED["plana"] == (0, 10, 0)
+    assert PLANA_PUBLISHED["plana"] == (0, 11, 0)
 
 def test_data_file_sits_next_to_the_module():
     assert _FAMILY_LAYERS_PATH.is_file()
