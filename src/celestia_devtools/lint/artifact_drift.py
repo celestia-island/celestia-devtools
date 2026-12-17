@@ -86,6 +86,13 @@ BUILD_COMMAND = "python3 packages/wasm/build.py"
 #: package are NOT drift surface — a contract edit always touches the ``.wit``.
 RELEVANT_PATTERNS = (re.compile(r"^packages/wasm/[^/]+/wit/"), re.compile(r"^packages/vue/src/wasm/"))
 
+#: The surface the patterns above name, in prose. ONE source: the seam lane of
+#: tairitsu #265 found the skip's message could be corrupted to a wholly wrong
+#: path list with every test still green, and `test_artifact_drift.py` pins this
+#: against ``relevant_paths`` in both directions (a hikari path matches, a
+#: tairitsu-shaped one does not).
+RELEVANT_SURFACE = "packages/wasm/*/wit, packages/vue/src/wasm"
+
 _PACKAGE = re.compile(r"^package\s+(?P<id>[A-Za-z0-9][A-Za-z0-9._:-]*)(?:@(?P<version>[0-9][0-9A-Za-z.\-]*))?\s*;", re.MULTILINE)
 #: A WIT block comment and a line comment. Both are stripped before parsing: a
 #: commented-out older contract above the real one would otherwise win

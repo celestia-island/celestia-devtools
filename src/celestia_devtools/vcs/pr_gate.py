@@ -1726,7 +1726,7 @@ def artifact_drift_problems(repo: str, pr: int, *, runner = None) -> list[str]:
         # verdict on anything outside it.
         print(
             f"⏭️  {ARTIFACT_GATE_CATEGORY}: no hikari-shaped WIT / wasm-binding change "
-            f"(packages/wasm/*/wit, packages/vue/src/wasm) in #{pr} — nothing judged; "
+            f"({artifact_drift.RELEVANT_SURFACE}) in #{pr} — nothing judged; "
             "this skip says nothing about WIT under any other layout"
         )
         return []
