@@ -289,8 +289,12 @@ class test_body:
         # tokenizer rstrips `. , ; )` and the shell may wrap the field
         # (S1, heterogeneous adv review 2026-12-18: the first version of this
         # guard refused all of these).
+        # "Already whole" cases: the parse IS a complete declaration, so
+        # whatever trails it is prose that may name a lane
+        # (`lanes=123（见adv复核）`) — refusing those was the false positive.
+        # MUT:truncation-guard-already-whole
         for legit in ("lanes=123.", "(lanes=adv|mut|seam)", "lanes=123（见 #1234）",
-                      "lanes=mut（delta）"):
+                      "lanes=mut（delta）", "lanes=123（见adv复核）", "lanes=123；见adv"):
             clean = body_problems(f"verify: rounds=2 clean=2 S0=0 S1=0 S2=0 S3=1 gates=3 {legit} head=aaaaaaaaaaaaa")
             assert clean == [], (legit, clean)
         # The key may carry spaces (`key[ \t]*=[ \t]*value` is the tokenizer's

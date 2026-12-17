@@ -1222,7 +1222,12 @@ def body_problems(body: str) -> list[str]:
 
         tail = residue[residue.find(parsed) + len(parsed):] if parsed in residue else residue
 
-        names_a_seat = (
+        # A COMPLETE declaration is already doing its job — whatever trails it
+        # is prose (`lanes=123（见adv复核）`).  The silent downgrade only
+        # matters when the parse produced a narrower reading.
+        already_whole = _lanes_complete(parsed) if sep_key == "lanes" else (parsed.count("/") >= 2)
+
+        names_a_seat = (not already_whole) and (
             re.search(r"(?i)(?<![a-z0-9])(adv|mut|seam)(?![a-z0-9])", tail) is not None
             if sep_key == "lanes"
             else ("/" in tail)
@@ -1235,7 +1240,7 @@ def body_problems(body: str) -> list[str]:
     # same split.  The predicate is deliberately NARROW — only the moment right
     # after the `lanes=` value — because a bare-word test over the whole record
     # refused legitimate prose (`… lanes=mut head=… adv rv408` — S2, adv review).
-    lane_after = re.search(r"(?i)\blanes=[^\s`（(，;]+\s+\|?\s*(adv|mut|seam)(?![a-z0-9])", raw)
+    lane_after = re.search(r"(?i)\blanes[ \t]*=[ \t]*[^\s`（(，;]+\s+\|?\s*(adv|mut|seam)(?![a-z0-9])", raw)
 
     if "lanes" in fields and lane_after:
         problems.append("verify record splits the lanes value with whitespace — the tokenizer treats whitespace as a field separator, so only the first lane is read (join them with `|` and no spaces, e.g. `lanes=adv|mut|seam`)")
