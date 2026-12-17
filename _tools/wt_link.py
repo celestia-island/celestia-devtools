@@ -67,7 +67,7 @@ Modes
                       ``--strict`` upgrades. Only ``verify`` reports these:
                       wt_new's creation step and a manual call; ``sweep`` and
                       the post-checkout hook link caches and never verify.
-  selftest            offline assertions on a throwaway fixture (340; the
+  selftest            offline assertions on a throwaway fixture (343; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
@@ -870,7 +870,7 @@ def shim_integrity(main: str) -> list[str]:
                 # NODE_PATH carries machine paths, so the generator two lines are matched by shape
                 _NODE_PATH_SHAPE = r"export NODE_PATH=[^;|&`(){]*"
                 _body_lines = [r_.strip(" " + chr(9)) for r_ in body.split(NL)]
-                _BOUND = "link|helper_path|caller_path|caller_path_set|rest|dir|hops|exe|msys|PATH|NODE_PATH|PS4|basedir|basedir_abs|basedir_win|converted|target"
+                _BOUND = "link|helper_path|caller_path|caller_path_set|rest|dir|hops|exe|msys|PATH|NODE_PATH|PS4|IFS|CDPATH|basedir|basedir_abs|basedir_win|converted|target"
                 _ASSIGN_RE = re.compile(r"(?<![\w$])(?:" + _BOUND + r")\s*[+]?=")
                 # The generator writes quoted values (basedir="..."), so an allowed line is
                 # exempt in both its raw and its quote-stripped reading; every binding form
@@ -886,7 +886,8 @@ def shim_integrity(main: str) -> list[str]:
                             or re.search(r"(?:^|[\s;|(])(?:read|mapfile)(?:[ \t]+-\w+(?:[ \t]+\w+)?)*[\s]+(?:" + _BOUND + r")(?:[\s;|&]|$)", t)
                             or re.search(r"(?:^|[\s;|(])(?:for|select)[\s]+(?:" + _BOUND + r")[\s]", t)
                             or re.search(r"(?:^|[\s;|(])(?:declare|typeset|local|export)[ \t]+-(?:n[a-z]*[ \t]+)*\w+[ \t]*=[ \t]*(?:" + _BOUND + r")\b", t)
-                            or re.search(r"(?:^|[\s;|(])(?:" + _BOUND + r")\[[^\]]*\][ \t]*[+]?=", t))
+                            or re.search(r"(?:^|[\s;|(])(?:" + _BOUND + r")\[[^\]]*\][ \t]*[+]?=", t)
+                            or re.search(r"(?:^|[\s;|(])coproc[ \t]+(?:" + _BOUND + r")\b", t))
 
                 for raw_i, st in enumerate(_body_lines):
                     # The binding is on the NAME, not on the line shape: any position and any
@@ -2385,6 +2386,9 @@ sh test' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('PS4 is bound: it runs its substitution once xtrace is on', good_exec + NL + 'PS4=' + SQ + '$(touch /tmp/v)' + SQ + '; set -x' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a function named [ is refused', good_exec + NL + 'function [ { :; }' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a function with its body on the next line is refused', good_exec + NL + 'function dirname' + NL + '{ :; }' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('coproc named for a bound name is refused', good_exec + NL + 'coproc basedir_abs { :; }' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('IFS is bound', good_exec + NL + 'IFS=/' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('CDPATH is bound', good_exec + NL + 'CDPATH=/tmp/x' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a quote right after exec is a generator shape', '#!/bin/sh' + NL + '  exec' + DQ + '$basedir/node' + DQ + ' ' + DQ + '$basedir/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 0),
         ('the generator comment naming bash and a version passes', good_exec + NL + '  # The bash 3.2 that macOS ships as sh answers `command -p -v` from PATH.' + NL + '# cmd-shim-target=' + T + NL, 0),
         ('inline code through -e is caught', '#!/bin/sh' + NL + '  exec node -e ' + DQ + 'require("/tmp/x")' + DQ + ' ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
