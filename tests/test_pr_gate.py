@@ -212,20 +212,39 @@ class test_body:
 
     def test_lanes_triple_accepted_and_incomplete_or_dirty_refused(self):
         # 2026-12-17 user ruling B: the closure triple (lanes=123 or
-        # adv,mut,seam) replaces the c3 floor. It never accepts a record without
+        # adv|mut|seam) replaces the c3 floor. It never accepts a record without
         # gate evidence or with an unfixed blocker; a single lane name is a
         # delta record and passes.
         # MUT:lanes-triple-requires-gates-and-clean
         ok = body_problems("verify: rounds=2 clean=2 S0=0 S1=0 S2=0 S3=1 gates=3 lanes=123 head=aaaaaaaaaaaaa")
         assert ok == [], ok
-        named = body_problems("verify: rounds=2 clean=2 S0=0 S1=0 S2=0 S3=1 gates=3 lanes=adv,mut,seam head=aaaaaaaaaaaaa")
+        named = body_problems("verify: rounds=2 clean=2 S0=0 S1=0 S2=0 S3=1 gates=3 lanes=adv|mut|seam head=aaaaaaaaaaaaa")
         assert named == [], named
         nogates = body_problems("verify: rounds=2 clean=2 S0=0 S1=0 S2=0 S3=1 gates=0 lanes=123 head=aaaaaaaaaaaaa")
         assert any("gates=0" in p for p in nogates), nogates
         dirty = body_problems("verify: rounds=2 clean=2 S0=0 S1=1 S2=0 S3=1 gates=3 lanes=123 head=aaaaaaaaaaaaa")
         assert any("unfixed blockers" in p for p in dirty), dirty
+        # Same policy for the NAMED spelling — the triple path must fire there
+        # too, not only for the digit shorthand.  Before this leg the named
+        # case was a no-op (the tokenizer read `adv,mut,seam` as `adv`, and
+        # with gates=3/S1=0 both the delta and the triple path are green —
+        # asserting `named == []` proved nothing). S1, both adv and mutation
+        # reviews 2026-12-17.
+        named_nogates = body_problems("verify: rounds=2 clean=2 S0=0 S1=0 S2=0 S3=1 gates=0 lanes=adv|mut|seam head=aaaaaaaaaaaaa")
+        assert any("gates=0" in p for p in named_nogates), named_nogates
+        named_dirty = body_problems("verify: rounds=2 clean=2 S0=0 S1=1 S2=0 S3=1 gates=3 lanes=adv|mut|seam head=aaaaaaaaaaaaa")
+        assert any("unfixed blockers" in p for p in named_dirty), named_dirty
+        # Comma is the FIELD separator: a comma inside the value truncates it,
+        # which would turn a triple into a delta silently. Refused by name.
+        comma = body_problems("verify: rounds=2 clean=2 S0=0 S1=0 S2=0 S3=1 gates=0 lanes=adv,mut,seam head=aaaaaaaaaaaaa")
+        assert any("uses a comma" in p for p in comma), comma
         delta = body_problems("verify: rounds=1 clean=1 S0=0 S1=0 S2=0 S3=0 gates=1 lanes=mut")
         assert delta == [], delta
+        # A delta is judged by the lanes policy alone: it never falls through
+        # to the structural exemption (the authority returns from its lanes
+        # branch without those clauses — S2, seam review 2026-12-17).
+        delta_nogates = body_problems("verify: rounds=1 clean=0 S0=0 S1=0 S2=0 S3=0 gates=0 lanes=mut")
+        assert delta_nogates == [], delta_nogates
 
     def test_lanes_incomplete_and_unknown_refused(self):
         # Negative controls: an incomplete digit set and an unknown lane name
@@ -249,6 +268,12 @@ class test_body:
         assert any("one provider family" in p for p in same), same
         malformed = body_problems("verify: rounds=2 clean=2 S0=0 S1=0 S2=0 S3=1 gates=3 lanes=123 head=aaaaaaaaaaaaa models=oops")
         assert any("invalid entry" in p for p in malformed), malformed
+        # Parity with the authority (seam review 2026-12-17): models= on an old
+        # c3 record is NOT judged by the lanes policy on either side — the
+        # mirror used to refuse it while the scanner passed it.
+        old_c3 = body_problems("verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=0 gates=2 head=aaaaaaaaaaaaa c3=3 models=celestia/glm-5.3-flash")
+        assert old_c3 == [], old_c3
+
 
     def test_actual_over_cap_accepted_without_hardcap(self):
         # 2026-12-04: no upper cap on actual — the over-cap/hardcap
@@ -465,6 +490,28 @@ class test_merge_path:
         runner = _FakeRunner([(200, self._pr())])
         assert _gate("o/r", 1, "a" * 40, allow_cjk = False, do_merge = False, runner = runner) == 0
         assert "gate passed" in capsys.readouterr().out
+
+    def _lanes_pr(self, lanes: str):
+        body = GOOD_BODY + f"verify: rounds=2 clean=2 s0=0 s1=0 s2=0 s3=1 gates=3 lanes={lanes} head=" + ("a" * 40) + "\n"
+        return {"state": "open", "mergeable": True, "title": GOOD_TITLE, "body": body, "head": {"sha": "a" * 40}, "base": {"ref": "master"}}
+
+    def test_gate_demands_three_reports_only_for_a_complete_triple(self, tmp_path, monkeypatch, capsys):
+        # Wiring test for the `_declares_lanes` line in _gate (S1, adv + seam
+        # reviews 2026-12-17: a constant True or a constant False both left the
+        # suite green).  A delta (`lanes=mut`) must NOT be sent to
+        # require_lanes; a complete triple must.
+        # MUT:require-lanes-wiring
+        monkeypatch.setattr(pr_gate_module, "pilot_repos", lambda: {"r"})
+        root = tmp_path / "ledger"
+        root.mkdir()
+        (root / "o__r.jsonl").write_text(json.dumps({"schema": "verify.run/1", "kind": "sampled", "repo": "o/r", "head": "a" * 40, "agent": "mut", "commands": [{"argv": [], "exit": 0}]}) + "\n", encoding = "utf-8")
+        monkeypatch.setattr(pr_gate_module, "VERIFY_LEDGER_ROOT", root)
+        # delta: only the mutation seat reported — the join must be satisfied.
+        runner = _FakeRunner([(200, self._lanes_pr("mut"))])
+        assert _gate("o/r", 1, "a" * 40, allow_cjk = False, do_merge = False, runner = runner) == 0, capsys.readouterr().out
+        # triple: the same one report is NOT enough.
+        runner = _FakeRunner([(200, self._lanes_pr("123"))])
+        assert _gate("o/r", 1, "a" * 40, allow_cjk = False, do_merge = False, runner = runner) == 1, capsys.readouterr().out
 
     def test_merge_subject_match_is_rc0(self, capsys):
         runner = _FakeRunner([(200, self._pr()), (200, {"merged": True, "sha": "c" * 40}), (200, {"commit": {"message": f"{GOOD_TITLE} (#1)\n\nbody"}})])
@@ -3308,6 +3355,41 @@ class test_verify_chain_join:
         monkeypatch.setattr(pr_gate_module, "pilot_repos", lambda: {"noa"})
         problems, advisory = ledger_join("celestia-island/hikari", "f" * 40, ledger_root = tmp_path / "missing")
         assert (problems == []) and ("advisory" in advisory)
+
+    def test_ledger_lane_matching_finds_the_team_names(self, tmp_path, monkeypatch):
+        # The seat names the team actually uses put the lane LAST
+        # (`rv408-adv`) or split it with _ / space (S2 + surviving mutation,
+        # 2026-12-17: deleting the whole prefix branch left 326 tests green).
+        # MUT:ledger-lane-name-matching
+        monkeypatch.setattr(pr_gate_module, "pilot_repos", lambda: {"noa"})
+        root = tmp_path / "ledger"
+        root.mkdir()
+        rows = [
+            json.dumps({"schema": "verify.run/1", "kind": "sampled", "repo": "celestia-island/noa", "head": "f" * 40, "agent": "rv408-adv", "commands": [{"argv": [], "exit": 0}]}),
+            json.dumps({"schema": "verify.run/1", "kind": "sampled", "repo": "celestia-island/noa", "head": "f" * 40, "agent": "mut_1864", "commands": [{"argv": [], "exit": 0}]}),
+            json.dumps({"schema": "verify.run/1", "kind": "sampled", "repo": "celestia-island/noa", "head": "f" * 40, "agent": "seam: round 3", "commands": [{"argv": [], "exit": 0}]}),
+        ]
+        (root / "celestia-island__noa.jsonl").write_text("\n".join(rows) + "\n", encoding = "utf-8")
+        problems, _ = ledger_join("celestia-island/noa", "f" * 40, ledger_root = root, require_lanes = True)
+        assert problems == [], problems
+        # Negative control: a lane-less agent must NOT count.
+        rows[0] = json.dumps({"schema": "verify.run/1", "kind": "sampled", "repo": "celestia-island/noa", "head": "f" * 40, "agent": "t", "commands": [{"argv": [], "exit": 0}]})
+        (root / "celestia-island__noa.jsonl").write_text("\n".join(rows) + "\n", encoding = "utf-8")
+        problems, _ = ledger_join("celestia-island/noa", "f" * 40, ledger_root = root, require_lanes = True)
+        assert problems and "adv" in problems[0], problems
+
+    def test_declares_lanes_only_fires_for_a_complete_declaration(self):
+        # `_gate` must ask for the three reports only when the body declares a
+        # *complete* triple: a delta (`lanes=mut`) is a narrower statement and
+        # passing it to require_lanes blocked legitimate merges on pilot repos
+        # (S1, adv + seam reviews 2026-12-17).  The wiring was untested — both
+        # a constant True and a constant False left the suite green.
+        # MUT:require-lanes-wiring
+        assert pr_gate_module._lanes_complete("123") is True
+        assert pr_gate_module._lanes_complete("adv|mut|seam") is True
+        assert pr_gate_module._lanes_complete("mut") is False
+        assert pr_gate_module._lanes_complete("") is False
+        assert pr_gate_module._lanes_complete("adv,mut,seam") is False
 
     def test_pilot_missing_ledger_root_is_loud_not_silent(self, tmp_path, monkeypatch):
         monkeypatch.setattr(pr_gate_module, "pilot_repos", lambda: {"noa"})

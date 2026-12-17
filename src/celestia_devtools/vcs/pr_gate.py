@@ -272,6 +272,53 @@ def _ledger_has_head(repo: str, head: str, ledger_root: Path) -> bool:
 #:
 #: 兼容：旧账本里没有 `agent` 类标记的记录照旧算「这条 head 有记录」，
 #: 只是覆盖不了三件套——所以 pilot 仓要求三席时它们会红，非 pilot 照旧顾问。
+#: The three closure lanes, in the numeric shorthand the record uses.
+LANE_NAMES = {"adv": "adv", "mut": "mut", "seam": "seam", "1": "adv", "2": "mut", "3": "seam"}
+
+
+def _lane_tokens(value: str) -> list[str]:
+    """Split a `lanes=` value into tokens. Digits split per character.
+
+    There is exactly ONE tokenizer for the field: the shape check, the policy
+    check and `_declares_lanes` all read it (2026-12-17 mutation review: the
+    three used to re-split the raw string slightly differently, and
+    `adv,mut,seam` — which the tokenizer truncates to `adv` — silently became
+    a delta on one path and a triple on another).
+    """
+    out: list[str] = []
+
+    for tok in re.split(r"[|/+ ]+", value):
+        if tok:
+            out.extend(list(tok) if tok.isdigit() else [tok])
+
+    return out
+
+
+def _lane_sets(tokens: list[str]) -> tuple[set[str], set[str]]:
+    """`(digits, names)` — lower-cased names, so `lanes=ADV` reads like `adv`."""
+    digits = {t for t in tokens if t.isdigit()}
+    named = {t.lower() for t in tokens if not t.isdigit()}
+
+    return digits, named
+
+
+def _lanes_complete(value: str) -> bool:
+    """True = the value names all three kinds; False = a delta; never a guess.
+
+    A value that does not parse into known lanes returns False — the shape
+    check refuses it separately, and this predicate must not turn a typo into
+    a closure claim.
+    """
+    tokens = _lane_tokens(value)
+
+    if not tokens:
+        return False
+
+    digits, named = _lane_sets(tokens)
+
+    return (digits == {"1", "2", "3"}) or (named == {"adv", "mut", "seam"})
+
+
 def _ledger_lanes(repo: str, head: str, ledger_root: Path) -> set[str]:
     """该 head 的账本记录里出现了哪几类活（`adv` / `mut` / `seam`）。
 
@@ -294,7 +341,10 @@ def _ledger_lanes(repo: str, head: str, ledger_root: Path) -> set[str]:
 
         try:
             rec = json.loads(line)
-        except ValueError:
+        except (ValueError, AttributeError):
+            # A JSON scalar / array line parses but has no .get — the old
+            # `_ledger_has_head` has the same blind spot (not introduced here),
+            # but a crash in the merge chain is worse than a skipped line.
             continue
 
         if not str(rec.get("head") or "").startswith(prefix):
@@ -302,9 +352,16 @@ def _ledger_lanes(repo: str, head: str, ledger_root: Path) -> set[str]:
 
         agent = str(rec.get("agent") or "").strip().lower()
 
-        # 前缀匹配：复核者可以写 `adv-r1` / `mut-1864` / `adversarial`
-        for lane, aliases in (("adv", ("adv", "adversarial")), ("mut", ("mut", "mutation")), ("seam", ("seam", "closeout", "接缝", "收口"))):
-            if any(agent == a or agent.startswith(a + "-") or agent.startswith(a + " ") for a in aliases):
+        # Any token boundary counts: reviewers name their seat `rv408-adv`,
+        # `adv-r1`, `mut-1864`, `seam_r1`, `seam: round 3` … and the team's
+        # own names put the lane LAST (`rv408-adv` did not match a prefix
+        # test; S2, adv review 2026-12-17).  Word-boundary search instead of
+        # prefix matching, one alias table for all spellings.
+        for lane, aliases in (
+                ("adv", ("adv", "adversarial")),
+                ("mut", ("mut", "mutation", "变异")),
+                ("seam", ("seam", "closeout", "接缝", "收口"))):
+            if any(re.search(rf"(?<![a-z0-9]){re.escape(a)}(?![a-z0-9])", agent) for a in aliases):
                 lanes.add(lane)
 
     return lanes
@@ -349,10 +406,14 @@ def ledger_join(repo: str, head: str, *, ledger_root: str | Path | None = None, 
     if not _ledger_has_head(repo, head, root):
         return ([f"verify ledger carries no record for head {head[:MIN_HEAD_PREFIX]} — " f"pilot repo {short} must record its closing run (verify_record.py run)"], "")
 
-    # 2026-12-17 用户裁决 B（L14616 ②）：pilot 仓 + 正文声明 lanes= 时，账本
-    # 必须覆盖三类活。「有记录」不再是收口证据 —— 三份 LANE 报告才算。
-    # 只在正文自己声明了 `lanes=` 时要求（老 c3 口径与结构豁免车道不受影响，
-    # 否则这条会把两个 pilot 仓的在飞合并全线堵死、而不是只堵不实的收口声明）。
+    # 2026-12-17 用户裁决 B（L14616 ②）：pilot 仓 + 正文**声明三件套**时，账本
+    # 必须覆盖三席。「有记录」不再是收口证据 —— 三份 LANE 报告才算。
+    #
+    # deltas are explicit: only a *complete* lanes declaration (`123` /
+    # `adv|mut|seam`) turns this on.  A delta record (`lanes=mut`) is a
+    # legitimate narrower statement and must not be forced to produce three
+    # reports — the old substring test made `lanes=mut` require all three
+    # (S1, both adv and seam reviews 2026-12-17).
     if require_lanes:
         lanes = _ledger_lanes(repo, head, root)
 
@@ -360,10 +421,12 @@ def ledger_join(repo: str, head: str, *, ledger_root: str | Path | None = None, 
 
         if missing:
             return ([f"verify ledger covers only {sorted(lanes) or '[]'} for head "
-                     f"{head[:MIN_HEAD_PREFIX]} — the body declares `lanes=` (the closure "
-                     f"triple) but {', '.join(sorted(missing))} has no recorded report; each "
-                     f"reviewer records with `verify_record.py record --kind sampled "
-                     f"--agent <lane> --note \"<lane> CLEAN head=<sha>\"`"], "")
+                     f"{head[:MIN_HEAD_PREFIX]} — the body declares the closure triple "
+                     f"(`lanes=123`/`adv|mut|seam`) but {', '.join(sorted(missing))} "
+                     f"has no recorded report; each reviewer records with "
+                     f"`verify_record.py record --repo <owner>/<name> --head <sha> "
+                     f"--kind sampled --exit 0 --agent <lane>` (`--note` is not a "
+                     f"flag of that subcommand — put the lane in `--agent`)"], "")
 
     return [], ""
 
@@ -1070,28 +1133,27 @@ def body_problems(body: str) -> list[str]:
     # 2026-12-17 收口三件套 (user ruling B): `lanes=` is the closure declaration
     # that replaces the c3 floor; `models=` records the T2 heterogeneity.  This
     # mirror only shape-checks them — the authority (`verify_account.py`) owns the
-    # policy and this file must never accept a record the scanner reds.
-    # Digits split per character (`123` = 1/2/3) because the token splitter eats
-    # commas (a field separator), so the digit string is the natural writing.
+    # A value the tokenizer truncated is worse than a value it refused: the
+    # record would read as a *delta* (`lanes=adv` out of `adv,mut,seam`) and
+    # the triple policy would never fire.  Comma is the field separator, so a
+    # comma inside `lanes=` / `models=` is refused by name instead of silently
+    # losing everything after the first token (S1, mutation review 2026-12-17).
+    for sep_key in ("lanes", "models"):
+        if re.search(rf"\b{sep_key}=[^\s`*（(，,；;。+]*,[^\s`*（(，,；;。+]*", raw):
+            problems.append(f"verify record {sep_key}= uses a comma — the record tokenizer treats a comma as a field separator, so everything after the first value is silently dropped (write `lanes=123` / `lanes=adv|mut|seam`, models with `|`)")
+
     if "lanes" in fields:
-        lane_tokens: list[str] = []
-
-        for tok in re.split(r"[,/+ ]+", fields["lanes"]):
-            if tok:
-                lane_tokens.extend(list(tok) if tok.isdigit() else [tok])
-
+        lane_tokens = _lane_tokens(fields["lanes"])
         known_lanes = {"adv", "mut", "seam", "1", "2", "3"}
-        bad = [t for t in lane_tokens if t not in known_lanes]
+        bad = [t for t in lane_tokens if t.lower() not in known_lanes]
 
         if (not lane_tokens) or bad:
             problems.append(f"verify record lanes={fields['lanes']!r} names unknown lane(s) {bad or '(empty)'}")
         else:
-            digits = {t for t in lane_tokens if t.isdigit()}
-            named = {t for t in lane_tokens if not t.isdigit()}
-            complete = (digits == {"1", "2", "3"}) or (named == {"adv", "mut", "seam"})
+            digits, _named = _lane_sets(lane_tokens)
 
-            if digits and (not complete):
-                problems.append(f"verify record lanes={fields['lanes']!r} is not one lane of each kind (write 123 or adv,mut,seam for the triple, or a single lane name for a delta)")
+            if digits and (not _lanes_complete(fields["lanes"])):
+                problems.append(f"verify record lanes={fields['lanes']!r} is not one lane of each kind (write 123 or adv|mut|seam for the triple, or a single lane name for a delta)")
 
     if "models" in fields:
         # Separator is `|` only: the token splitter eats commas, so
@@ -1103,27 +1165,34 @@ def body_problems(body: str) -> list[str]:
             problems.append(f"verify record models={fields['models']!r} has an invalid entry {bad or '(empty)'} (each must be provider/model, separated by |)")
 
     # 2026-12-17 收口三件套策略（mirror of verify_account._lane_policy）:
-    # `lanes=123` (or adv,mut,seam) is the closure declaration and requires
+    # `lanes=123` (or adv|mut|seam) is the closure declaration and requires
     # gate evidence + a clean record; a single lane name is a delta record.
-    if "lanes" in fields:
-        named_tokens = {t for t in re.split(r"[,/+ ]+", fields["lanes"]) if t and not t.isdigit()}
-        digit_tokens = {d for t in re.split(r"[,/+ ]+", fields["lanes"]) if t for d in (list(t) if t.isdigit() else [])}
-        complete = (digit_tokens == {"1", "2", "3"}) or (named_tokens == {"adv", "mut", "seam"})
+    if "lanes" in fields and _lanes_complete(fields["lanes"]):
+        if numbers.get("gates", 0) < 1:
+            problems.append(f"verify record lanes={fields['lanes']!r} but gates=0 (the triple needs green gates on the frozen SHA)")
 
-        if complete:
-            if numbers.get("gates", 0) < 1:
-                problems.append(f"verify record lanes={fields['lanes']!r} but gates=0 (the triple needs green gates on the frozen SHA)")
+        if (numbers.get("s0", 1) != 0) or (numbers.get("s1", 1) != 0):
+            problems.append(f"verify record lanes={fields['lanes']!r} with S0={numbers.get('s0', 0)} S1={numbers.get('s1', 0)} (unfixed blockers cannot declare closure)")
 
-            if (numbers.get("s0", 1) != 0) or (numbers.get("s1", 1) != 0):
-                problems.append(f"verify record lanes={fields['lanes']!r} with S0={numbers.get('s0', 0)} S1={numbers.get('s1', 0)} (unfixed blockers cannot declare closure)")
+        # T2 heterogeneity lives INSIDE the closure-triple branch: the
+        # authority reaches it only through `_lane_policy` (a lanes record),
+        # so judging it unconditionally here refused valid old c3 records
+        # that carried models= (S2, adv + seam reviews 2026-12-17).
+        if "models" in fields:
+            families = {m.split("/", 1)[0].lower() for m in re.split(r"[| ]+", fields["models"]) if m}
 
-    if "models" in fields:
-        families = {m.split("/", 1)[0] for m in re.split(r"[| ]+", fields["models"]) if m}
-
-        if len(families) < 2:
-            problems.append(f"verify record models={fields['models']!r} names only one provider family (T2 heterogeneity needs >=2)")
+            if len(families) < 2:
+                problems.append(f"verify record models={fields['models']!r} names only one provider family (T2 heterogeneity needs >=2)")
 
     if problems:
+        return problems
+
+    # A lanes record never falls through to the structural exemption: the
+    # authority returns from its lanes branch without those extra clauses,
+    # so a delta record with clean=0 was RED here and GREEN there (S2, seam
+    # review 2026-12-17). Same verdict both sides: lanes present = judged by
+    # the lanes policy alone.
+    if "lanes" in fields:
         return problems
 
     if "c3" not in fields:
@@ -2289,8 +2358,13 @@ def _gate(repo: str, pr: int, expect_head: str | None, *, allow_cjk: bool, do_me
     payload_head = (data.get("head") or {}).get("sha") or ""
     # 2026-12-17 用户裁决 B: when the body declares the closure triple (lanes=)
     # the ledger must cover adv/mut/seam, not merely "some record for this head".
+    # 2026-12-17 用户裁决 B: when the body declares the closure triple (a
+    # *complete* lanes=) the ledger must cover adv/mut/seam, not merely "some
+    # record for this head".  Completeness is decided by the same predicate
+    # the record parser uses — a delta (`lanes=mut`) is a legitimate narrower
+    # statement and must not demand three reports (S1, adv/seam reviews).
     body_fields = _record_fields(data.get("body") or "")
-    _declares_lanes = any(token in body_fields.get("lanes", "") for token in ("adv", "mut", "seam", "1", "2", "3"))
+    _declares_lanes = _lanes_complete(body_fields.get("lanes", ""))
     join_problems, join_advisory = ledger_join(repo, payload_head, require_lanes = _declares_lanes)
 
     if join_problems:
