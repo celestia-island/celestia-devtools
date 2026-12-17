@@ -364,17 +364,31 @@ def _ledger_lanes(repo: str, head: str, ledger_root: Path) -> set[str]:
         if not str(rec.get("head") or "").startswith(prefix):
             continue
 
-        # A record whose recorded run FAILED (exit != 0) is not a green
-        # report: counting it lets a red seat satisfy the triple (S2, seam
-        # review 2026-12-18).  `exit` is the value `verify_record record`
-        # writes (see _tools/verify_record.py); a record that carries none is
-        # not judged here (back-compat with hand-written records).
+        # A record whose recorded run FAILED is not a green seat: counting it
+        # lets a red seat satisfy the triple.  TWO writer shapes exist in the
+        # ledger — `verify_record record` writes `commands[].exit` and
+        # `verify_record run` writes `commands[].exit_code` (see
+        # _tools/verify_record.py) — so reading only one left the other path's
+        # red seats counted as green (S1, seam review 2026-12-18).
+        #
+        # ANY failing command disqualifies the record: `all(...)` used to turn
+        # [exit 0, exit 1] into a green seat (same review).
         commands = rec.get("commands")
 
         if isinstance(commands, list):
-            exits = [c.get("exit") for c in commands if isinstance(c, dict)]
+            exits = []
 
-            if exits and all(isinstance(e, int) and (e != 0) for e in exits):
+            for command in commands:
+                if not isinstance(command, dict):
+                    continue
+
+                for key in ("exit", "exit_code"):
+                    value = command.get(key)
+
+                    if isinstance(value, int):
+                        exits.append(value)
+
+            if any(e != 0 for e in exits):
                 continue
 
         agent = str(rec.get("agent") or "").strip().lower()

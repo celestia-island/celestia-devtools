@@ -254,6 +254,18 @@ class test_body:
         for spelling in ("Lanes=adv,mut,seam", "lanes=adv+mut+seam", "lanes=adv，mut，seam", "lanes=adv mut seam"):
             dirty_upper = body_problems(f"verify: rounds=2 clean=2 S0=0 S1=1 S2=0 S3=1 gates=0 {spelling} head=aaaaaaaaaaaaa")
             assert dirty_upper, spelling
+        # Duplicates / two seats are refused at the body level too: the
+        # triple is "exactly one of each", and a reader must not guess which
+        # spelling was meant (S2, seam review 2026-12-18).
+        # MUT:lanes-exact-triple-or-one-seat
+        for shape in ("lanes=adv|mut|seam|adv", "lanes=123|1", "lanes=adv|mut"):
+            bad_shape = body_problems(f"verify: rounds=2 clean=2 S0=0 S1=0 S2=0 S3=1 gates=3 {shape} head=aaaaaaaaaaaaa")
+            assert any("one lane of each kind" in p for p in bad_shape), (shape, bad_shape)
+        # Three green reports cannot be declared with clean=0 — the comment
+        # said so before the check existed (S2, seam review 2026-12-18).
+        # MUT:lanes-triple-needs-a-clean-round
+        no_clean = body_problems("verify: rounds=2 clean=0 S0=0 S1=0 S2=0 S3=1 gates=3 lanes=123 head=aaaaaaaaaaaaa")
+        assert any("clean=0" in p for p in no_clean), no_clean
 
     def test_every_value_class_separator_truncates_by_name(self):
         # The guard is GENERIC (raw segment vs parsed value), not an
@@ -3416,6 +3428,27 @@ class test_verify_chain_join:
         (root / "celestia-island__noa.jsonl").write_text(json.dumps({"schema": "verify.run/1", "kind": "sampled", "repo": "celestia-island/noa", "head": "f" * 40, "agent": "t", "commands": [{"argv": [], "exit": 0}]}) + "\n" + "\n".join(rows_other) + "\n", encoding = "utf-8")
         problems, _ = ledger_join("celestia-island/noa", "f" * 40, ledger_root = root, require_lanes = True)
         assert problems, problems
+        # A record whose recorded run FAILED is not a green seat (S1, the
+        # heterogeneous mutation review 2026-12-18: deleting the exit filter
+        # left 331 tests green).
+        # MUT:ledger-red-seat-not-counted
+        for writer_shape in ("exit", "exit_code"):
+            red_rows = [
+                json.dumps({"schema": "verify.run/1", "kind": "sampled", "repo": "celestia-island/noa", "head": "f" * 40, "agent": lane, "commands": [{"argv": [], writer_shape: 1}]})
+                for lane in ("adv", "mut", "seam")
+            ]
+            (root / "celestia-island__noa.jsonl").write_text("\n".join(red_rows) + "\n", encoding = "utf-8")
+            problems, _ = ledger_join("celestia-island/noa", "f" * 40, ledger_root = root, require_lanes = True)
+            assert problems, (writer_shape, problems)
+        # ANY failing command disqualifies the record — a green+red pair used
+        # to be read as green (same review).
+        mixed_rows = [
+            json.dumps({"schema": "verify.run/1", "kind": "sampled", "repo": "celestia-island/noa", "head": "f" * 40, "agent": lane, "commands": [{"argv": [], "exit": 0}, {"argv": [], "exit": 1}]})
+            for lane in ("adv", "mut", "seam")
+        ]
+        (root / "celestia-island__noa.jsonl").write_text("\n".join(mixed_rows) + "\n", encoding = "utf-8")
+        problems, _ = ledger_join("celestia-island/noa", "f" * 40, ledger_root = root, require_lanes = True)
+        assert problems, problems
         # Negative control: a lane-less agent must NOT count.
         rows[0] = json.dumps({"schema": "verify.run/1", "kind": "sampled", "repo": "celestia-island/noa", "head": "f" * 40, "agent": "t", "commands": [{"argv": [], "exit": 0}]})
         (root / "celestia-island__noa.jsonl").write_text("\n".join(rows) + "\n", encoding = "utf-8")
@@ -3446,6 +3479,11 @@ class test_verify_chain_join:
         assert pr_gate_module._lanes_complete("123") is True
         assert pr_gate_module._lanes_complete("adv|mut|seam") is True
         assert pr_gate_module._lanes_complete("mut") is False
+        # EXACTLY one of each — the set comparison accepted duplicates
+        # ("adv|mut|seam|adv" / "123|1"), and no test covered that leg
+        # (S1, heterogeneous mutation review 2026-12-18).
+        for duplicated in ("adv|mut|seam|adv", "123|1", "adv|adv|mut|seam", "123|123"):
+            assert pr_gate_module._lanes_complete(duplicated) is False, duplicated
         assert pr_gate_module._lanes_complete("") is False
         assert pr_gate_module._lanes_complete("adv,mut,seam") is False
 
