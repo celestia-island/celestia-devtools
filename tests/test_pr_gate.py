@@ -2979,7 +2979,13 @@ class test_artifact_gate_plumbing:
         _artifact_workspace(tmp_path, monkeypatch)
         pr, diff, files = _artifact_pr(["packages/vue/src/App.vue"])
         assert _gate("o/r", 1, "a" * 40, allow_cjk = False, do_merge = False, runner = diff_runner(pr, diff, files = files)) == 0
-        assert "artifact-drift: no WIT / wasm-binding changes" in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert "artifact-drift: no hikari-shaped WIT / wasm-binding change" in out
+        # MUT:artifact-drift-skip-reach — the skip used to print "no WIT /
+        # wasm-binding changes", which never reds whether or not it judged
+        # anything; the limit sentence is what pins that it does not claim a
+        # verdict outside its hikari-shaped reach (tairitsu #265 round-9 seam).
+        assert "says nothing about WIT under any other layout" in out
 
     def test_a_matching_tree_passes(self, tmp_path, monkeypatch, capsys):
         _artifact_workspace(tmp_path, monkeypatch)
