@@ -67,7 +67,7 @@ Modes
                       ``--strict`` upgrades. Only ``verify`` reports these:
                       wt_new's creation step and a manual call; ``sweep`` and
                       the post-checkout hook link caches and never verify.
-  selftest            offline assertions on a throwaway fixture (343; the
+  selftest            offline assertions on a throwaway fixture (346; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
@@ -881,13 +881,13 @@ def shim_integrity(main: str) -> list[str]:
                 def _bind_hit(t):
                     return (_ASSIGN_RE.search(t)
                             or re.search(r"\{(?:" + _BOUND + r"):?=", t)
-                            or re.search(r"(?:^|[\s;|(])(?:printf|read)[ \t]+-v[ \t]+\S+", t)
-                            or re.search(r"(?:^|[\s;|(])(?:unset|export -n|readonly)[ \t]+[^;|&]*\b(?:" + _BOUND + r")\b", t)
-                            or re.search(r"(?:^|[\s;|(])(?:read|mapfile)(?:[ \t]+-\w+(?:[ \t]+\w+)?)*[\s]+(?:" + _BOUND + r")(?:[\s;|&]|$)", t)
-                            or re.search(r"(?:^|[\s;|(])(?:for|select)[\s]+(?:" + _BOUND + r")[\s]", t)
-                            or re.search(r"(?:^|[\s;|(])(?:declare|typeset|local|export)[ \t]+-(?:n[a-z]*[ \t]+)*\w+[ \t]*=[ \t]*(?:" + _BOUND + r")\b", t)
-                            or re.search(r"(?:^|[\s;|(])(?:" + _BOUND + r")\[[^\]]*\][ \t]*[+]?=", t)
-                            or re.search(r"(?:^|[\s;|(])coproc[ \t]+(?:" + _BOUND + r")\b", t))
+                            or re.search(r"(?:^|[\s;|(&\\])(?:printf|read)[ \t]+-v[ \t]+\S+", t)
+                            or re.search(r"(?:^|[\s;|(&\\])(?:unset|export -n|readonly)[ \t]+[^;|&]*\b(?:" + _BOUND + r")\b", t)
+                            or re.search(r"(?:^|[\s;|(&\\])(?:read|mapfile)(?:[ \t]+-\w+(?:[ \t]+\w+)?)*[\s]+(?:" + _BOUND + r")(?:[\s;|&<>]|$)", t)
+                            or re.search(r"(?:^|[\s;|(&\\])(?:for|select)[\s]+(?:" + _BOUND + r")[\s;|&)]", t)
+                            or re.search(r"(?:^|[\s;|(&\\])(?:declare|typeset|local|export)[ \t]+-(?:n[a-z]*[ \t]+)*\w+[ \t]*=[ \t]*(?:" + _BOUND + r")\b", t)
+                            or re.search(r"(?:^|[\s;|(&\\])(?:" + _BOUND + r")\[[^\]]*\][ \t]*[+]?=", t)
+                            or re.search(r"(?:^|[\s;|(&\\])coproc[ \t]+(?:" + _BOUND + r")\b", t))
 
                 for raw_i, st in enumerate(_body_lines):
                     # The binding is on the NAME, not on the line shape: any position and any
@@ -2389,6 +2389,9 @@ sh test' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('coproc named for a bound name is refused', good_exec + NL + 'coproc basedir_abs { :; }' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('IFS is bound', good_exec + NL + 'IFS=/' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('CDPATH is bound', good_exec + NL + 'CDPATH=/tmp/x' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a backslash-escaped read is still a binding', good_exec + NL + chr(92) + 'read -r basedir_abs < /tmp/f' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a glued redirect after the name is still a binding', good_exec + NL + 'read -r basedir_abs</tmp/f' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a list-less for is still a binding', good_exec + NL + 'for basedir_abs;do break;done' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a quote right after exec is a generator shape', '#!/bin/sh' + NL + '  exec' + DQ + '$basedir/node' + DQ + ' ' + DQ + '$basedir/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 0),
         ('the generator comment naming bash and a version passes', good_exec + NL + '  # The bash 3.2 that macOS ships as sh answers `command -p -v` from PATH.' + NL + '# cmd-shim-target=' + T + NL, 0),
         ('inline code through -e is caught', '#!/bin/sh' + NL + '  exec node -e ' + DQ + 'require("/tmp/x")' + DQ + ' ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
