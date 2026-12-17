@@ -1162,13 +1162,18 @@ def body_problems(body: str) -> list[str]:
         if re.search(rf"(?i)\b{sep_key}=[^\s`*（(，,；;。+]*[,，+][^\s`*（(，,；;。+]*", raw):
             problems.append(f"verify record {sep_key}= uses a comma/plus — the record tokenizer treats them as field separators, so everything after the first value is silently dropped (write `lanes=123` / `lanes=adv|mut|seam`, models with `|`)")
 
-    # A space-separated lane list (`lanes=adv mut seam`) truncates the same way:
-    # the tokenizer reads `lanes=adv` and leaves the two bare words unparsed
-    # (S3, R2 mutation review 2026-12-17).  When a lanes record carries a bare
-    # lane word outside any value, refuse so the triple cannot silently become
-    # a delta.
-    if "lanes" in fields and re.search(r"(?i)(?:^|\s)(adv|mut|seam)(?=\s|$)", re.sub(r"(?i)\blanes=\S+", " ", raw)):
-        problems.append("verify record carries a bare lane word beside lanes= — the tokenizer treats whitespace as a field separator, so only the first lane is read (join them with `|`, e.g. `lanes=adv|mut|seam`)")
+    # A space-separated lane list (`lanes=adv mut seam`) truncates the same
+    # way: the tokenizer reads `lanes=adv` and leaves the two bare words
+    # unparsed (S3, R2 mutation review).  The `|`-with-spaces spelling
+    # (`lanes=adv | mut | seam`) is the same value split, so it is refused too.
+    #
+    # The predicate is deliberately NARROW: only the moment right after the
+    # `lanes=` value, because a bare-word test over the whole record refused
+    # legitimate prose (`… lanes=mut head=… adv rv408` — S2, R3 adv review).
+    lane_after = re.search(r"(?i)\blanes=[^\s`*（(，,；;。+]+\s+\|?\s*(adv|mut|seam)(?![a-z0-9])", raw)
+
+    if "lanes" in fields and lane_after:
+        problems.append("verify record splits the lanes value with whitespace — the tokenizer treats whitespace as a field separator, so only the first lane is read (join them with `|` and no spaces, e.g. `lanes=adv|mut|seam`)")
 
     if "lanes" in fields:
         lane_tokens = _lane_tokens(fields["lanes"])

@@ -243,6 +243,7 @@ class test_body:
         # A delta is judged by the lanes policy alone: it never falls through
         # to the structural exemption (the authority returns from its lanes
         # branch without those clauses — S2, seam review 2026-12-17).
+        # MUT:delta-never-falls-through
         delta_nogates = body_problems("verify: rounds=1 clean=0 S0=0 S1=0 S2=0 S3=0 gates=0 lanes=mut")
         assert delta_nogates == [], delta_nogates
         # The key is case-insensitive in the tokenizer (`Lanes=` lands as
