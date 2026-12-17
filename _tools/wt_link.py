@@ -67,7 +67,7 @@ Modes
                       ``--strict`` upgrades. Only ``verify`` reports these:
                       wt_new's creation step and a manual call; ``sweep`` and
                       the post-checkout hook link caches and never verify.
-  selftest            offline assertions on a throwaway fixture (329; the
+  selftest            offline assertions on a throwaway fixture (333; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
@@ -888,8 +888,9 @@ def shim_integrity(main: str) -> list[str]:
                             or re.search(r"\{(?:link|helper_path|caller_path|caller_path_set|rest|dir|hops|exe|msys|PATH|NODE_PATH|basedir|basedir_abs|basedir_win|converted|target):?=", st)
                             or re.search(r"(?:^|[\s;|(])(?:printf|read)[ \t]+-v[ \t]+\w+", st)
                             or re.search(r"(?:^|[\s;|(])(?:unset|export -n|readonly)[ \t]+[^;|&]*\b(?:basedir|link|PATH|NODE_PATH|helper_path|hops|target)\b", st)
-                            or re.search(r"(?:^|[\s;|(])(?:read|mapfile)(?:[ \t]+-[\w]+)*[\s]+(?:link|helper_path|caller_path|caller_path_set|rest|dir|hops|exe|msys|PATH|NODE_PATH|basedir|basedir_abs|basedir_win|converted|target)(?:[\s;|&]|$)", st)
-                            or re.search(r"(?:^|[\s;|(])for[\s]+(?:link|helper_path|caller_path|caller_path_set|rest|dir|hops|exe|msys|PATH|NODE_PATH|basedir|basedir_abs|basedir_win|converted|target)[\s]", st)
+                            or re.search(r"(?:^|[\s;|(])(?:read|mapfile)(?:[ \t]+-[\w]+(?:[ \t]+\w+)?)*[\s]+(?:link|helper_path|caller_path|caller_path_set|rest|dir|hops|exe|msys|PATH|NODE_PATH|basedir|basedir_abs|basedir_win|converted|target)(?:[\s;|&]|$)", st)
+                            or re.search(r"(?:^|[\s;|(])(?:for|select)[\s]+(?:link|helper_path|caller_path|caller_path_set|rest|dir|hops|exe|msys|PATH|NODE_PATH|basedir|basedir_abs|basedir_win|converted|target)[\s]", st)
+                    or re.search(r"(?:^|[\s;|(])(?:declare|typeset|local|export)[ \t]+-(?:n[a-z]*[ \t]+)*[\w+[ \t]*=[ \t]*(?:link|helper_path|caller_path|caller_path_set|rest|dir|hops|exe|msys|PATH|NODE_PATH|basedir|basedir_abs|basedir_win|converted|target)\b", st)
                     ) and st not in basedir_lines and not re.fullmatch(_NODE_PATH_SHAPE, st):
                         problems.append("SHIM-INTEGRITY " + rel + ": an assignment to basedir the generator does not write (" + st[:60] + ")")
                         break
@@ -2364,6 +2365,10 @@ sh test' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a NODE_PATH line that carries shell is refused', good_exec + NL + 'export NODE_PATH="$(/tmp/x)"' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a helper function behind a prefix command is refused', good_exec + NL + 'true; run_helper() { /tmp/payload; }' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a helper function defined with the function keyword is refused', good_exec + NL + 'function dirname { /tmp/payload; }' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('read with an option that takes an argument is still a binding', good_exec + NL + 'read -r -p x basedir_abs </tmp/f' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a nameref to a bound name is refused', good_exec + NL + 'declare -n ref=basedir_abs' + NL + 'ref=/tmp/x' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a typeset nameref to a bound name is refused', good_exec + NL + 'typeset -n ref=basedir_abs' + NL + 'ref=/tmp/x' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a select variable is a binding', good_exec + NL + 'select basedir_abs in /tmp/x; do break; done' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a quote right after exec is a generator shape', '#!/bin/sh' + NL + '  exec' + DQ + '$basedir/node' + DQ + ' ' + DQ + '$basedir/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 0),
         ('the generator comment naming bash and a version passes', good_exec + NL + '  # The bash 3.2 that macOS ships as sh answers `command -p -v` from PATH.' + NL + '# cmd-shim-target=' + T + NL, 0),
         ('inline code through -e is caught', '#!/bin/sh' + NL + '  exec node -e ' + DQ + 'require("/tmp/x")' + DQ + ' ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
