@@ -1719,7 +1719,7 @@ def artifact_drift_problems(repo: str, pr: int, *, runner = None) -> list[str]:
     relevant = artifact_drift.relevant_paths(manifest)
 
     if not relevant:
-        # The reach is HIKARI-SHAPED (packages/wasm/**/wit + packages/vue/src/wasm).
+        # The reach is HIKARI-SHAPED (packages/wasm/<component>/wit + packages/vue/src/wasm).
         # Saying "no WIT changes" when a tairitsu-shaped PR changed six .wit files
         # elsewhere is a lie a reader could act on (tairitsu #265 round-9 seam S3).
         # Name the surface the gate actually judges, and say the skip is not a

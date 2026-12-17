@@ -338,33 +338,19 @@ class test_round2_regressions:
         assert artifact_drift._header_text(line).strip()
 
 class test_artifact_drift_reach:
+    """The skip's message must name what the gate really judges."""
+
+    # MUT:artifact-drift-skip-reach — the printed surface list came from a
+    # second, hand-typed copy of the reach. The mutation lane corrupted it to a
+    # wholly wrong path list and every test stayed green; the seam lane widened
+    # RELEVANT_PATTERNS and nothing noticed. One source plus this pin closes both.
     def test_the_prose_surface_matches_the_patterns(self):
-        # MUT:artifact-drift-skip-reach — the printed surface list came from a
-        # second, hand-typed copy of the reach. The seam lane of tairitsu #265
-        # corrupted it to a wholly wrong path list and every test stayed green;
-        # with one source the two cannot disagree, and this pins the source
-        # itself against the patterns' behaviour.
-        from celestia_devtools.lint import artifact_drift
-
         named = artifact_drift.RELEVANT_SURFACE.split(", ")
+        assert named == ["packages/wasm/*/wit", "packages/vue/src/wasm"]
 
-        assert named == ["packages/wasm/*/wit", "packages/vue/src/wasm"], (
-            "the prose surface must name what RELEVANT_PATTERNS matches — a drift"
-            " here is the lie the skip used to tell (tairitsu #265)",
-        )
-
-        probes = {
-            "packages/wasm/qr/wit/x.wit": True,
-            "packages/vue/src/wasm/x.ts": True,
-            "packages/browser-worlds/wit/handwritten/webgl.wit": False,
-            "packages/vue/src/App.vue": False,
-        }
+    def test_the_reach_matches_the_message_in_both_directions(self):
+        probes = {"packages/wasm/qr/wit/x.wit": True, "packages/vue/src/wasm/x.ts": True, "packages/browser-worlds/wit/handwritten/webgl.wit": False, "packages/vue/src/App.vue": False}
 
         for path, expected in probes.items():
             matched = bool(artifact_drift.relevant_paths([path]))
-
-            assert matched is expected, (
-                f"relevant_paths({path!r}) = {matched} but the message promises {expected}"
-                " — the reach and the message must agree in BOTH directions"
-            )
-
+            assert matched is expected, f"relevant_paths({path!r}) = {matched} but the message promises {expected}"
