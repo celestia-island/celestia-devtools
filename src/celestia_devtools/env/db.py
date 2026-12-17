@@ -123,7 +123,7 @@ def _read_sidecar(backend: str, name: str = DEFAULT_INSTANCE) -> dict:
     try:
         data = json.loads(text)
     except ValueError as e:
-        raise _corrupt_sidecar(f"sidecar {path} is not valid JSON: {e}; remove it or re-run start")from e
+        raise _corrupt_sidecar(f"sidecar {path} is not valid JSON: {e}; remove the file to clear the record") from e
 
     if not isinstance(data, dict):
         raise _corrupt_sidecar(f"sidecar {path} is not a JSON object")
@@ -155,7 +155,6 @@ def _write_sidecar(data: dict, backend: str, name: str = DEFAULT_INSTANCE) -> No
         with os.fdopen(fd, "w") as fh:
             fh.write(json.dumps(data))
     except OSError as e:
-        _log("warn", f"could not write sidecar: {e}")
         _log("warn", f"could not write sidecar: {e}")
 
 def _clear_sidecar(backend: str, name: str = DEFAULT_INSTANCE) -> None:
@@ -411,7 +410,15 @@ def _pg_stop_one(name: str) -> bool:
     bin_dir = _pg_bin_dir()
 
     if data and Path(data).exists() and (bin_dir is not None):
-        subprocess.run([str(bin_dir / "pg_ctl"), "-D", data, "-m", "immediate", "stop"], capture_output = True, text = True)
+        # -m fast lets the postmaster drain and exit; -w waits for it. The
+        # return code is the answer to "did it stop", so it is what we
+        # report: a stop that failed must NOT clear the record and leave an
+        # unmanaged postmaster behind.
+        stopped = subprocess.run([str(bin_dir / "pg_ctl"), "-D", data, "-m", "fast", "-w", "-t", "30", "stop"], capture_output = True, text = True)
+
+        if stopped.returncode != 0:
+            _log("error", f"pg_ctl could not stop the cluster at {data}: {stopped.stderr.strip()[-300:]}")
+            return False
 
     _clear_sidecar("pg", name)
     return bool(sc)
@@ -432,6 +439,16 @@ def pg_start(persist: str | None = None, force: bool = False, name: str = DEFAUL
         # looking DSN straight into a failed connection: say so and rebuild.
         _log("info", f"PG[{name}] is recorded but not running; starting it")
         _clear_sidecar("pg", name)
+    elif sc:
+        # --force means restart. A live cluster must be stopped first or
+        # pg_ctl start refuses (postmaster.pid is still there).
+        if _pg_alive(sc):
+            _log("info", f"PG[{name}] is running; stopping it for --force")
+
+            if not _pg_stop_one(name):
+                return 1
+        else:
+            _clear_sidecar("pg", name)
 
     return _pg_start_embedded(name, persist, port if port > 0 else _free_port())
 
@@ -448,8 +465,7 @@ def pg_stop(name: str = DEFAULT_INSTANCE, all_: bool = False) -> int:
         return 0
 
     _validate_name(name)
-    _pg_stop_one(name)
-    return 0
+    return 0 if _pg_stop_one(name) else 1
 
 def pg_status(name: str = DEFAULT_INSTANCE, all_: bool = False) -> int:
     # The status document never carries a DSN: it is a machine channel and the
@@ -488,7 +504,7 @@ def _build_parser() -> argparse.ArgumentParser:
         v = b.add_subparsers(dest = "verb", required = True)
         s = v.add_parser("start", help = "start (or seed) an instance")
         s.add_argument("--persist", default = None, help = "data directory (default: managed)")
-        s.add_argument("--force", action = "store_true", help = "restart even if running")
+        s.add_argument("--force", action = "store_true", help = "rewrite the record (turso) / restart the cluster (pg)")
         s.add_argument("--name", default = DEFAULT_INSTANCE, help = "instance name (default: default)")
 
         if backend == "pg":

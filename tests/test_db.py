@@ -296,3 +296,45 @@ def test_status_stdout_is_parseable_json(data_dir, monkeypatch, capsys):
     monkeypatch.setattr(db.sys, "argv", ["db", "turso", "status"])
     assert db.main() == 1
     assert json.loads(capsys.readouterr().out) == {"running": False}
+
+def test_pg_stop_keeps_the_record_when_pg_ctl_fails(data_dir, tmp_path, monkeypatch):
+    bin_dir = tmp_path / "pgbin"
+    bin_dir.mkdir()
+    (bin_dir / "pg_ctl").write_text("")
+    data = tmp_path / "pgdata"
+    data.mkdir()
+    db._write_sidecar({"path": str(data)}, "pg", "neo")
+
+    class _failed:
+        returncode = 1
+        stderr = "still running"
+
+    monkeypatch.setattr(db, "_pg_bin_dir", lambda: bin_dir)
+    monkeypatch.setattr(db.subprocess, "run", lambda cmd, **kw: _failed())
+    assert db.pg_stop(name = "neo") == 1
+    assert db._read_sidecar("pg", "neo"), "a failed stop must not erase the record"
+
+def test_pg_start_force_stops_a_live_cluster_first(data_dir, tmp_path, monkeypatch):
+    data = tmp_path / "pgdata"
+    data.mkdir()
+    pw = tmp_path / "pg.pw"
+    pw.write_text("s")
+    db._write_sidecar({"path": str(data), "password_path": str(pw), "port": 5000}, "pg", "neo")
+    order = []
+    monkeypatch.setattr(db, "_pg_alive", lambda sc: True)
+    monkeypatch.setattr(db, "_pg_stop_one", lambda name: (order.append("stop") or True))
+    monkeypatch.setattr(db, "_pg_start_embedded", lambda name, persist, port: (order.append("start") or 0))
+    monkeypatch.setattr(db, "_free_port", lambda: 5001)
+    assert db.pg_start(name = "neo", force = True) == 0
+    assert order == ["stop", "start"], "--force must restart, not collide with the postmaster"
+
+def test_pg_start_force_refuses_when_the_stop_fails(data_dir, tmp_path, monkeypatch):
+    data = tmp_path / "pgdata"
+    data.mkdir()
+    db._write_sidecar({"path": str(data), "password_path": str(tmp_path / "p.pw"), "port": 5000}, "pg", "neo")
+    monkeypatch.setattr(db, "_pg_alive", lambda sc: True)
+    monkeypatch.setattr(db, "_pg_stop_one", lambda name: False)
+    started = []
+    monkeypatch.setattr(db, "_pg_start_embedded", lambda name, persist, port: (started.append(name) or 0))
+    assert db.pg_start(name = "neo", force = True) == 1
+    assert started == [], "starting over a postmaster that would not stop is not a restart"
