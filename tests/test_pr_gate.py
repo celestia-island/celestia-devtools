@@ -3502,15 +3502,18 @@ class test_verify_chain_join:
         (root / "celestia-island__noa.jsonl").write_text("\n".join(multi_rows) + "\n", encoding = "utf-8")
         problems, _ = ledger_join("celestia-island/noa", "f" * 40, ledger_root = root, require_lanes = True)
         assert problems == [], problems
-        # ANY failing command disqualifies the record — a green+red pair used
-        # to be read as green (same review).
-        mixed_rows = [
-            json.dumps({"schema": "verify.run/1", "kind": "sampled", "repo": "celestia-island/noa", "head": "f" * 40, "agent": lane, "commands": [{"argv": [], "exit": 0}, {"argv": [], "exit": 1}]})
-            for lane in ("adv", "mut", "seam")
-        ]
-        (root / "celestia-island__noa.jsonl").write_text("\n".join(mixed_rows) + "\n", encoding = "utf-8")
-        problems, _ = ledger_join("celestia-island/noa", "f" * 40, ledger_root = root, require_lanes = True)
-        assert problems, problems
+        # BOTH ORDERINGS of a mixed record: the test used to carry only
+        # [0, 1], so "check only the LAST command" survived as a mutation
+        # (S3, the heterogeneous adv review 2026-12-18 — [1, 0] would have
+        # been read as green).
+        for ordering in ([0, 1], [1, 0]):
+            mixed_rows = [
+                json.dumps({"schema": "verify.run/1", "kind": "sampled", "repo": "celestia-island/noa", "head": "f" * 40, "agent": lane, "commands": [{"argv": ["a"], "exit": ordering[0]}, {"argv": ["b"], "exit": ordering[1]}]})
+                for lane in ("adv", "mut", "seam")
+            ]
+            (root / "celestia-island__noa.jsonl").write_text("\n".join(mixed_rows) + "\n", encoding = "utf-8")
+            problems, _ = ledger_join("celestia-island/noa", "f" * 40, ledger_root = root, require_lanes = True)
+            assert problems, (ordering, problems)
         # Negative control: a lane-less agent must NOT count.
         rows[0] = json.dumps({"schema": "verify.run/1", "kind": "sampled", "repo": "celestia-island/noa", "head": "f" * 40, "agent": "t", "commands": [{"argv": [], "exit": 0}]})
         (root / "celestia-island__noa.jsonl").write_text("\n".join(rows) + "\n", encoding = "utf-8")
