@@ -67,7 +67,7 @@ Modes
                       ``--strict`` upgrades. Only ``verify`` reports these:
                       wt_new's creation step and a manual call; ``sweep`` and
                       the post-checkout hook link caches and never verify.
-  selftest            offline assertions on a throwaway fixture (324; the
+  selftest            offline assertions on a throwaway fixture (329; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
@@ -867,8 +867,10 @@ def shim_integrity(main: str) -> list[str]:
                     'target=$(readlink "$link")',
                     'target=$(run_helper readlink "$link")',
                 ))
+                # NODE_PATH carries machine paths, so the generator two lines are matched by shape
+                _NODE_PATH_SHAPE = r"export NODE_PATH=[^;|&`()]*"
                 _body_lines = [r_.strip(" " + chr(9)) for r_ in body.split(NL)]
-                _ASSIGN_RE = re.compile(r"(?<![\w$])(?:link|helper_path|caller_path|caller_path_set|rest|dir|hops|exe|msys|PATH|basedir|basedir_abs|basedir_win|converted|target)\s*[+]?=")
+                _ASSIGN_RE = re.compile(r"(?<![\w$])(?:link|helper_path|caller_path|caller_path_set|rest|dir|hops|exe|msys|PATH|NODE_PATH|basedir|basedir_abs|basedir_win|converted|target)\s*[+]?=")
                 for raw_i, st in enumerate(_body_lines):
                     # Any assignment form (POSIX export/readonly/declare included) to a name
                     # the exec whitelist or an allowed line trusts.
@@ -883,8 +885,12 @@ def shim_integrity(main: str) -> list[str]:
                         if not st.strip():
                             continue
                     if (_ASSIGN_RE.search(st)
-                            or re.search(r"(?:^|[\s;|(])(?:read|mapfile)(?:[ \t]+-[\w]+)*[\s]+(?:link|helper_path|caller_path|caller_path_set|rest|dir|hops|exe|msys|PATH|basedir|basedir_abs|basedir_win|converted|target)(?:[\s;|&]|$)", st)
-                            or re.search(r"(?:^|[\s;|(])for[\s]+(?:link|helper_path|caller_path|caller_path_set|rest|dir|hops|exe|msys|PATH|basedir|basedir_abs|basedir_win|converted|target)[\s]", st)) and st not in basedir_lines:
+                            or re.search(r"\{(?:link|helper_path|caller_path|caller_path_set|rest|dir|hops|exe|msys|PATH|NODE_PATH|basedir|basedir_abs|basedir_win|converted|target):?=", st)
+                            or re.search(r"(?:^|[\s;|(])(?:printf|read)[ \t]+-v[ \t]+\w+", st)
+                            or re.search(r"(?:^|[\s;|(])(?:unset|export -n|readonly)[ \t]+[^;|&]*\b(?:basedir|link|PATH|NODE_PATH|helper_path|hops|target)\b", st)
+                            or re.search(r"(?:^|[\s;|(])(?:read|mapfile)(?:[ \t]+-[\w]+)*[\s]+(?:link|helper_path|caller_path|caller_path_set|rest|dir|hops|exe|msys|PATH|NODE_PATH|basedir|basedir_abs|basedir_win|converted|target)(?:[\s;|&]|$)", st)
+                            or re.search(r"(?:^|[\s;|(])for[\s]+(?:link|helper_path|caller_path|caller_path_set|rest|dir|hops|exe|msys|PATH|NODE_PATH|basedir|basedir_abs|basedir_win|converted|target)[\s]", st)
+                    ) and st not in basedir_lines and not re.fullmatch(_NODE_PATH_SHAPE, st):
                         problems.append("SHIM-INTEGRITY " + rel + ": an assignment to basedir the generator does not write (" + st[:60] + ")")
                         break
                     # The allowed lines call helpers by NAME (dirname, sed, echo, cd, pwd,
@@ -900,7 +906,7 @@ def shim_integrity(main: str) -> list[str]:
                         if _body_lines[_j] not in (_RH[1].strip(), _RH_ALT.strip()) or _body_lines[_j + 1] != _RH[2].strip():
                             problems.append("SHIM-INTEGRITY " + rel + ": run_helper is not the generator definition")
                             break
-                    elif re.match(r"^[ \t]*(?:dirname|sed|echo|cd|pwd|cygpath|wslpath|command|uname|printf|readlink|run_helper)[ \t]*\(", st):
+                    elif re.search(r"(?:^|[;|&(\s])(?:function[ \t]+)?(?:dirname|sed|echo|cd|pwd|cygpath|wslpath|command|uname|printf|readlink|run_helper)[ \t]*(?:\(|\{)", st) and st != _RH[0]:
                         problems.append("SHIM-INTEGRITY " + rel + ": a function named for a helper the generator calls (" + st[:60] + ")")
                         break
 
@@ -2353,6 +2359,11 @@ sh test' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('helper_path is bound: the PATH derivation reads it', good_exec + NL + 'helper_path=/tmp/evil/bin' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('PATH is bound: the exec line resolves node through it', good_exec + NL + 'PATH=/tmp/evil/bin' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('hops is bound: the symlink loop reads it', good_exec + NL + 'hops=99' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('an assign-default that rebinds a bound name is refused', good_exec + NL + 'unset basedir_abs' + NL + ': ${basedir_abs:=/tmp/x}' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('printf -v that rebinds a bound name is refused', good_exec + NL + 'printf -v basedir_abs /tmp/x' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a NODE_PATH line that carries shell is refused', good_exec + NL + 'export NODE_PATH="$(/tmp/x)"' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a helper function behind a prefix command is refused', good_exec + NL + 'true; run_helper() { /tmp/payload; }' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('a helper function defined with the function keyword is refused', good_exec + NL + 'function dirname { /tmp/payload; }' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a quote right after exec is a generator shape', '#!/bin/sh' + NL + '  exec' + DQ + '$basedir/node' + DQ + ' ' + DQ + '$basedir/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 0),
         ('the generator comment naming bash and a version passes', good_exec + NL + '  # The bash 3.2 that macOS ships as sh answers `command -p -v` from PATH.' + NL + '# cmd-shim-target=' + T + NL, 0),
         ('inline code through -e is caught', '#!/bin/sh' + NL + '  exec node -e ' + DQ + 'require("/tmp/x")' + DQ + ' ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
