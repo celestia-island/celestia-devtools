@@ -257,10 +257,11 @@ class test_body:
 
     def test_every_value_class_separator_truncates_by_name(self):
         # The guard is GENERIC (raw segment vs parsed value), not an
-        # enumerated character list — the enumerated version missed `;` `；`
-        # `。` `(` `（`, all of which sit in the tokenizer's value-class
-        # complement and truncated the triple into a delta (S1, heterogeneous
+        # enumerated character list — the enumerated version never caught `;`
+        # `；` `。` `(` `（`, all of which sit in the tokenizer's value-class
+        # complement and truncate the triple into a delta (S1, heterogeneous
         # adv review 2026-12-18).
+        # MUT:truncation-guard-generic
         for spelling in ("lanes=adv;mut;seam", "lanes=adv；mut；seam", "lanes=adv。mut。seam",
                          "lanes=adv(mut)seam", "lanes=adv（mut）seam"):
             problems = body_problems(f"verify: rounds=2 clean=2 S0=0 S1=0 S2=0 S3=0 gates=3 {spelling} head=aaaaaaaaaaaaa")
