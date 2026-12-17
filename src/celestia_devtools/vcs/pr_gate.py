@@ -277,6 +277,10 @@ def _ledger_has_head(repo: str, head: str, ledger_root: Path) -> bool:
 #:
 #: 兼容：旧账本里没有 `agent` 类标记的记录照旧算「这条 head 有记录」，
 #: 只是覆盖不了三件套——所以 pilot 仓要求三席时它们会红，非 pilot 照旧顾问。
+#: One spelling per seat — `1/adv` etc. are the same seat.
+LANE_CANONICAL = {"1": "adv", "2": "mut", "3": "seam", "adv": "adv", "mut": "mut", "seam": "seam"}
+
+
 def _lane_tokens(value: str) -> list[str]:
     """Split a `lanes=` value into tokens. Digits split per character.
 
@@ -309,15 +313,24 @@ def _lanes_complete(value: str) -> bool:
     A value that does not parse into known lanes returns False — the shape
     check refuses it separately, and this predicate must not turn a typo into
     a closure claim.
+
+    *** EXACTLY one of each *** — a multiset check, not a set one: the skill
+    says "必须恰好各一位", and `adv|mut|seam|adv` / `123|1` used to pass the
+    set comparison (S2, seam review 2026-12-18).  Named and digit spellings are
+    the same three seats, so a mixed value counts as complete when the union
+    names all three exactly once.
     """
     tokens = _lane_tokens(value)
 
     if not tokens:
         return False
 
-    digits, named = _lane_sets(tokens)
+    canonical = [LANE_CANONICAL.get(t.lower()) for t in tokens]
 
-    return (digits == {"1", "2", "3"}) or (named == {"adv", "mut", "seam"})
+    if (None in canonical) or (len(canonical) != 3):
+        return False
+
+    return set(canonical) == {"adv", "mut", "seam"}
 
 
 def _ledger_lanes(repo: str, head: str, ledger_root: Path) -> set[str]:
@@ -350,6 +363,33 @@ def _ledger_lanes(repo: str, head: str, ledger_root: Path) -> set[str]:
 
         if not str(rec.get("head") or "").startswith(prefix):
             continue
+
+        # A record whose recorded run FAILED is not a green seat: counting it
+        # lets a red seat satisfy the triple.  TWO writer shapes exist in the
+        # ledger — `verify_record record` writes `commands[].exit` and
+        # `verify_record run` writes `commands[].exit_code` (see
+        # _tools/verify_record.py) — so reading only one left the other path's
+        # red seats counted as green (S1, seam review 2026-12-18).
+        #
+        # ANY failing command disqualifies the record: `all(...)` used to turn
+        # [exit 0, exit 1] into a green seat (same review).
+        commands = rec.get("commands")
+
+        if isinstance(commands, list):
+            exits = []
+
+            for command in commands:
+                if not isinstance(command, dict):
+                    continue
+
+                for key in ("exit", "exit_code"):
+                    value = command.get(key)
+
+                    if isinstance(value, int):
+                        exits.append(value)
+
+            if any(e != 0 for e in exits):
+                continue
 
         agent = str(rec.get("agent") or "").strip().lower()
 
@@ -1144,33 +1184,63 @@ def body_problems(body: str) -> list[str]:
     if ("model" in fields) and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}/[A-Za-z0-9][A-Za-z0-9._-]{0,63}", fields["model"]):
         problems.append(f"verify record model={fields['model']!r} is not provider/model")
 
-    # 2026-12-17 收口三件套 (user ruling B): `lanes=` is the closure declaration
-    # that replaces the c3 floor; `models=` records the T2 heterogeneity.  This
-    # mirror only shape-checks them — the authority (`verify_account.py`) owns the
     # A value the tokenizer truncated is worse than a value it refused: the
     # record would read as a *delta* (`lanes=adv` out of `adv,mut,seam`) and
-    # the triple policy would never fire.  Comma is the field separator, so a
-    # comma inside `lanes=` / `models=` is refused by name instead of silently
-    # losing everything after the first token (S1, mutation review 2026-12-17).
-    # Case-INSENSITIVE on the key: the tokenizer lower-cases every key
-    # (`Lanes=` lands as `lanes`), so a case-sensitive guard let
-    # `Lanes=adv,mut,seam` through and the triple silently became a delta again
-    # (S1 residual, R2 adv review 2026-12-17).  The same truncation happens on
-    # `+` (it is excluded from the token value class) and the full-width comma,
-    # so all three are refused by name.
-    for sep_key in ("lanes", "models"):
-        if re.search(rf"(?i)\b{sep_key}=[^\s`*（(，,；;。+]*[,，+][^\s`*（(，,；;。+]*", raw):
-            problems.append(f"verify record {sep_key}= uses a comma/plus — the record tokenizer treats them as field separators, so everything after the first value is silently dropped (write `lanes=123` / `lanes=adv|mut|seam`, models with `|`)")
-
-    # A space-separated lane list (`lanes=adv mut seam`) truncates the same
-    # way: the tokenizer reads `lanes=adv` and leaves the two bare words
-    # unparsed (S3, R2 mutation review).  The `|`-with-spaces spelling
-    # (`lanes=adv | mut | seam`) is the same value split, so it is refused too.
+    # the triple policy would never fire.
     #
-    # The predicate is deliberately NARROW: only the moment right after the
-    # `lanes=` value, because a bare-word test over the whole record refused
-    # legitimate prose (`… lanes=mut head=… adv rv408` — S2, R3 adv review).
-    lane_after = re.search(r"(?i)\blanes=[^\s`*（(，,；;。+]+\s+\|?\s*(adv|mut|seam)(?![a-z0-9])", raw)
+    # The predicate is GENERIC — it does not enumerate separator characters
+    # (the enumerated version missed `;` `；` `。` `(` `（`).  But "raw
+    # segment != parsed value" is NOT the same thing as truncation: the
+    # tokenizer legitimately rstrips `. , ; )` and the record shell may wrap
+    # the field in parens or trail a parenthetical, so a naive prefix test
+    # refused `lanes=123.` / `(lanes=adv|mut|seam)` / `lanes=123（见 #1234）`
+    # (S1, heterogeneous adv review 2026-12-18 — a false positive introduced by
+    # the first version of this guard).
+    #
+    # What actually matters: the residue after the parsed value still names a
+    # lane (or, for models=, a provider/model) — that is the silent downgrade.
+    #
+    # Case-INSENSITIVE and whitespace-TOLERANT on the key: the tokenizer
+    # allows `key[ \\t]*=[ \\t]*value` and lower-cases every key, so the guard
+    # must match that shape or it simply does not see the field
+    # (`lanes = adv,mut,seam` slipped through — S2, same review).
+    for sep_key in ("lanes", "models"):
+        raw_segment = re.search(rf"(?i)\b{sep_key}[ \t]*=[ \t]*(\S+)", raw)
+
+        if raw_segment is None:
+            continue
+
+        residue = raw_segment.group(1)
+        parsed = fields.get(sep_key)
+
+        if parsed is None:
+            # The tokenizer produced no value at all (the field starts with an
+            # excluded character — `lanes=,123`): the declaration vanished
+            # entirely and the triple gate never ran (S2, same review).
+            problems.append(f"verify record {sep_key}= has no readable value — the tokenizer dropped the field entirely (everything before the first separator is also a separator); write `{sep_key}=123` / `{sep_key}=adv|mut|seam`")
+            continue
+
+        tail = residue[residue.find(parsed) + len(parsed):] if parsed in residue else residue
+
+        # A COMPLETE declaration is already doing its job — whatever trails it
+        # is prose (`lanes=123（见adv复核）`).  The silent downgrade only
+        # matters when the parse produced a narrower reading.
+        already_whole = _lanes_complete(parsed) if sep_key == "lanes" else (parsed.count("/") >= 2)
+
+        names_a_seat = (not already_whole) and (
+            re.search(r"(?i)(?<![a-z0-9])(adv|mut|seam)(?![a-z0-9])", tail) is not None
+            if sep_key == "lanes"
+            else ("/" in tail)
+        )
+
+        if names_a_seat:
+            problems.append(f"verify record {sep_key}= value is truncated by the record tokenizer — everything after the first separator is silently dropped, so the value reads as {parsed!r} (write `lanes=123` / `lanes=adv|mut|seam`; models with `|`)")
+    # the tokenizer reads `lanes=adv` and leaves the two bare words unparsed
+    # (S3, mutation review 2026-12-17).  The `|`-with-spaces spelling is the
+    # same split.  The predicate is deliberately NARROW — only the moment right
+    # after the `lanes=` value — because a bare-word test over the whole record
+    # refused legitimate prose (`… lanes=mut head=… adv rv408` — S2, adv review).
+    lane_after = re.search(r"(?i)\blanes[ \t]*=[ \t]*[^\s`（(，;]+\s+\|?\s*(adv|mut|seam)(?![a-z0-9])", raw)
 
     if "lanes" in fields and lane_after:
         problems.append("verify record splits the lanes value with whitespace — the tokenizer treats whitespace as a field separator, so only the first lane is read (join them with `|` and no spaces, e.g. `lanes=adv|mut|seam`)")
@@ -1183,10 +1253,17 @@ def body_problems(body: str) -> list[str]:
         if (not lane_tokens) or bad:
             problems.append(f"verify record lanes={fields['lanes']!r} names unknown lane(s) {bad or '(empty)'}")
         else:
-            digits, _named = _lane_sets(lane_tokens)
+            # Two legal shapes: ONE named seat (`lanes=mut` — a delta record)
+            # or the exact triple.  A single DIGIT is not a seat: `1`/ `2`/
+            # `3` are the numbering the triple uses, so a lone digit reads as
+            # "started writing the triple and stopped" — the authority has
+            # always refused it (lanes_incomplete) and this mirror used to pass
+            # it through the len==1 exemption, a new divergence (S1,
+            # heterogeneous adv review 2026-12-18).
+            single_named = (len(lane_tokens) == 1) and (not lane_tokens[0].isdigit())
 
-            if digits and (not _lanes_complete(fields["lanes"])):
-                problems.append(f"verify record lanes={fields['lanes']!r} is not one lane of each kind (write 123 or adv|mut|seam for the triple, or a single lane name for a delta)")
+            if (not single_named) and (not _lanes_complete(fields["lanes"])):
+                problems.append(f"verify record lanes={fields['lanes']!r} is not one lane of each kind (write 123 or adv|mut|seam for the triple — exactly one of each — or a single lane NAME for a delta; a lone digit is not a seat)")
 
     if "models" in fields:
         # Separator is `|` only: the token splitter eats commas, so
@@ -1203,6 +1280,12 @@ def body_problems(body: str) -> list[str]:
     if "lanes" in fields and _lanes_complete(fields["lanes"]):
         if numbers.get("gates", 0) < 1:
             problems.append(f"verify record lanes={fields['lanes']!r} but gates=0 (the triple needs green gates on the frozen SHA)")
+
+        # `clean` = the number of review rounds with no unfixed blocker. Three
+        # green reports cannot be written with zero of them — the comment said
+        # so before the check existed (S2, seam review 2026-12-18).
+        if clean < 1:
+            problems.append(f"verify record lanes={fields['lanes']!r} declares the closure triple with clean=0 — three green reports are at least one clean round")
 
         if (numbers.get("s0", 1) != 0) or (numbers.get("s1", 1) != 0):
             problems.append(f"verify record lanes={fields['lanes']!r} with S0={numbers.get('s0', 0)} S1={numbers.get('s1', 0)} (unfixed blockers cannot declare closure)")
