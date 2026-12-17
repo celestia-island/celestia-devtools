@@ -57,18 +57,16 @@ _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 # Backends exposed as `db <backend> <verb>`.
 BACKENDS = ("turso", "pg")
 
+class _corrupt_sidecar(RuntimeError):
+    """A sidecar exists but cannot be trusted (unreadable or malformed)."""
+
 def _log(level: str, msg: str) -> None:
+    # Route through the shared logger, but always onto stderr: stdout carries
+    # exactly one URL (start) or one JSON document (status).
+    if getattr(_logger._default, "stream", None) is not sys.stderr:
+        _logger._default.configure(stream = sys.stderr)
+
     getattr(_logger, level, _logger.info)(msg)
-
-def _stderr_only() -> None:
-    """Send the human-facing log lines to stderr.
-
-    The shared logger defaults to stdout, and this facility promises its
-    consumers that stdout carries exactly one URL on its last line (they parse
-    ``splitlines()[-1]``). Without this, every progress line would land in the
-    stream they are told to parse.
-    """
-    _logger._default.configure(stream = sys.stderr)
 
 def _validate_name(name: str) -> str:
     if not _NAME_RE.match(name):
@@ -107,10 +105,44 @@ def _iter_sidecar_names(backend: str) -> list[str]:
     return sorted(set(names))
 
 def _read_sidecar(backend: str, name: str = DEFAULT_INSTANCE) -> dict:
+    """Read one sidecar. A missing file is empty; an unreadable one raises.
+
+    The distinction matters: `stop` and `status` act on what they read, and
+    treating a corrupt sidecar as "no instance recorded" would make stop
+    report success while a postmaster keeps running.
+    """
+    path = _sidecar_path(backend, name)
+
     try:
-        return json.loads(_sidecar_path(backend, name).read_text())
-    except Exception:
+        text = path.read_text()
+    except FileNotFoundError:
         return {}
+    except OSError as e:
+        raise _corrupt_sidecar(f"sidecar {path} is unreadable: {e}") from e
+
+    try:
+        data = json.loads(text)
+    except ValueError as e:
+        raise _corrupt_sidecar(f"sidecar {path} is not valid JSON: {e}; remove it or re-run start")from e
+
+    if not isinstance(data, dict):
+        raise _corrupt_sidecar(f"sidecar {path} is not a JSON object")
+
+    return data
+
+def _sidecar_or_exit(backend: str, name: str = DEFAULT_INSTANCE) -> dict:
+    """Read a sidecar, turning a corrupt one into a clean non-zero exit.
+
+    Every verb calls this instead of the raw reader so one unreadable file
+    cannot be mistaken for "nothing recorded" by a command whose whole job is
+    to act on what is recorded.
+    """
+
+    try:
+        return _read_sidecar(backend, name)
+    except _corrupt_sidecar as e:
+        _log("error", str(e))
+        raise SystemExit(1) from e
 
 def _write_sidecar(data: dict, backend: str, name: str = DEFAULT_INSTANCE) -> None:
     # 0600: a sidecar names a password file (pg) or a database path (turso),
@@ -159,7 +191,7 @@ def _turso_url(path: Path) -> str:
 
 def turso_start(persist: str | None = None, force: bool = False, name: str = DEFAULT_INSTANCE) -> int:
     _validate_name(name)
-    sc = _read_sidecar("turso", name)
+    sc = _sidecar_or_exit("turso", name)
 
     recorded_path = sc.get("path") or ""
     recorded_url = sc.get("url") or ""
@@ -185,7 +217,7 @@ def turso_start(persist: str | None = None, force: bool = False, name: str = DEF
 def _turso_stop_one(name: str) -> bool:
     # No process owns a Turso file; "stopping" an instance is forgetting its
     # sidecar. The database file itself is left in place so a restart resumes.
-    sc = _read_sidecar("turso", name)
+    sc = _sidecar_or_exit("turso", name)
     _clear_sidecar("turso", name)
     return bool(sc)
 
@@ -211,7 +243,7 @@ def turso_status(name: str = DEFAULT_INSTANCE, all_: bool = False) -> int:
         live = []
 
         for n in _iter_sidecar_names("turso"):
-            sc = _read_sidecar("turso", n)
+            sc = _sidecar_or_exit("turso", n)
 
             if sc and Path(sc.get("path", "")).exists():
                 live.append({"name": n, **{k: v for k, v in sc.items() if k != "name"}})
@@ -220,7 +252,7 @@ def turso_status(name: str = DEFAULT_INSTANCE, all_: bool = False) -> int:
         return 0 if live else 1
 
     _validate_name(name)
-    sc = _read_sidecar("turso", name)
+    sc = _sidecar_or_exit("turso", name)
     alive = bool(sc) and Path(sc.get("path", "")).exists()
 
     if alive:
@@ -374,7 +406,7 @@ def _pg_start_embedded(name: str, persist: str | None, port: int) -> int:
     return 0
 
 def _pg_stop_one(name: str) -> bool:
-    sc = _read_sidecar("pg", name)
+    sc = _sidecar_or_exit("pg", name)
     data = sc.get("path")
     bin_dir = _pg_bin_dir()
 
@@ -386,7 +418,7 @@ def _pg_stop_one(name: str) -> bool:
 
 def pg_start(persist: str | None = None, force: bool = False, name: str = DEFAULT_INSTANCE, port: int = 0) -> int:
     _validate_name(name)
-    sc = _read_sidecar("pg", name)
+    sc = _sidecar_or_exit("pg", name)
 
     if sc and not force:
         password = _pg_password_of(sc)
@@ -427,7 +459,7 @@ def pg_status(name: str = DEFAULT_INSTANCE, all_: bool = False) -> int:
         live = []
 
         for n in _iter_sidecar_names("pg"):
-            sc = _read_sidecar("pg", n)
+            sc = _sidecar_or_exit("pg", n)
 
             if sc and _pg_alive(sc):
                 live.append({"name": n, **{k: v for k, v in sc.items() if k != "name"}})
@@ -436,7 +468,7 @@ def pg_status(name: str = DEFAULT_INSTANCE, all_: bool = False) -> int:
         return 0 if live else 1
 
     _validate_name(name)
-    sc = _read_sidecar("pg", name)
+    sc = _sidecar_or_exit("pg", name)
 
     if sc and _pg_alive(sc):
         envelope.emit({"running": True, **sc})
@@ -472,7 +504,6 @@ def _build_parser() -> argparse.ArgumentParser:
     return p
 
 def main() -> int:
-    _stderr_only()
     args = _build_parser().parse_args()
 
     if args.backend == "turso":

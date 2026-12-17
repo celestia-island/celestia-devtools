@@ -257,10 +257,16 @@ def test_turso_sidecar_is_0600(data_dir):
     assert db.turso_start(name = "neo") == 0
     assert (db._sidecar_path("turso", "neo").stat().st_mode & 0o777) == 0o600
 
-def test_status_output_survives_a_corrupt_sidecar(data_dir, capsys):
+def test_a_corrupt_sidecar_refuses_instead_of_masquerading_as_absent(data_dir, capsys):
     db._sidecar_path("turso", "bad").write_text("{not json")
-    assert db.turso_status(all_ = True) == 1
-    assert json.loads(capsys.readouterr().out) == {"running": False, "instances": []}
+
+    with pytest.raises(SystemExit) as exit_info:
+        db.turso_status(all_ = True)
+
+    assert exit_info.value.code == 1
+    captured = capsys.readouterr()
+    assert "not valid JSON" in captured.err
+    assert captured.out.strip() == "", "a refusal must not emit a status document"
 
 def test_cli_main_routes_each_backend_verb(data_dir, monkeypatch):
     calls = []
