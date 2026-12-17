@@ -305,6 +305,15 @@ class test_body:
         for slipped in ("lanes = adv,mut,seam", "Lanes = adv,mut,seam"):
             spaced = body_problems(f"verify: rounds=2 clean=2 S0=0 S1=0 S2=0 S3=0 gates=3 {slipped} head=aaaaaaaaaaaaa")
             assert any("truncated" in p for p in spaced), (slipped, spaced)
+        # The whitespace-split guard must follow the tokenizer's key shape
+        # too: `lanes = adv mut seam` (space before and after the "=", then a
+        # space-separated list) was NOT caught while the guard was anchored on
+        # `lanes=` (S1, the heterogeneous mutation review 2026-12-18: relaxing
+        # the guard without a matching test left that mutation alive).
+        # MUT:lane-split-guard-key-spaces
+        for spaced_split in ("lanes = adv mut seam", "lanes =adv mut seam", "Lanes = adv mut seam"):
+            split = body_problems(f"verify: rounds=2 clean=2 S0=0 S1=0 S2=0 S3=0 gates=1 {spaced_split} head=aaaaaaaaaaaaa")
+            assert any("splits the lanes value" in p for p in split), (spaced_split, split)
         for leading in ("lanes=,123", "lanes=+123"):
             vanished = body_problems(f"verify: rounds=2 clean=2 S0=0 S1=0 S2=0 S3=0 gates=3 {leading} head=aaaaaaaaaaaaa")
             assert any("no readable value" in p for p in vanished), (leading, vanished)
