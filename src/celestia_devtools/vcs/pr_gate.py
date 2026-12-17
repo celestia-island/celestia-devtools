@@ -1724,11 +1724,9 @@ def artifact_drift_problems(repo: str, pr: int, *, runner = None) -> list[str]:
         # elsewhere is a lie a reader could act on (tairitsu #265 round-9 seam S3).
         # Name the surface the gate actually judges, and say the skip is not a
         # verdict on anything outside it.
-        print(
-            f"⏭️  {ARTIFACT_GATE_CATEGORY}: no hikari-shaped WIT / wasm-binding change "
-            f"({artifact_drift.RELEVANT_SURFACE}) in #{pr} — nothing judged; "
-            "this skip says nothing about WIT under any other layout"
-        )
+        surface = artifact_drift.RELEVANT_SURFACE
+        message = f"⏭️  {ARTIFACT_GATE_CATEGORY}: no hikari-shaped WIT / wasm-binding change ({surface}) in #{pr} — nothing judged; this skip says nothing about WIT under any other layout"
+        print(message)
         return []
 
     root, root_problems = _artifact_root()
