@@ -210,6 +210,42 @@ class test_body:
         dirty = body_problems("verify: rounds=3 clean=0 S0=1 S1=2 S2=9 S3=4 gates=1 hardcap=no parallel=3 parallel-kinds=123 head=aaaaaaaaaaaaa c3=3")
         assert any("clean=0" in p for p in dirty), dirty
 
+    def test_lanes_triple_accepted_and_incomplete_or_dirty_refused(self):
+        # 2026-12-17 user ruling B: the closure triple (lanes=123 or
+        # adv,mut,seam) replaces the c3 floor. It requires gate evidence and a
+        # clean record; a single lane name is a delta record and passes.
+        ok = body_problems("verify: rounds=2 clean=2 S0=0 S1=0 S2=0 S3=1 gates=3 lanes=123 head=aaaaaaaaaaaaa")
+        assert ok == [], ok
+        named = body_problems("verify: rounds=2 clean=2 S0=0 S1=0 S2=0 S3=1 gates=3 lanes=adv,mut,seam head=aaaaaaaaaaaaa")
+        assert named == [], named
+        nogates = body_problems("verify: rounds=2 clean=2 S0=0 S1=0 S2=0 S3=1 gates=0 lanes=123 head=aaaaaaaaaaaaa")
+        assert any("gates=0" in p for p in nogates), nogates
+        dirty = body_problems("verify: rounds=2 clean=2 S0=0 S1=1 S2=0 S3=1 gates=3 lanes=123 head=aaaaaaaaaaaaa")
+        assert any("unfixed blockers" in p for p in dirty), dirty
+        delta = body_problems("verify: rounds=1 clean=1 S0=0 S1=0 S2=0 S3=0 gates=1 lanes=mut")
+        assert delta == [], delta
+
+    def test_lanes_incomplete_and_unknown_refused(self):
+        # Negative controls: an incomplete digit set and an unknown lane name
+        # both refuse (the declaration must not silently degrade into "a
+        # closure" when three lanes were claimed).
+        incomplete = body_problems("verify: rounds=1 clean=1 S0=0 S1=0 S2=0 S3=0 gates=1 lanes=12 head=aaaaaaaaaaaaa")
+        assert any("not one lane of each kind" in p for p in incomplete), incomplete
+        unknown = body_problems("verify: rounds=1 clean=1 S0=0 S1=0 S2=0 S3=0 gates=1 lanes=bogus")
+        assert any("unknown lane" in p for p in unknown), unknown
+
+    def test_models_heterogeneity_shape_and_policy(self):
+        # T2 heterogeneity: two provider families are accepted, one family (or
+        # the same provider twice) is self-contradictory and refused.
+        ok = body_problems("verify: rounds=2 clean=2 S0=0 S1=0 S2=0 S3=1 gates=3 lanes=123 head=aaaaaaaaaaaaa models=celestia/glm-5.3-flash|zai-coding-cn/glm-5.3-flash")
+        assert ok == [], ok
+        one = body_problems("verify: rounds=2 clean=2 S0=0 S1=0 S2=0 S3=1 gates=3 lanes=123 head=aaaaaaaaaaaaa models=celestia/glm-5.3-flash")
+        assert any("one provider family" in p for p in one), one
+        same = body_problems("verify: rounds=2 clean=2 S0=0 S1=0 S2=0 S3=1 gates=3 lanes=123 head=aaaaaaaaaaaaa models=celestia/glm-5.3-flash|celestia/deepseek-flash")
+        assert any("one provider family" in p for p in same), same
+        malformed = body_problems("verify: rounds=2 clean=2 S0=0 S1=0 S2=0 S3=1 gates=3 lanes=123 head=aaaaaaaaaaaaa models=oops")
+        assert any("invalid entry" in p for p in malformed), malformed
+
     def test_actual_over_cap_accepted_without_hardcap(self):
         # 2026-12-04: no upper cap on actual — the over-cap/hardcap
         # bookkeeping relation is retired together with the rounds cap

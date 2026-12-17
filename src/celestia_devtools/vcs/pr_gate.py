@@ -427,7 +427,7 @@ _TOKEN_RE = re.compile(r"([A-Za-z][A-Za-z0-9_-]*)[ \t]*=[ \t]*([^\s`*（(，,；
 # Parallel accounting (2026-12-04 field law) — the same vocabulary
 # verify_account enforces: a record may declare `parallel=3` +
 # `parallel-kinds=123` and then the serial rounds floor relaxes.
-_KNOWN_FIELDS = {"rounds", "clean", "s0", "s1", "s2", "s3", "hardcap", "gates", "post-cap", "c3", "doc-lint", "budget", "hardware", "gates-behavior", "gates-static", "actual", "parallel", "parallel-kinds", "head", "model"}
+_KNOWN_FIELDS = {"rounds", "clean", "s0", "s1", "s2", "s3", "hardcap", "gates", "post-cap", "c3", "doc-lint", "budget", "hardware", "gates-behavior", "gates-static", "actual", "parallel", "parallel-kinds", "head", "model", "lanes", "models"}
 _COUNTER_FIELDS = ("rounds", "clean", "s0", "s1", "s2", "s3", "gates", "post-cap", "c3", "doc-lint", "actual", "parallel", "parallel-kinds")
 _HARD_ROUND_CAP = 6
 _HARDCAP_VALUES = {"yes", "no"}
@@ -1002,6 +1002,62 @@ def body_problems(body: str) -> list[str]:
     # policed so a typo surfaces instead of silently meaning nothing.
     if ("model" in fields) and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}/[A-Za-z0-9][A-Za-z0-9._-]{0,63}", fields["model"]):
         problems.append(f"verify record model={fields['model']!r} is not provider/model")
+
+    # 2026-12-17 收口三件套 (user ruling B): `lanes=` is the closure declaration
+    # that replaces the c3 floor; `models=` records the T2 heterogeneity.  This
+    # mirror only shape-checks them — the authority (`verify_account.py`) owns the
+    # policy and this file must never accept a record the scanner reds.
+    # Digits split per character (`123` = 1/2/3) because the token splitter eats
+    # commas (a field separator), so the digit string is the natural writing.
+    if "lanes" in fields:
+        lane_tokens: list[str] = []
+
+        for tok in re.split(r"[,/+ ]+", fields["lanes"]):
+            if tok:
+                lane_tokens.extend(list(tok) if tok.isdigit() else [tok])
+
+        known_lanes = {"adv", "mut", "seam", "1", "2", "3"}
+        bad = [t for t in lane_tokens if t not in known_lanes]
+
+        if (not lane_tokens) or bad:
+            problems.append(f"verify record lanes={fields['lanes']!r} names unknown lane(s) {bad or '(empty)'}")
+        else:
+            digits = {t for t in lane_tokens if t.isdigit()}
+            named = {t for t in lane_tokens if not t.isdigit()}
+            complete = (digits == {"1", "2", "3"}) or (named == {"adv", "mut", "seam"})
+
+            if digits and (not complete):
+                problems.append(f"verify record lanes={fields['lanes']!r} is not one lane of each kind (write 123 or adv,mut,seam for the triple, or a single lane name for a delta)")
+
+    if "models" in fields:
+        # Separator is `|` only: the token splitter eats commas, so
+        # `models=a/x,b/y` would arrive here as just `a/x` — a single family.
+        model_tokens = [t for t in re.split(r"[| ]+", fields["models"]) if t]
+        bad = [t for t in model_tokens if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}/[A-Za-z0-9][A-Za-z0-9._-]{0,63}", t)]
+
+        if (not model_tokens) or bad:
+            problems.append(f"verify record models={fields['models']!r} has an invalid entry {bad or '(empty)'} (each must be provider/model, separated by |)")
+
+    # 2026-12-17 收口三件套策略（mirror of verify_account._lane_policy）:
+    # `lanes=123` (or adv,mut,seam) is the closure declaration and requires
+    # gate evidence + a clean record; a single lane name is a delta record.
+    if "lanes" in fields:
+        named_tokens = {t for t in re.split(r"[,/+ ]+", fields["lanes"]) if t and not t.isdigit()}
+        digit_tokens = {d for t in re.split(r"[,/+ ]+", fields["lanes"]) if t for d in (list(t) if t.isdigit() else [])}
+        complete = (digit_tokens == {"1", "2", "3"}) or (named_tokens == {"adv", "mut", "seam"})
+
+        if complete:
+            if numbers.get("gates", 0) < 1:
+                problems.append(f"verify record lanes={fields['lanes']!r} but gates=0 (the triple needs green gates on the frozen SHA)")
+
+            if (numbers.get("s0", 1) != 0) or (numbers.get("s1", 1) != 0):
+                problems.append(f"verify record lanes={fields['lanes']!r} with S0={numbers.get('s0', 0)} S1={numbers.get('s1', 0)} (unfixed blockers cannot declare closure)")
+
+    if "models" in fields:
+        families = {m.split("/", 1)[0] for m in re.split(r"[| ]+", fields["models"]) if m}
+
+        if len(families) < 2:
+            problems.append(f"verify record models={fields['models']!r} names only one provider family (T2 heterogeneity needs >=2)")
 
     if problems:
         return problems
