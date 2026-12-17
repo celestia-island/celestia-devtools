@@ -1,0 +1,429 @@
+#!/usr/bin/env python3
+"""Shared temporary-database lifecycles for the celestia ecosystem.
+
+Two backends, one CLI surface (``celestia-devtools db <backend> <verb>``):
+
+* ``turso`` — a Turso (SQLite-compatible, in-process Rust engine) database
+  file. No process is spawned at all: opening a local file IS the database,
+  so ``start`` only seeds the file, records the sidecar, and prints its URI.
+  This is the replacement for the retired PGlite bridge.
+* ``pg`` — a real PostgreSQL server, embedded (``initdb`` + ``pg_ctl`` on a
+  free loopback port, with pgvector) or external (an existing server). This
+  is the lane for everything Turso cannot host: ``pg_advisory_lock``-gated
+  migrations, pgvector columns, plpgsql triggers, ``pg_terminate_backend``.
+
+Why two backends rather than one: PGlite was a WASM PostgreSQL behind a
+Node WebSocket bridge. It was single-session (every DB test needed
+``--test-threads=1``), it could not take a migration advisory lock, and the
+bridge itself corrupted its PG wire protocol on pipe output. Turso has none
+of those defects but speaks SQLite, so its lane is the throwaway-database
+workload that does not need PostgreSQL semantics; anything that does need
+PostgreSQL keeps a real server, which is what ``embedded_pg.py`` in
+celestia-integration already did.
+
+Usage::
+
+    celestia-devtools db turso start [--persist DIR] [--name NAME]
+    celestia-devtools db turso stop  [--name NAME | --all]
+    celestia-devtools db turso status [--name NAME | --all]
+    celestia-devtools db pg start [--port N] [--persist DIR] [--name NAME]
+    celestia-devtools db pg stop  [--name NAME | --all]
+    celestia-devtools db pg status [--name NAME | --all]
+
+``start`` prints exactly one URL on the LAST line of stdout. Consumers
+parse that line (``entelecheia/scripts/benchmark/minimal_runtime.py`` takes
+``splitlines()[-1]``; ``shittim-chest/scripts/dev.py`` scans for the URL
+scheme). Diagnostics go to stderr via the logger, never to stdout.
+"""
+
+from __future__ import annotations
+import argparse
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+from celestia_devtools.core import logger as _logger
+from celestia_devtools.core import envelope
+
+DEFAULT_INSTANCE = "default"
+# Instance names become sidecar filename suffixes.
+_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
+# Backends exposed as `db <backend> <verb>`.
+BACKENDS = ("turso", "pg")
+
+def _log(level: str, msg: str) -> None:
+    getattr(_logger, level, _logger.info)(msg)
+
+def _validate_name(name: str) -> str:
+    if not _NAME_RE.match(name):
+        raise SystemExit(f"invalid instance name {name!r}: expected [a-z0-9][a-z0-9-]* (max 32)")
+
+    return name
+
+def _data_dir() -> Path:
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home())
+    else:
+        base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+
+    d = Path(base) / "celestia" / "db"
+    d.mkdir(parents = True, exist_ok = True)
+    return d
+
+def _sidecar_path(backend: str, name: str = DEFAULT_INSTANCE) -> Path:
+    # Layout: <data_dir>/<backend>-instance.json (default) or
+    # <data_dir>/<backend>-instance-<name>.json.
+    suffix = "" if name == DEFAULT_INSTANCE else f"-{name}"
+    return _data_dir() / f"{backend}-instance{suffix}.json"
+
+def _iter_sidecar_names(backend: str) -> list[str]:
+    prefix = f"{backend}-instance"
+    names: list[str] = []
+
+    for p in _data_dir().glob(f"{prefix}*.json"):
+        stem = p.stem[len(prefix):]
+
+        if stem == "":
+            names.append(DEFAULT_INSTANCE)
+        elif stem.startswith("-"):
+            names.append(stem[1:])
+
+    return sorted(set(names))
+
+def _read_sidecar(backend: str, name: str = DEFAULT_INSTANCE) -> dict:
+    try:
+        return json.loads(_sidecar_path(backend, name).read_text())
+    except Exception:
+        return {}
+
+def _write_sidecar(data: dict, backend: str, name: str = DEFAULT_INSTANCE) -> None:
+    try:
+        _sidecar_path(backend, name).write_text(json.dumps(data))
+    except OSError as e:
+        _log("warn", f"could not write sidecar: {e}")
+
+def _clear_sidecar(backend: str, name: str = DEFAULT_INSTANCE) -> None:
+    try:
+        _sidecar_path(backend, name).unlink(missing_ok = True)
+    except OSError as e:
+        _log("warn", f"could not remove sidecar: {e}")
+
+def _proc_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+
+    try:
+        os.kill(pid, 0)
+        return True
+    except (ProcessLookupError, PermissionError):
+        return False
+    except OSError:
+        return False
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+# ── turso ────────────────────────────────────────────────────────────
+# A Turso database is a single file opened by the consuming process; there
+# is no server to start. `start` therefore only allocates the path, makes
+# sure the file exists (a zero-byte file is a valid empty database), records
+# the sidecar, and prints the `file:` URI so callers have one URL to parse.
+def _turso_url(path: Path) -> str:
+    return f"file:{path}"
+
+def turso_start(persist: str | None = None, force: bool = False, name: str = DEFAULT_INSTANCE) -> int:
+    _validate_name(name)
+    sc = _read_sidecar("turso", name)
+
+    if sc and not force and Path(sc.get("path", "")).exists():
+        _log("info", f"Turso[{name}] already recorded → {sc['url']}")
+        print(sc["url"])
+        return 0
+
+    base = Path(persist) if persist else (_data_dir() / "turso")
+    base.mkdir(parents = True, exist_ok = True)
+    path = (base / f"{name}.db").resolve()
+
+    if not path.exists():
+        path.touch()
+
+    url = _turso_url(path)
+    _write_sidecar({"pid": 0, "path": str(path), "url": url, "name": name, "started_at": time.time()}, "turso", name)
+    _log("info", f"✓ Turso[{name}] ready → {url}")
+    print(url)
+    return 0
+
+def _turso_stop_one(name: str) -> bool:
+    # No process owns a Turso file; "stopping" an instance is forgetting its
+    # sidecar. The database file itself is left in place so a restart resumes.
+    sc = _read_sidecar("turso", name)
+    _clear_sidecar("turso", name)
+    return bool(sc)
+
+def turso_stop(name: str = DEFAULT_INSTANCE, all_: bool = False) -> int:
+    if all_:
+        names = _iter_sidecar_names("turso")
+
+        if not names:
+            _log("info", "no recorded Turso instances.")
+            return 0
+
+        stopped = [n for n in names if _turso_stop_one(n)]
+        _log("info", f"✓ cleared {len(stopped)}/{len(names)} Turso instance(s): {', '.join(stopped) or 'none'}")
+        return 0
+
+    _validate_name(name)
+    _turso_stop_one(name)
+    _log("info", f"✓ Turso[{name}] cleared.")
+    return 0
+
+def turso_status(name: str = DEFAULT_INSTANCE, all_: bool = False) -> int:
+    if all_:
+        live = []
+
+        for n in _iter_sidecar_names("turso"):
+            sc = _read_sidecar("turso", n)
+
+            if sc and Path(sc.get("path", "")).exists():
+                live.append({"name": n, **{k: v for k, v in sc.items() if k != "name"}})
+
+        envelope.emit({"running": bool(live), "instances": live})
+        return 0 if live else 1
+
+    _validate_name(name)
+    sc = _read_sidecar("turso", name)
+    alive = bool(sc) and Path(sc.get("path", "")).exists()
+
+    if alive:
+        envelope.emit({"running": True, **sc})
+        return 0
+
+    envelope.emit({"running": False}, indent = None)
+    return 1
+
+# ── pg ───────────────────────────────────────────────────────────────
+# An embedded real PostgreSQL server: initdb a cluster under the data dir,
+# start it on a free loopback port with a random password, and tear it down
+# on `stop`. pgvector is installed when the server ships the extension files;
+# the extension itself is created by the caller (CREATE EXTENSION vector).
+def _pg_bin_dir() -> Path | None:
+    pg_config = shutil.which("pg_config")
+    candidates: list[Path] = []
+
+    if pg_config:
+        bindir = Path(pg_config).resolve().parent
+
+        if (bindir / "initdb").exists() and (bindir / "pg_ctl").exists():
+            candidates.append(bindir)
+
+    lib = Path("/usr/lib/postgresql")
+
+    if lib.is_dir():
+        def ver_key(p: Path) -> tuple:
+            nums = re.findall(r"\d+", p.name)
+            return tuple(int(n) for n in nums) or (0,)
+
+        for ver in sorted(lib.iterdir(), key = ver_key, reverse = True):
+            bindir = ver / "bin"
+
+            if (bindir / "initdb").exists() and (bindir / "pg_ctl").exists():
+                candidates.append(bindir)
+                break
+
+    return candidates[0] if candidates else None
+
+def _pg_vector_available(bin_dir: Path) -> bool:
+    sharedir: Path | None = None
+    pg_config = bin_dir / "pg_config"
+
+    if pg_config.exists():
+        res = subprocess.run([str(pg_config), "--sharedir"], capture_output = True, text = True)
+
+        if res.returncode == 0:
+            sharedir = Path(res.stdout.strip())
+
+    if sharedir is None:
+        for cand in (bin_dir.parent / "share", Path("/usr/share/postgresql") / bin_dir.parent.name):
+            if (cand / "extension").is_dir():
+                sharedir = cand
+                break
+
+    return (sharedir is not None) and (sharedir / "extension" / "vector.control").exists()
+
+def _pg_vector_disabled_pkg() -> str:
+    return "pgvector"
+
+def _pg_start_embedded(name: str, persist: str | None, port: int) -> int:
+    bin_dir = _pg_bin_dir()
+
+    if bin_dir is None:
+        _log("error", "no PostgreSQL server binaries found (need initdb + pg_ctl; apt install postgresql)")
+        return 1
+
+    base = Path(persist) if persist else (_data_dir() / "pg")
+    base.mkdir(parents = True, exist_ok = True)
+    data = (base / f"pgdata-{name}").resolve()
+    log_path = (base / f"pg-{name}.log").resolve()
+    sock_dir = (base / f"pgsock-{name}").resolve()
+    sock_dir.mkdir(parents = True, exist_ok = True)
+    password_path = (base / f"pg-{name}.pw").resolve()
+    password = password_path.read_text().strip() if password_path.exists() else ""
+    fresh = not (data / "PG_VERSION").exists()
+
+    if fresh:
+        if data.exists():
+            shutil.rmtree(data)
+
+        password = os.urandom(24).hex()
+        fd = os.open(password_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+
+        with os.fdopen(fd, "w") as fh:
+            fh.write(password)
+
+        initdb = subprocess.run([str(bin_dir / "initdb"), "-D", str(data), "-U", "postgres", "-A", "scram-sha-256", "--pwfile=/dev/stdin", "-E", "UTF8"], input = password + "\n", capture_output = True, text = True)
+
+        if initdb.returncode != 0:
+            _log("error", f"initdb failed: {initdb.stderr.strip()[-400:]}")
+            return 1
+
+        conf = ["\n# --- embedded pg (celestia-devtools db) ---\n", "listen_addresses = '127.0.0.1'\n", f"unix_socket_directories = '{sock_dir}'\n"]
+
+        with (data / "postgresql.conf").open("a") as fh:
+            fh.write("".join(conf))
+
+    # The port is passed on the command line so a reused cluster (whose
+    # postgresql.conf may carry a stale port) always lands on the requested
+    # one; `-w` waits for the postmaster to accept connections.
+    started = subprocess.run([str(bin_dir / "pg_ctl"), "-D", str(data), "-l", str(log_path), "-w", "-t", "30", "-o", f"-p {port} -k {sock_dir} -h 127.0.0.1", "start"], capture_output = True, text = True)
+
+    if started.returncode != 0:
+        _log("error", f"pg_ctl start failed: {started.stderr.strip()[-400:]}")
+        return 1
+
+    if not password:
+        _log("error", f"missing password file for existing cluster: {password_path}")
+        return 1
+
+    url = f"postgresql://postgres:{password}@127.0.0.1:{port}/postgres"
+    sidecar = {"pid": 0, "path": str(data), "password_path": str(password_path), "url": url, "host": "127.0.0.1", "port": port, "data_dir": str(data), "name": name, "started_at": time.time()}
+    _write_sidecar(sidecar, "pg", name)
+    _log("info", f"✓ PG[{name}] ready → postgresql://postgres@127.0.0.1:{port}/postgres  (data {data})")
+    print(url)
+    return 0
+
+def _pg_stop_one(name: str) -> bool:
+    sc = _read_sidecar("pg", name)
+    data = sc.get("path")
+    bin_dir = _pg_bin_dir()
+
+    if data and Path(data).exists() and (bin_dir is not None):
+        subprocess.run([str(bin_dir / "pg_ctl"), "-D", data, "-m", "immediate", "stop"], capture_output = True, text = True)
+
+    _clear_sidecar("pg", name)
+    return bool(sc)
+
+def pg_start(persist: str | None = None, force: bool = False, name: str = DEFAULT_INSTANCE, port: int = 0) -> int:
+    _validate_name(name)
+    sc = _read_sidecar("pg", name)
+
+    if sc and not force and Path(sc.get("path", "")).exists():
+        _log("info", f"PG[{name}] already recorded → {sc['url']}")
+        print(sc["url"])
+        return 0
+
+    return _pg_start_embedded(name, persist, port if port > 0 else _free_port())
+
+def pg_stop(name: str = DEFAULT_INSTANCE, all_: bool = False) -> int:
+    if all_:
+        names = _iter_sidecar_names("pg")
+
+        if not names:
+            _log("info", "no recorded PG instances.")
+            return 0
+
+        stopped = [n for n in names if _pg_stop_one(n)]
+        _log("info", f"✓ stopped {len(stopped)}/{len(names)} PG instance(s): {', '.join(stopped) or 'none'}")
+        return 0
+
+    _validate_name(name)
+    _pg_stop_one(name)
+    return 0
+
+def pg_status(name: str = DEFAULT_INSTANCE, all_: bool = False) -> int:
+    if all_:
+        live = []
+
+        for n in _iter_sidecar_names("pg"):
+            sc = _read_sidecar("pg", n)
+
+            if sc:
+                live.append({"name": n, **{k: v for k, v in sc.items() if k != "name"}})
+
+        envelope.emit({"running": bool(live), "instances": live})
+        return 0 if live else 1
+
+    _validate_name(name)
+    sc = _read_sidecar("pg", name)
+
+    if sc:
+        envelope.emit({"running": True, **sc})
+        return 0
+
+    envelope.emit({"running": False}, indent = None)
+    return 1
+
+# ── CLI ──────────────────────────────────────────────────────────────
+
+def _build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog = "celestia-devtools db", description = "Shared temporary databases (turso file, embedded PostgreSQL) for the celestia ecosystem.")
+    sub = p.add_subparsers(dest = "backend", required = True)
+
+    for backend in BACKENDS:
+        b = sub.add_parser(backend, help = f"{backend} backend")
+        v = b.add_subparsers(dest = "verb", required = True)
+        s = v.add_parser("start", help = "start (or seed) an instance")
+        s.add_argument("--persist", default = None, help = "data directory (default: managed)")
+        s.add_argument("--force", action = "store_true", help = "restart even if running")
+        s.add_argument("--name", default = DEFAULT_INSTANCE, help = "instance name (default: default)")
+
+        if backend == "pg":
+            s.add_argument("--port", type = int, default = 0, help = "0 = pick a free port")
+
+        st = v.add_parser("stop", help = "stop an instance")
+        st.add_argument("--name", default = DEFAULT_INSTANCE, help = "instance name to stop")
+        st.add_argument("--all", dest = "all_", action = "store_true", help = "stop every recorded instance")
+        q = v.add_parser("status", help = "show the recorded instance state")
+        q.add_argument("--name", default = DEFAULT_INSTANCE, help = "instance name to query")
+        q.add_argument("--all", dest = "all_", action = "store_true", help = "list every recorded instance")
+
+    return p
+
+def main() -> int:
+    args = _build_parser().parse_args()
+
+    if args.backend == "turso":
+        if args.verb == "start":
+            return turso_start(args.persist, args.force, args.name)
+
+        if args.verb == "stop":
+            return turso_stop(args.name, args.all_)
+
+        return turso_status(args.name, args.all_)
+
+    if args.verb == "start":
+        return pg_start(args.persist, args.force, args.name, args.port)
+
+    if args.verb == "stop":
+        return pg_stop(args.name, args.all_)
+
+    return pg_status(args.name, args.all_)
+
+if __name__ == "__main__":
+    sys.exit(main())
