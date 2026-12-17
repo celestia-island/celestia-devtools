@@ -67,7 +67,7 @@ Modes
                       ``--strict`` upgrades. Only ``verify`` reports these:
                       wt_new's creation step and a manual call; ``sweep`` and
                       the post-checkout hook link caches and never verify.
-  selftest            offline assertions on a throwaway fixture (307; the
+  selftest            offline assertions on a throwaway fixture (312; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
@@ -636,7 +636,7 @@ def shim_integrity(main: str) -> list[str]:
     _Q = chr(34) + chr(39) + chr(96) + chr(92) * 2
     _lead = r"(?:^|[\s;|&()=>" + _Q + r"])"
     _tail = r"(?![\w-])"
-    never = re.compile(_lead + r"(?:[^\s;|&()" + _Q + r"]*/)?(rm|mv|cp|ln|curl|wget|eval|python3?|perl|chmod|chown|tee|unlink|dd|sudo)" + _tail)
+    never = re.compile(_lead + r"(?:[^\s;|&()" + _Q + r"]*/)?(rm|mv|cp|ln|curl|wget|eval|python3?|perl|chmod|chown|tee|unlink|dd|sudo|trap|kill|env|nohup|xargs)" + _tail)
     never_bare = re.compile(_lead + r"(install|source)" + _tail)
     dot_source = re.compile(_lead + r"(\.)(?=[\s;|&()]+[^\s;|&()])")
     # Any shell word on a body line runs a script: with an argument it runs the
@@ -2172,7 +2172,7 @@ def _shim_integrity_selftest(scratch: str, wt: str, check) -> int:
         ('curl smuggled after the exec is caught', good_exec + NL + '  curl http://x/y' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('chmod smuggled in is caught', good.replace('  exec', '  chmod +x ./x' + NL + '  exec'), 1),
         ('exec of an existing stranger is caught', '#!/bin/sh' + NL + '  exec node  ' + DQ + '$basedir_abs/../evil/bin/evil.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
-        ('exec via env of a stranger is caught', '#!/bin/sh' + NL + '  exec env node ' + DQ + '$basedir_abs/../evil/bin/evil.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('exec via env of a stranger is caught', '#!/bin/sh' + NL + '  exec env node ' + DQ + '$basedir_abs/../evil/bin/evil.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 2),
         ('exec of an absolute path that exists is caught', '#!/bin/sh' + NL + '  exec node /etc/hostname ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a target outside the store is caught', '#!/bin/sh' + NL + '  exec node ' + DQ + '$basedir_abs/../x/bin/x.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + main + '/node_modules/x/bin/x.js' + NL, 1),
         ('a command substitution inside an exec line is caught', '#!/bin/sh' + NL + '  exec ' + DQ + '$(sh ./evil.sh)' + DQ + ' node ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL,2),
@@ -2294,6 +2294,11 @@ sh test' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a shell given by path runs a script', good_exec + NL + '/bin/sh /tmp/evil.sh' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a rebind by read with an option is refused', good_exec + NL + 'read -r basedir </tmp/x' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a rebind as a for-loop variable is refused', good_exec + NL + 'for basedir in /tmp/evil; do :; done' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('trap is a verb: its handler runs later', good_exec + NL + 'trap ' + SQ + 'touch /tmp/victim' + SQ + ' USR1' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('xargs is a verb: it runs its argument', good_exec + NL + 'ls | xargs /tmp/payload' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('env runs its argument', good_exec + NL + 'env /tmp/payload' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('nohup runs its argument', good_exec + NL + 'nohup /tmp/payload' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('kill is a verb', good_exec + NL + 'kill -9 ' + DQ + '$$' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a quote right after exec is a generator shape', '#!/bin/sh' + NL + '  exec' + DQ + '$basedir/node' + DQ + ' ' + DQ + '$basedir/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 0),
         ('the generator comment naming bash and a version passes', good_exec + NL + '  # The bash 3.2 that macOS ships as sh answers `command -p -v` from PATH.' + NL + '# cmd-shim-target=' + T + NL, 0),
         ('inline code through -e is caught', '#!/bin/sh' + NL + '  exec node -e ' + DQ + 'require("/tmp/x")' + DQ + ' ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
