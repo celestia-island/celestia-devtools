@@ -15,7 +15,6 @@ Nothing here spawns a real server; the real-process behaviour is covered by
 
 from __future__ import annotations
 import json
-import os
 from pathlib import Path
 import pytest
 from celestia_devtools.env import db
@@ -134,16 +133,29 @@ def test_pg_start_prints_a_url_carrying_the_password(data_dir, tmp_path, monkeyp
     assert db.pg_start(name = "neo", persist = str(tmp_path / "pg")) == 0
     printed = capsys.readouterr().out.strip().splitlines()[-1]
     sc = db._read_sidecar("pg", "neo")
-    assert printed == sc["url"]
+    # The DSN is printed for the consumer that starts the server; it is NOT
+    # stored in the sidecar (status output and state backups must not carry it).
+    assert "url" not in sc
     assert printed.startswith("postgresql://postgres:")
     assert "@127.0.0.1:15432/postgres" in printed
     password = printed.split("postgresql://postgres:", 1)[1].split("@", 1)[0]
     pw_path = Path(sc["password_path"])
     assert pw_path.read_text() == password
     assert (pw_path.stat().st_mode & 0o777) == 0o600
-    # the port must reach postmaster through pg_ctl -o, not a stale config
+    # The sidecar is credential-adjacent (it names the password file), so it is
+    # not world-readable either.
+    assert (db._sidecar_path("pg", "neo").stat().st_mode & 0o777) == 0o600
+    # The port must reach postmaster through pg_ctl -o, not a stale config.
     pg_ctl = [c for c, _ in calls if c[0].endswith("pg_ctl")][-1]
     assert "15432" in pg_ctl[pg_ctl.index("-o") + 1]
+    # initdb must actually authenticate: a trust-auth cluster would accept any
+    # connection without the password this test just pinned.
+    initdb = [c for c, _ in calls if c[0].endswith("initdb")][-1]
+    assert initdb[initdb.index("-A") + 1] == "scram-sha-256"
+    assert "--pwfile=/dev/stdin" in initdb
+    # And the password has to reach that flag's stdin.
+    initdb_call = [k for c, k in calls if c[0].endswith("initdb")][-1]
+    assert initdb_call["input"] == (password + "\n")
 
 def test_pg_stop_uses_pg_ctl_on_the_recorded_datadir(data_dir, tmp_path, monkeypatch):
     bin_dir = tmp_path / "pgbin"
@@ -176,3 +188,105 @@ def test_parser_exposes_both_backends():
 def test_cli_returns_status_exit_code(data_dir, monkeypatch):
     monkeypatch.setattr(db.sys, "argv", ["db", "turso", "status"])
     assert db.main() == 1
+
+# ── pg status / reuse (the liveness seam) ────────────────────────────
+
+def test_pg_status_reports_a_dead_cluster_as_not_running(data_dir, tmp_path, monkeypatch, capsys):
+    data = tmp_path / "pgdata"
+    data.mkdir()
+    pw = tmp_path / "pg.pw"
+    pw.write_text("secret")
+    db._write_sidecar({"path": str(data), "password_path": str(pw), "port": 5000}, "pg", "dead")
+    monkeypatch.setattr(db, "_pg_alive", lambda sc: False)
+    assert db.pg_status(name = "dead") == 1
+    assert json.loads(capsys.readouterr().out) == {"running": False}
+
+def test_pg_status_lists_only_live_instances_and_never_a_dsn(data_dir, tmp_path, monkeypatch, capsys):
+    for name in ("up", "down"):
+        data = tmp_path / f"pgdata-{name}"
+        data.mkdir()
+        db._write_sidecar({"path": str(data), "password_path": str(tmp_path / "p.pw"), "port": 5000}, "pg", name)
+
+    monkeypatch.setattr(db, "_pg_alive", lambda sc: sc["path"].endswith("pgdata-up"))
+    assert db.pg_status(all_ = True) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert [i["name"] for i in payload["instances"]] == ["up"]
+    assert all("url" not in i for i in payload["instances"]), "status must not echo a DSN"
+
+def test_pg_start_reports_a_stale_sidecar_and_rebuilds(data_dir, tmp_path, monkeypatch, capsys):
+    data = tmp_path / "pgdata"
+    data.mkdir()
+    pw = tmp_path / "pg.pw"
+    pw.write_text("old")
+    db._write_sidecar({"path": str(data), "password_path": str(pw), "port": 5000}, "pg", "neo")
+    monkeypatch.setattr(db, "_pg_alive", lambda sc: False)
+    started = []
+    monkeypatch.setattr(db, "_pg_start_embedded", lambda name, persist, port: (started.append((name, port)) or 0))
+    monkeypatch.setattr(db, "_free_port", lambda: 5001)
+    assert db.pg_start(name = "neo") == 0
+    assert started == [("neo", 5001)]
+
+def test_pg_start_reuses_a_live_cluster_and_prints_the_rebuilt_dsn(data_dir, tmp_path, monkeypatch, capsys):
+    data = tmp_path / "pgdata"
+    data.mkdir()
+    pw = tmp_path / "pg.pw"
+    pw.write_text("sekrit")
+    db._write_sidecar({"path": str(data), "password_path": str(pw), "port": 5000}, "pg", "neo")
+    monkeypatch.setattr(db, "_pg_alive", lambda sc: True)
+    assert db.pg_start(name = "neo") == 0
+    assert capsys.readouterr().out.strip().splitlines()[-1] == ("postgresql://postgres:sekrit@127.0.0.1:5000/postgres")
+
+def test_pg_start_refuses_a_reused_cluster_without_a_password(data_dir, tmp_path, monkeypatch):
+    data = tmp_path / "pgdata"
+    data.mkdir()
+    db._write_sidecar({"path": str(data), "password_path": str(tmp_path / "gone.pw"), "port": 5000}, "pg", "neo")
+    monkeypatch.setattr(db, "_pg_alive", lambda sc: True)
+    started = []
+    monkeypatch.setattr(db, "_pg_start_embedded", lambda name, persist, port: (started.append(name) or 0))
+    assert db.pg_start(name = "neo") == 0
+    assert started == ["neo"], "a sidecar naming a missing password file must rebuild"
+
+def test_turso_sidecar_missing_its_path_is_not_treated_as_a_live_instance(data_dir, monkeypatch, capsys):
+    # Path("") is the cwd, so an emptied sidecar used to look present.
+    db._write_sidecar({"url": "file:/somewhere.db"}, "turso", "neo")
+    assert db.turso_start(name = "neo") == 0
+    sc = db._read_sidecar("turso", "neo")
+    assert sc["path"], "start must repair the sidecar rather than keep the broken one"
+
+def test_turso_sidecar_is_0600(data_dir):
+    assert db.turso_start(name = "neo") == 0
+    assert (db._sidecar_path("turso", "neo").stat().st_mode & 0o777) == 0o600
+
+def test_status_output_survives_a_corrupt_sidecar(data_dir, capsys):
+    db._sidecar_path("turso", "bad").write_text("{not json")
+    assert db.turso_status(all_ = True) == 1
+    assert json.loads(capsys.readouterr().out) == {"running": False, "instances": []}
+
+def test_cli_main_routes_each_backend_verb(data_dir, monkeypatch):
+    calls = []
+    monkeypatch.setattr(db, "turso_start", lambda persist, force, name: (calls.append(("t-start", persist, force, name)) or 0))
+    monkeypatch.setattr(db, "turso_stop", lambda name, all_: (calls.append(("t-stop", name, all_)) or 0))
+    monkeypatch.setattr(db, "pg_start", lambda persist, force, name, port: (calls.append(("p-start", persist, force, name, port)) or 0))
+    monkeypatch.setattr(db, "pg_stop", lambda name, all_: (calls.append(("p-stop", name, all_)) or 0))
+    monkeypatch.setattr(db.sys, "argv", ["db", "turso", "start", "--persist", "/tmp/x", "--force", "--name", "n"])
+    assert db.main() == 0
+    monkeypatch.setattr(db.sys, "argv", ["db", "pg", "start", "--name", "n", "--port", "7"])
+    assert db.main() == 0
+    monkeypatch.setattr(db.sys, "argv", ["db", "pg", "stop", "--all"])
+    assert db.main() == 0
+    assert calls == [("t-start", "/tmp/x", True, "n"), ("p-start", None, False, "n", 7), ("p-stop", "default", True)]
+
+def test_start_writes_only_the_url_to_stdout(data_dir, monkeypatch, capsys):
+    """stdout carries the URL and nothing else; diagnostics go to stderr."""
+    monkeypatch.setattr(db.sys, "argv", ["db", "turso", "start", "--name", "quiet"])
+    assert db.main() == 0
+    captured = capsys.readouterr()
+    lines = captured.out.strip().splitlines()
+    assert lines == [lines[-1]], f"stdout carried more than the URL: {lines}"
+    assert lines[-1].startswith("file:")
+    assert captured.err, "the progress line should have gone to stderr"
+
+def test_status_stdout_is_parseable_json(data_dir, monkeypatch, capsys):
+    monkeypatch.setattr(db.sys, "argv", ["db", "turso", "status"])
+    assert db.main() == 1
+    assert json.loads(capsys.readouterr().out) == {"running": False}

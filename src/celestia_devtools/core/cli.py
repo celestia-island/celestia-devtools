@@ -30,7 +30,7 @@ from this help)::
     wsl-ensure         Ensure a shared WSL2 dev distro exists (rust/just/docker)
     qemu-ensure        Install a zero-root QEMU for the host platform
     db                 Start/stop a shared temporary database (turso file, embedded pg)
-    pglite             Deprecated: alias of `db pg` (the retired WASM bridge)
+    pglite             Legacy PGlite bridge (kept while consumers migrate; prefer db)
     serve              Shared process-supervision (ProcessManager) for dev scripts
     daemon             Build/generate/start malkuth-supervised dev services
     locate             Locate a celestia-island crate checkout

@@ -6,7 +6,8 @@ Two backends, one CLI surface (``celestia-devtools db <backend> <verb>``):
 * ``turso`` — a Turso (SQLite-compatible, in-process Rust engine) database
   file. No process is spawned at all: opening a local file IS the database,
   so ``start`` only seeds the file, records the sidecar, and prints its URI.
-  This is the replacement for the retired PGlite bridge.
+  This is the lane that replaces the PGlite bridge; the ``pglite`` subcommand
+  stays until every consumer has moved over.
 * ``pg`` — a real PostgreSQL server, embedded (``initdb`` + ``pg_ctl`` on a
   free loopback port, with pgvector) or external (an existing server). This
   is the lane for everything Turso cannot host: ``pg_advisory_lock``-gated
@@ -59,6 +60,16 @@ BACKENDS = ("turso", "pg")
 def _log(level: str, msg: str) -> None:
     getattr(_logger, level, _logger.info)(msg)
 
+def _stderr_only() -> None:
+    """Send the human-facing log lines to stderr.
+
+    The shared logger defaults to stdout, and this facility promises its
+    consumers that stdout carries exactly one URL on its last line (they parse
+    ``splitlines()[-1]``). Without this, every progress line would land in the
+    stream they are told to parse.
+    """
+    _logger._default.configure(stream = sys.stderr)
+
 def _validate_name(name: str) -> str:
     if not _NAME_RE.match(name):
         raise SystemExit(f"invalid instance name {name!r}: expected [a-z0-9][a-z0-9-]* (max 32)")
@@ -102,9 +113,17 @@ def _read_sidecar(backend: str, name: str = DEFAULT_INSTANCE) -> dict:
         return {}
 
 def _write_sidecar(data: dict, backend: str, name: str = DEFAULT_INSTANCE) -> None:
+    # 0600: a sidecar names a password file (pg) or a database path (turso),
+    # so it is credential-adjacent state, not a world-readable status file.
+    path = _sidecar_path(backend, name)
+
     try:
-        _sidecar_path(backend, name).write_text(json.dumps(data))
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+
+        with os.fdopen(fd, "w") as fh:
+            fh.write(json.dumps(data))
     except OSError as e:
+        _log("warn", f"could not write sidecar: {e}")
         _log("warn", f"could not write sidecar: {e}")
 
 def _clear_sidecar(backend: str, name: str = DEFAULT_INSTANCE) -> None:
@@ -142,9 +161,12 @@ def turso_start(persist: str | None = None, force: bool = False, name: str = DEF
     _validate_name(name)
     sc = _read_sidecar("turso", name)
 
-    if sc and not force and Path(sc.get("path", "")).exists():
-        _log("info", f"Turso[{name}] already recorded → {sc['url']}")
-        print(sc["url"])
+    recorded_path = sc.get("path") or ""
+    recorded_url = sc.get("url") or ""
+
+    if recorded_path and recorded_url and (not force) and Path(recorded_path).exists():
+        _log("info", f"Turso[{name}] already recorded -> {recorded_url}")
+        print(recorded_url)
         return 0
 
     base = Path(persist) if persist else (_data_dir() / "turso")
@@ -257,8 +279,38 @@ def _pg_vector_available(bin_dir: Path) -> bool:
 
     return (sharedir is not None) and (sharedir / "extension" / "vector.control").exists()
 
-def _pg_vector_disabled_pkg() -> str:
-    return "pgvector"
+def _pg_password_of(sidecar: dict) -> str:
+    path = sidecar.get("password_path") or ""
+
+    if not path:
+        return ""
+
+    try:
+        return Path(path).read_text().strip()
+    except OSError:
+        return ""
+
+def _pg_url(sidecar: dict, password: str) -> str:
+    host = sidecar.get("host") or "127.0.0.1"
+    port = sidecar.get("port") or 0
+    return f"postgresql://postgres:{password}@{host}:{port}/postgres"
+
+def _pg_alive(sidecar: dict) -> bool:
+    """Is the recorded cluster actually accepting connections?
+
+    A sidecar names a data directory; a data directory outlives a crashed or
+    stopped postmaster, so existence alone answers the wrong question (the
+    PGlite facility made the same distinction with a pid probe). `pg_ctl
+    status` exits 0 only for a live server.
+    """
+    data = sidecar.get("path") or ""
+    bin_dir = _pg_bin_dir()
+
+    if (not data) or (not Path(data).exists()) or (bin_dir is None):
+        return False
+
+    res = subprocess.run([str(bin_dir / "pg_ctl"), "-D", data, "status"], capture_output = True, text = True)
+    return res.returncode == 0
 
 def _pg_start_embedded(name: str, persist: str | None, port: int) -> int:
     bin_dir = _pg_bin_dir()
@@ -311,11 +363,14 @@ def _pg_start_embedded(name: str, persist: str | None, port: int) -> int:
         _log("error", f"missing password file for existing cluster: {password_path}")
         return 1
 
-    url = f"postgresql://postgres:{password}@127.0.0.1:{port}/postgres"
-    sidecar = {"pid": 0, "path": str(data), "password_path": str(password_path), "url": url, "host": "127.0.0.1", "port": port, "data_dir": str(data), "name": name, "started_at": time.time()}
+    # The sidecar deliberately carries NO DSN: the password lives in its 0600
+    # file and the URL is rebuilt on demand. A sidecar that carried the DSN
+    # would leak it twice over -- through status output and through every
+    # backup of the state directory.
+    sidecar = {"pid": 0, "path": str(data), "password_path": str(password_path), "host": "127.0.0.1", "port": port, "data_dir": str(data), "name": name, "started_at": time.time()}
     _write_sidecar(sidecar, "pg", name)
-    _log("info", f"✓ PG[{name}] ready → postgresql://postgres@127.0.0.1:{port}/postgres  (data {data})")
-    print(url)
+    _log("info", f"PG[{name}] ready -> postgresql://postgres@127.0.0.1:{port}/postgres  (data {data})")
+    print(_pg_url(sidecar, password))
     return 0
 
 def _pg_stop_one(name: str) -> bool:
@@ -333,10 +388,18 @@ def pg_start(persist: str | None = None, force: bool = False, name: str = DEFAUL
     _validate_name(name)
     sc = _read_sidecar("pg", name)
 
-    if sc and not force and Path(sc.get("path", "")).exists():
-        _log("info", f"PG[{name}] already recorded → {sc['url']}")
-        print(sc["url"])
-        return 0
+    if sc and not force:
+        password = _pg_password_of(sc)
+
+        if password and _pg_alive(sc):
+            _log("info", f"PG[{name}] already running -> postgresql://postgres@127.0.0.1:{sc.get('port')}/postgres")
+            print(_pg_url(sc, password))
+            return 0
+
+        # A recorded-but-dead cluster is the case that used to print a working-
+        # looking DSN straight into a failed connection: say so and rebuild.
+        _log("info", f"PG[{name}] is recorded but not running; starting it")
+        _clear_sidecar("pg", name)
 
     return _pg_start_embedded(name, persist, port if port > 0 else _free_port())
 
@@ -357,13 +420,16 @@ def pg_stop(name: str = DEFAULT_INSTANCE, all_: bool = False) -> int:
     return 0
 
 def pg_status(name: str = DEFAULT_INSTANCE, all_: bool = False) -> int:
+    # The status document never carries a DSN: it is a machine channel and the
+    # password belongs in its 0600 file. `running` answers "is a postmaster up"
+    # rather than "does a sidecar exist".
     if all_:
         live = []
 
         for n in _iter_sidecar_names("pg"):
             sc = _read_sidecar("pg", n)
 
-            if sc:
+            if sc and _pg_alive(sc):
                 live.append({"name": n, **{k: v for k, v in sc.items() if k != "name"}})
 
         envelope.emit({"running": bool(live), "instances": live})
@@ -372,7 +438,7 @@ def pg_status(name: str = DEFAULT_INSTANCE, all_: bool = False) -> int:
     _validate_name(name)
     sc = _read_sidecar("pg", name)
 
-    if sc:
+    if sc and _pg_alive(sc):
         envelope.emit({"running": True, **sc})
         return 0
 
@@ -406,6 +472,7 @@ def _build_parser() -> argparse.ArgumentParser:
     return p
 
 def main() -> int:
+    _stderr_only()
     args = _build_parser().parse_args()
 
     if args.backend == "turso":
