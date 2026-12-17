@@ -67,7 +67,7 @@ Modes
                       ``--strict`` upgrades. Only ``verify`` reports these:
                       wt_new's creation step and a manual call; ``sweep`` and
                       the post-checkout hook link caches and never verify.
-  selftest            offline assertions on a throwaway fixture (316; the
+  selftest            offline assertions on a throwaway fixture (320; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
@@ -636,7 +636,7 @@ def shim_integrity(main: str) -> list[str]:
     _Q = chr(34) + chr(39) + chr(96) + chr(92) * 2
     _lead = r"(?:^|[\s;|&()=>" + _Q + r"])"
     _tail = r"(?![\w-])"
-    never = re.compile(_lead + r"(?:[^\s;|&()" + _Q + r"]*/)?(rm|mv|cp|ln|curl|wget|eval|python3?|perl|chmod|chown|tee|unlink|dd|sudo|trap|kill|env|nohup|xargs|npx|npm|pnpm|yarn|timeout|watch|ssh|scp|make|cargo)" + _tail)
+    never = re.compile(_lead + r"(?:[^\s;|&()" + _Q + r"]*/)?(rm|mv|cp|ln|curl|wget|eval|python3?|perl|chmod|chown|tee|unlink|dd|sudo|trap|kill|env|nohup|xargs|npx|npm|pnpm|yarn|timeout|watch|ssh|scp|make|cargo|script|docker|podman|kubectl|systemctl|crontab|alias|unalias|builtin|whereis|xdg-open)" + _tail)
     never_bare = re.compile(_lead + r"(install|source)" + _tail)
     dot_source = re.compile(_lead + r"(\.)(?=[\s;|&()]+[^\s;|&()])")
     # Any shell word on a body line runs a script: with an argument it runs the
@@ -2303,6 +2303,10 @@ sh test' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('timeout runs its argument', good_exec + NL + 'timeout 2 /tmp/payload' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('make runs a target', good_exec + NL + 'make -C /tmp/evil' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('ssh runs a remote command', good_exec + NL + 'ssh host /tmp/payload' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('script runs its command', good_exec + NL + 'script -q -c /tmp/payload /dev/null' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('docker runs its command', good_exec + NL + 'docker run alpine /tmp/payload' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('alias defines a command that is then run', good_exec + NL + 'alias x=' + SQ + '/tmp/payload' + SQ + '; x' + NL + '# cmd-shim-target=' + T + NL, 1),
+        ('systemctl runs a unit', good_exec + NL + 'systemctl start evil' + NL + '# cmd-shim-target=' + T + NL, 1),
         ('a quote right after exec is a generator shape', '#!/bin/sh' + NL + '  exec' + DQ + '$basedir/node' + DQ + ' ' + DQ + '$basedir/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 0),
         ('the generator comment naming bash and a version passes', good_exec + NL + '  # The bash 3.2 that macOS ships as sh answers `command -p -v` from PATH.' + NL + '# cmd-shim-target=' + T + NL, 0),
         ('inline code through -e is caught', '#!/bin/sh' + NL + '  exec node -e ' + DQ + 'require("/tmp/x")' + DQ + ' ' + DQ + '$basedir_abs/../pkg/bin/pkg.js' + DQ + ' ' + DQ + '$@' + DQ + NL + '# cmd-shim-target=' + T + NL, 1),
