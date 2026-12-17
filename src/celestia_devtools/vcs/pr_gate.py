@@ -1188,31 +1188,48 @@ def body_problems(body: str) -> list[str]:
     # record would read as a *delta* (`lanes=adv` out of `adv,mut,seam`) and
     # the triple policy would never fire.
     #
-    # The predicate is GENERIC — compare the raw segment against what the
-    # tokenizer actually parsed — instead of enumerating separator characters.
-    # The enumerated version missed `;` `；` `。` `(` `（`, all of which are
-    # excluded from the token value class and truncated the value the same
-    # way (S1, heterogeneous adv review 2026-12-18).  The tokenizer's value
-    # class is the authority; this guard reads its complement.
+    # The predicate is GENERIC — it does not enumerate separator characters
+    # (the enumerated version missed `;` `；` `。` `(` `（`).  But "raw
+    # segment != parsed value" is NOT the same thing as truncation: the
+    # tokenizer legitimately rstrips `. , ; )` and the record shell may wrap
+    # the field in parens or trail a parenthetical, so a naive prefix test
+    # refused `lanes=123.` / `(lanes=adv|mut|seam)` / `lanes=123（见 #1234）`
+    # (S1, heterogeneous adv review 2026-12-18 — a false positive introduced by
+    # the first version of this guard).
     #
-    # Case-INSENSITIVE on the key: the tokenizer lower-cases every key
-    # (`Lanes=` lands as `lanes`), so the guard must fold too.
+    # What actually matters: the residue after the parsed value still names a
+    # lane (or, for models=, a provider/model) — that is the silent downgrade.
+    #
+    # Case-INSENSITIVE and whitespace-TOLERANT on the key: the tokenizer
+    # allows `key[ \\t]*=[ \\t]*value` and lower-cases every key, so the guard
+    # must match that shape or it simply does not see the field
+    # (`lanes = adv,mut,seam` slipped through — S2, same review).
     for sep_key in ("lanes", "models"):
-        raw_segment = re.search(rf"(?i)\b{sep_key}=([^\s]+)", raw)
+        raw_segment = re.search(rf"(?i)\b{sep_key}[ \t]*=[ \t]*(\S+)", raw)
+
+        if raw_segment is None:
+            continue
+
+        residue = raw_segment.group(1)
         parsed = fields.get(sep_key)
 
-        if raw_segment is not None and parsed is not None:
-            raw_value = raw_segment.group(1)
+        if parsed is None:
+            # The tokenizer produced no value at all (the field starts with an
+            # excluded character — `lanes=,123`): the declaration vanished
+            # entirely and the triple gate never ran (S2, same review).
+            problems.append(f"verify record {sep_key}= has no readable value — the tokenizer dropped the field entirely (everything before the first separator is also a separator); write `{sep_key}=123` / `{sep_key}=adv|mut|seam`")
+            continue
 
-            # A trailing field boundary (comma / semicolon / paren / the ASCII
-            # quote family) is the shape the tokenizer refuses; everything
-            # before it is what got dropped.
-            truncated = raw_value != parsed and raw_value.startswith(parsed)
+        tail = residue[residue.find(parsed) + len(parsed):] if parsed in residue else residue
 
-            if truncated:
-                problems.append(f"verify record {sep_key}= value is truncated by the record tokenizer — everything after the first separator is silently dropped, so the value reads as {parsed!r} (write `lanes=123` / `lanes=adv|mut|seam`; models with `|`)")
+        names_a_seat = (
+            re.search(r"(?i)(?<![a-z0-9])(adv|mut|seam)(?![a-z0-9])", tail) is not None
+            if sep_key == "lanes"
+            else ("/" in tail)
+        )
 
-    # A space-separated lane list (`lanes=adv mut seam`) truncates the same way:
+        if names_a_seat:
+            problems.append(f"verify record {sep_key}= value is truncated by the record tokenizer — everything after the first separator is silently dropped, so the value reads as {parsed!r} (write `lanes=123` / `lanes=adv|mut|seam`; models with `|`)")
     # the tokenizer reads `lanes=adv` and leaves the two bare words unparsed
     # (S3, mutation review 2026-12-17).  The `|`-with-spaces spelling is the
     # same split.  The predicate is deliberately NARROW — only the moment right
@@ -1231,12 +1248,17 @@ def body_problems(body: str) -> list[str]:
         if (not lane_tokens) or bad:
             problems.append(f"verify record lanes={fields['lanes']!r} names unknown lane(s) {bad or '(empty)'}")
         else:
-            # Two legal shapes: ONE seat (a delta record) or the exact triple.
-            # Anything else (`adv|mut` — two seats; `adv|mut|seam|adv` —
-            # a duplicate) is refused: a reader must not have to guess which
-            # it meant (S2, seam review 2026-12-18).
-            if (len(lane_tokens) != 1) and (not _lanes_complete(fields["lanes"])):
-                problems.append(f"verify record lanes={fields['lanes']!r} is not one lane of each kind (write 123 or adv|mut|seam for the triple — exactly one of each — or a single lane name for a delta)")
+            # Two legal shapes: ONE named seat (`lanes=mut` — a delta record)
+            # or the exact triple.  A single DIGIT is not a seat: `1`/ `2`/
+            # `3` are the numbering the triple uses, so a lone digit reads as
+            # "started writing the triple and stopped" — the authority has
+            # always refused it (lanes_incomplete) and this mirror used to pass
+            # it through the len==1 exemption, a new divergence (S1,
+            # heterogeneous adv review 2026-12-18).
+            single_named = (len(lane_tokens) == 1) and (not lane_tokens[0].isdigit())
+
+            if (not single_named) and (not _lanes_complete(fields["lanes"])):
+                problems.append(f"verify record lanes={fields['lanes']!r} is not one lane of each kind (write 123 or adv|mut|seam for the triple — exactly one of each — or a single lane NAME for a delta; a lone digit is not a seat)")
 
     if "models" in fields:
         # Separator is `|` only: the token splitter eats commas, so

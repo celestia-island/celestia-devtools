@@ -261,6 +261,13 @@ class test_body:
         for shape in ("lanes=adv|mut|seam|adv", "lanes=123|1", "lanes=adv|mut"):
             bad_shape = body_problems(f"verify: rounds=2 clean=2 S0=0 S1=0 S2=0 S3=1 gates=3 {shape} head=aaaaaaaaaaaaa")
             assert any("one lane of each kind" in p for p in bad_shape), (shape, bad_shape)
+        # A lone digit is NOT a seat: 1/2/3 are the triple's numbering, so
+        # `lanes=1` reads as "started the triple and stopped" — the authority
+        # always refused it; the mirror's len==1 exemption let it through
+        # (S1, heterogeneous adv review 2026-12-18).
+        for lone_digit in ("lanes=1", "lanes=2", "lanes=3"):
+            lone = body_problems(f"verify: rounds=1 clean=1 S0=0 S1=0 S2=0 S3=0 gates=1 {lone_digit}")
+            assert any("one lane of each kind" in p for p in lone), (lone_digit, lone)
         # Three green reports cannot be declared with clean=0 — the comment
         # said so before the check existed (S2, seam review 2026-12-18).
         # MUT:lanes-triple-needs-a-clean-round
@@ -278,6 +285,25 @@ class test_body:
                          "lanes=adv(mut)seam", "lanes=adv（mut）seam"):
             problems = body_problems(f"verify: rounds=2 clean=2 S0=0 S1=0 S2=0 S3=0 gates=3 {spelling} head=aaaaaaaaaaaaa")
             assert any("truncated" in p for p in problems), (spelling, problems)
+        # The guard must not refuse legitimate trailing punctuation — the
+        # tokenizer rstrips `. , ; )` and the shell may wrap the field
+        # (S1, heterogeneous adv review 2026-12-18: the first version of this
+        # guard refused all of these).
+        for legit in ("lanes=123.", "(lanes=adv|mut|seam)", "lanes=123（见 #1234）",
+                      "lanes=mut（delta）"):
+            clean = body_problems(f"verify: rounds=2 clean=2 S0=0 S1=0 S2=0 S3=1 gates=3 {legit} head=aaaaaaaaaaaaa")
+            assert clean == [], (legit, clean)
+        # The key may carry spaces (`key[ \t]*=[ \t]*value` is the tokenizer's
+        # own shape): a guard anchored on `lanes=` simply did not see
+        # `lanes = adv,mut,seam` and the triple silently became a delta
+        # (S2, same review).  A value that STARTS with a separator vanished
+        # from the tokenizer entirely (S2, same review).
+        for slipped in ("lanes = adv,mut,seam", "Lanes = adv,mut,seam"):
+            spaced = body_problems(f"verify: rounds=2 clean=2 S0=0 S1=0 S2=0 S3=0 gates=3 {slipped} head=aaaaaaaaaaaaa")
+            assert any("truncated" in p for p in spaced), (slipped, spaced)
+        for leading in ("lanes=,123", "lanes=+123"):
+            vanished = body_problems(f"verify: rounds=2 clean=2 S0=0 S1=0 S2=0 S3=0 gates=3 {leading} head=aaaaaaaaaaaaa")
+            assert any("no readable value" in p for p in vanished), (leading, vanished)
 
     def test_lanes_incomplete_and_unknown_refused(self):
         # Negative controls: an incomplete digit set and an unknown lane name
