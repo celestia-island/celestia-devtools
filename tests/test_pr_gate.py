@@ -237,7 +237,7 @@ class test_body:
         # Comma is the FIELD separator: a comma inside the value truncates it,
         # which would turn a triple into a delta silently. Refused by name.
         comma = body_problems("verify: rounds=2 clean=2 S0=0 S1=0 S2=0 S3=1 gates=0 lanes=adv,mut,seam head=aaaaaaaaaaaaa")
-        assert any("uses a comma" in p for p in comma), comma
+        assert any("truncated" in p for p in comma), comma
         delta = body_problems("verify: rounds=1 clean=1 S0=0 S1=0 S2=0 S3=0 gates=1 lanes=mut")
         assert delta == [], delta
         # A delta is judged by the lanes policy alone: it never falls through
@@ -254,6 +254,17 @@ class test_body:
         for spelling in ("Lanes=adv,mut,seam", "lanes=adv+mut+seam", "lanes=adv，mut，seam", "lanes=adv mut seam"):
             dirty_upper = body_problems(f"verify: rounds=2 clean=2 S0=0 S1=1 S2=0 S3=1 gates=0 {spelling} head=aaaaaaaaaaaaa")
             assert dirty_upper, spelling
+
+    def test_every_value_class_separator_truncates_by_name(self):
+        # The guard is GENERIC (raw segment vs parsed value), not an
+        # enumerated character list — the enumerated version missed `;` `；`
+        # `。` `(` `（`, all of which sit in the tokenizer's value-class
+        # complement and truncated the triple into a delta (S1, heterogeneous
+        # adv review 2026-12-18).
+        for spelling in ("lanes=adv;mut;seam", "lanes=adv；mut；seam", "lanes=adv。mut。seam",
+                         "lanes=adv(mut)seam", "lanes=adv（mut）seam"):
+            problems = body_problems(f"verify: rounds=2 clean=2 S0=0 S1=0 S2=0 S3=0 gates=3 {spelling} head=aaaaaaaaaaaaa")
+            assert any("truncated" in p for p in problems), (spelling, problems)
 
     def test_lanes_incomplete_and_unknown_refused(self):
         # Negative controls: an incomplete digit set and an unknown lane name
@@ -504,7 +515,7 @@ class test_merge_path:
         body = GOOD_BODY + f"verify: rounds=2 clean=2 s0=0 s1=0 s2=0 s3=1 gates=3 lanes={lanes} head=" + ("a" * 40) + "\n"
         return {"state": "open", "mergeable": True, "title": GOOD_TITLE, "body": body, "head": {"sha": "a" * 40}, "base": {"ref": "master"}}
 
-    def test_gate_demands_three_reports_only_for_a_complete_triple(self, tmp_path, monkeypatch, capsys):
+    def test_lanes_gate_demands_three_reports_only_for_a_complete_triple(self, tmp_path, monkeypatch, capsys):
         # Wiring test for the `_declares_lanes` line in _gate (S1, adv + seam
         # reviews 2026-12-17: a constant True or a constant False both left the
         # suite green).  A delta (`lanes=mut`) must NOT be sent to
@@ -3392,6 +3403,18 @@ class test_verify_chain_join:
         (root / "celestia-island__noa.jsonl").write_text(json.dumps({"schema": "verify.run/1", "kind": "sampled", "repo": "celestia-island/noa", "head": "f" * 40, "agent": "adv-mut-seam", "commands": [{"argv": [], "exit": 0}]}) + "\n", encoding = "utf-8")
         problems, _ = ledger_join("celestia-island/noa", "f" * 40, ledger_root = root, require_lanes = True)
         assert problems and ("mut" in problems[0] or "seam" in problems[0]), problems
+        # The HEAD filter is load-bearing: reports for a DIFFERENT commit must
+        # not satisfy this one (deleting the filter left 330 tests green — S1,
+        # heterogeneous mutation review 2026-12-18; a triple on head "b" would
+        # otherwise vouch for head "a").
+        # MUT:ledger-head-scoped-reports
+        rows_other = [
+            json.dumps({"schema": "verify.run/1", "kind": "sampled", "repo": "celestia-island/noa", "head": "b" * 40, "agent": lane, "commands": [{"argv": [], "exit": 0}]})
+            for lane in ("adv", "mut", "seam")
+        ]
+        (root / "celestia-island__noa.jsonl").write_text(json.dumps({"schema": "verify.run/1", "kind": "sampled", "repo": "celestia-island/noa", "head": "f" * 40, "agent": "t", "commands": [{"argv": [], "exit": 0}]}) + "\n" + "\n".join(rows_other) + "\n", encoding = "utf-8")
+        problems, _ = ledger_join("celestia-island/noa", "f" * 40, ledger_root = root, require_lanes = True)
+        assert problems, problems
         # Negative control: a lane-less agent must NOT count.
         rows[0] = json.dumps({"schema": "verify.run/1", "kind": "sampled", "repo": "celestia-island/noa", "head": "f" * 40, "agent": "t", "commands": [{"argv": [], "exit": 0}]})
         (root / "celestia-island__noa.jsonl").write_text("\n".join(rows) + "\n", encoding = "utf-8")
@@ -3411,12 +3434,14 @@ class test_verify_chain_join:
         assert problems == [], problems
 
     def test_declares_lanes_only_fires_for_a_complete_declaration(self):
-        # `_gate` must ask for the three reports only when the body declares a
-        # *complete* triple: a delta (`lanes=mut`) is a narrower statement and
-        # passing it to require_lanes blocked legitimate merges on pilot repos
-        # (S1, adv + seam reviews 2026-12-17).  The wiring was untested — both
-        # a constant True and a constant False left the suite green.
-        # MUT:require-lanes-wiring
+        # Pure-predicate leg: `_lanes_complete` decides which spellings are a
+        # closure declaration.  The _gate WIRING itself (the line that passes
+        # `require_lanes = _lanes_complete(...)`) is pinned by
+        # `test_merge_path::test_lanes_gate_demands_three_reports_only_for_a_complete_triple`
+        # — a constant True / False there is caught by THAT test, not this one
+        # (S2, heterogeneous mutation review 2026-12-18: this comment used to
+        # claim the wiring was covered here).
+        # MUT:lanes-complete-predicate
         assert pr_gate_module._lanes_complete("123") is True
         assert pr_gate_module._lanes_complete("adv|mut|seam") is True
         assert pr_gate_module._lanes_complete("mut") is False
