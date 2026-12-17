@@ -245,6 +245,14 @@ class test_body:
         # branch without those clauses — S2, seam review 2026-12-17).
         delta_nogates = body_problems("verify: rounds=1 clean=0 S0=0 S1=0 S2=0 S3=0 gates=0 lanes=mut")
         assert delta_nogates == [], delta_nogates
+        # The key is case-insensitive in the tokenizer (`Lanes=` lands as
+        # `lanes`), so the comma guard must be too — a case-sensitive guard
+        # let `Lanes=adv,mut,seam` through and the triple silently became a
+        # delta again (S1 residual, R2 adv review 2026-12-17).  The `+` and the
+        # full-width comma truncate the same way.
+        for spelling in ("Lanes=adv,mut,seam", "lanes=adv+mut+seam", "lanes=adv，mut，seam", "lanes=adv mut seam"):
+            dirty_upper = body_problems(f"verify: rounds=2 clean=2 S0=0 S1=1 S2=0 S3=1 gates=0 {spelling} head=aaaaaaaaaaaaa")
+            assert dirty_upper, spelling
 
     def test_lanes_incomplete_and_unknown_refused(self):
         # Negative controls: an incomplete digit set and an unknown lane name
@@ -3372,11 +3380,28 @@ class test_verify_chain_join:
         (root / "celestia-island__noa.jsonl").write_text("\n".join(rows) + "\n", encoding = "utf-8")
         problems, _ = ledger_join("celestia-island/noa", "f" * 40, ledger_root = root, require_lanes = True)
         assert problems == [], problems
+        # One record = one seat: a single agent named after all three lanes
+        # must not satisfy the triple (S2, R2 adv review 2026-12-17).
+        (root / "celestia-island__noa.jsonl").write_text(json.dumps({"schema": "verify.run/1", "kind": "sampled", "repo": "celestia-island/noa", "head": "f" * 40, "agent": "adv-mut-seam", "commands": [{"argv": [], "exit": 0}]}) + "\n", encoding = "utf-8")
+        problems, _ = ledger_join("celestia-island/noa", "f" * 40, ledger_root = root, require_lanes = True)
+        assert problems and ("mut" in problems[0] or "seam" in problems[0]), problems
         # Negative control: a lane-less agent must NOT count.
         rows[0] = json.dumps({"schema": "verify.run/1", "kind": "sampled", "repo": "celestia-island/noa", "head": "f" * 40, "agent": "t", "commands": [{"argv": [], "exit": 0}]})
         (root / "celestia-island__noa.jsonl").write_text("\n".join(rows) + "\n", encoding = "utf-8")
         problems, _ = ledger_join("celestia-island/noa", "f" * 40, ledger_root = root, require_lanes = True)
         assert problems and "adv" in problems[0], problems
+
+    def test_malformed_ledger_lines_never_crash_the_join(self, tmp_path, monkeypatch):
+        # A JSON array / scalar line parses but has no .get; the join used to
+        # crash with AttributeError before reaching the new lanes code (S2, R2
+        # adv review 2026-12-17).
+        # MUT:ledger-scalar-line-no-crash
+        monkeypatch.setattr(pr_gate_module, "pilot_repos", lambda: {"noa"})
+        root = tmp_path / "ledger"
+        root.mkdir()
+        (root / "celestia-island__noa.jsonl").write_text("[1,2]\n42\n" + json.dumps({"schema": "verify.run/1", "kind": "sampled", "repo": "celestia-island/noa", "head": "f" * 40, "agent": "adv", "commands": [{"argv": [], "exit": 0}]}) + "\n", encoding = "utf-8")
+        problems, _ = ledger_join("celestia-island/noa", "f" * 40, ledger_root = root)
+        assert problems == [], problems
 
     def test_declares_lanes_only_fires_for_a_complete_declaration(self):
         # `_gate` must ask for the three reports only when the body declares a

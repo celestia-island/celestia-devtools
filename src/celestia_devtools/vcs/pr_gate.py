@@ -256,6 +256,11 @@ def _ledger_has_head(repo: str, head: str, ledger_root: Path) -> bool:
         except ValueError:
             continue
 
+        if not isinstance(rec, dict):
+            # A JSON array / scalar line has no .get — refuse to crash the
+            # merge chain over a malformed ledger line (S2, R2 adv review).
+            continue
+
         if str(rec.get("head") or "").startswith(prefix):
             return True
 
@@ -272,10 +277,6 @@ def _ledger_has_head(repo: str, head: str, ledger_root: Path) -> bool:
 #:
 #: 兼容：旧账本里没有 `agent` 类标记的记录照旧算「这条 head 有记录」，
 #: 只是覆盖不了三件套——所以 pilot 仓要求三席时它们会红，非 pilot 照旧顾问。
-#: The three closure lanes, in the numeric shorthand the record uses.
-LANE_NAMES = {"adv": "adv", "mut": "mut", "seam": "seam", "1": "adv", "2": "mut", "3": "seam"}
-
-
 def _lane_tokens(value: str) -> list[str]:
     """Split a `lanes=` value into tokens. Digits split per character.
 
@@ -341,10 +342,10 @@ def _ledger_lanes(repo: str, head: str, ledger_root: Path) -> set[str]:
 
         try:
             rec = json.loads(line)
-        except (ValueError, AttributeError):
-            # A JSON scalar / array line parses but has no .get — the old
-            # `_ledger_has_head` has the same blind spot (not introduced here),
-            # but a crash in the merge chain is worse than a skipped line.
+        except ValueError:
+            continue
+
+        if not isinstance(rec, dict):
             continue
 
         if not str(rec.get("head") or "").startswith(prefix):
@@ -357,12 +358,25 @@ def _ledger_lanes(repo: str, head: str, ledger_root: Path) -> set[str]:
         # own names put the lane LAST (`rv408-adv` did not match a prefix
         # test; S2, adv review 2026-12-17).  Word-boundary search instead of
         # prefix matching, one alias table for all spellings.
+        #
+        # ONE record = ONE seat: the earliest lane word in the agent name wins.
+        # A word-boundary search over every alias let a single record named
+        # `adv-mut-seam` satisfy the whole triple (S2, R2 adv review), which
+        # turns "three independent reports" into one self-description.
+        best: tuple[int, str] | None = None
+
         for lane, aliases in (
                 ("adv", ("adv", "adversarial")),
                 ("mut", ("mut", "mutation", "变异")),
                 ("seam", ("seam", "closeout", "接缝", "收口"))):
-            if any(re.search(rf"(?<![a-z0-9]){re.escape(a)}(?![a-z0-9])", agent) for a in aliases):
-                lanes.add(lane)
+            for alias in aliases:
+                match = re.search(rf"(?<![a-z0-9]){re.escape(alias)}(?![a-z0-9])", agent)
+
+                if match and ((best is None) or (match.start() < best[0])):
+                    best = (match.start(), lane)
+
+        if best is not None:
+            lanes.add(best[1])
 
     return lanes
 
@@ -1138,9 +1152,23 @@ def body_problems(body: str) -> list[str]:
     # the triple policy would never fire.  Comma is the field separator, so a
     # comma inside `lanes=` / `models=` is refused by name instead of silently
     # losing everything after the first token (S1, mutation review 2026-12-17).
+    # Case-INSENSITIVE on the key: the tokenizer lower-cases every key
+    # (`Lanes=` lands as `lanes`), so a case-sensitive guard let
+    # `Lanes=adv,mut,seam` through and the triple silently became a delta again
+    # (S1 residual, R2 adv review 2026-12-17).  The same truncation happens on
+    # `+` (it is excluded from the token value class) and the full-width comma,
+    # so all three are refused by name.
     for sep_key in ("lanes", "models"):
-        if re.search(rf"\b{sep_key}=[^\s`*（(，,；;。+]*,[^\s`*（(，,；;。+]*", raw):
-            problems.append(f"verify record {sep_key}= uses a comma — the record tokenizer treats a comma as a field separator, so everything after the first value is silently dropped (write `lanes=123` / `lanes=adv|mut|seam`, models with `|`)")
+        if re.search(rf"(?i)\b{sep_key}=[^\s`*（(，,；;。+]*[,，+][^\s`*（(，,；;。+]*", raw):
+            problems.append(f"verify record {sep_key}= uses a comma/plus — the record tokenizer treats them as field separators, so everything after the first value is silently dropped (write `lanes=123` / `lanes=adv|mut|seam`, models with `|`)")
+
+    # A space-separated lane list (`lanes=adv mut seam`) truncates the same way:
+    # the tokenizer reads `lanes=adv` and leaves the two bare words unparsed
+    # (S3, R2 mutation review 2026-12-17).  When a lanes record carries a bare
+    # lane word outside any value, refuse so the triple cannot silently become
+    # a delta.
+    if "lanes" in fields and re.search(r"(?i)(?:^|\s)(adv|mut|seam)(?=\s|$)", re.sub(r"(?i)\blanes=\S+", " ", raw)):
+        problems.append("verify record carries a bare lane word beside lanes= — the tokenizer treats whitespace as a field separator, so only the first lane is read (join them with `|`, e.g. `lanes=adv|mut|seam`)")
 
     if "lanes" in fields:
         lane_tokens = _lane_tokens(fields["lanes"])
