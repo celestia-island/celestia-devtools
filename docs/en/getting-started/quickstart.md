@@ -29,7 +29,7 @@ directory, adds `/.just/` to `.gitignore`, installs the `commit-msg` hook, and
 prints the import line for your justfile. From this moment:
 
 - `just <recipe>` reaches the shared recipes (`cache-guard`, `fmt-markdown`,
-  `prefetch`, `cross-check`, `locate`, `pglite`, `wsl-ensure`, `dev-watch`,
+  `prefetch`, `cross-check`, `locate`, `db`, `wsl-ensure`, `dev-watch`,
   `devenv`, `ports`, …) — see [Guides → Justfile](../guides/justfile.md);
 - a commit whose message violates the [gitmoji convention](../discipline/commit-governance.md)
   is rejected **at `git commit` time**;

@@ -6,8 +6,9 @@ Two backends, one CLI surface (``celestia-devtools db <backend> <verb>``):
 * ``turso`` — a Turso (SQLite-compatible, in-process Rust engine) database
   file. No process is spawned at all: opening a local file IS the database,
   so ``start`` only seeds the file, records the sidecar, and prints its URI.
-  This is the lane that replaces the PGlite bridge; the ``pglite`` subcommand
-  stays until every consumer has moved over.
+  This is the lane that replaced the PGlite bridge (retired: the WASM
+  Postgres behind a Node socket was single-session and could not take the
+  migrator advisory lock).
 * ``pg`` — a real PostgreSQL server, embedded (``initdb`` + ``pg_ctl`` on a
   free loopback port, with pgvector) or external (an existing server). This
   is the lane for everything Turso cannot host: ``pg_advisory_lock``-gated

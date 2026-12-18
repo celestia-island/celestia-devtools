@@ -25,7 +25,7 @@ dedicated page are marked 🔗.
 | --- | --- |
 | `wsl-ensure` | Ensure a shared WSL2 dev distro exists (rust/just/docker) |
 | `qemu-ensure` | Install a zero-root QEMU for the host platform |
-| `pglite` | Start/stop a shared temporary PGlite server (pgvector) |
+| `db` | Shared temporary databases: `db turso` (file), `db pg` (embedded PostgreSQL) |
 | `serve` | Shared process supervision (ProcessManager) for dev scripts |
 | `daemon` | Build/generate/start malkuth-supervised dev services |
 | `dev-watch` | Supervise a command with malkuth file watching |
