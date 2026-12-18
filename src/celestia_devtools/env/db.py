@@ -558,14 +558,20 @@ def pg_start(persist: str | None = None, force: bool = False, name: str = DEFAUL
         # failed restart still knows where the data and port were. A live
         # cluster is stopped with its record kept for the same reason.
         if not password:
-            # The postmaster may well be up; it just has no usable credential.
-            if alive and not _pg_stop_one(name, keep_record = True):
+            # A live postmaster with no usable credential is stopped with its
+            # record kept, then refused: starting it would leave it running
+            # with nobody able to log in. A dead one falls through to the
+            # embedded start, which rebuilds a vanished data directory or
+            # names the missing password file for a present one.
+            if alive:
+                _log("info", f"PG[{name}] is running without a usable password file ({sc.get('password_path')}); stopping it, the record is kept")
+
+                if not _pg_stop_one(name, keep_record = True):
+                    return 1
+
+                _log("error", f"PG[{name}] has no usable password file; restore it or remove the record at {_sidecar_path('pg', name)}")
                 return 1
-
-            _log("info", f"PG[{name}] has no usable password file; refusing to start it (the record is kept so the data directory is not lost)")
-            return 1
-
-        if alive:
+        elif not alive:
             _log("info", f"PG[{name}] is recorded but not running; starting it where it was")
     elif sc:
         # --force means restart. A live cluster must be stopped first or
@@ -681,3 +687,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+

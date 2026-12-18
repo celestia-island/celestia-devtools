@@ -789,3 +789,43 @@ def test_a_scaffolding_name_that_is_a_file_is_not_cleared(data_dir, tmp_path, mo
     monkeypatch.setattr(db.subprocess, "run", lambda cmd, **kw: _done_rc())
     assert db._pg_start_embedded("neo", str(tmp_path), 5432, False) == 1
     assert (data / "global").exists()
+
+def test_a_dead_cluster_with_a_vanished_data_dir_and_no_password_is_rebuilt(data_dir, tmp_path, monkeypatch):
+    # The S1 the unconditional refusal introduced: a --persist directory
+    # cleaned up by the system must not wedge `db pg start` forever -- the
+    # embedded start rebuilds a vanished cluster where the record says.
+    pw = tmp_path / "pg-neo.pw"
+    db._write_sidecar({"path": str(tmp_path / "pgdata-neo"), "password_path": str(pw), "port": 5000}, "pg", "neo")
+    monkeypatch.setattr(db, "_pg_alive", lambda sc: False)
+    monkeypatch.setattr(db, "_pg_bin_dir", lambda: tmp_path / "bin")
+    monkeypatch.setattr(db, "_pg_vector_available", lambda bin_dir: True)
+
+    class _ok:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    def fake_run(cmd, **kw):
+        if cmd[0].endswith("initdb"):
+            cluster = Path(cmd[cmd.index("-D") + 1])
+            cluster.mkdir(parents = True, exist_ok = True)
+            (cluster / "postgresql.conf").write_text("")
+
+        return _ok()
+
+    monkeypatch.setattr(db.subprocess, "run", fake_run)
+    assert db.pg_start(name = "neo") == 0
+    back = db._read_sidecar("pg", "neo")
+    assert back["port"] == 5000, "the recorded port is kept"
+    assert Path(back["path"]).exists() and Path(back["password_path"]).exists(), back
+
+def test_a_live_cluster_without_a_password_says_it_stopped_it(data_dir, tmp_path, monkeypatch, capsys):
+    data = tmp_path / "pgdata-neo"
+    data.mkdir()
+    db._write_sidecar({"path": str(data), "password_path": str(tmp_path / "gone.pw"), "port": 5000}, "pg", "neo")
+    monkeypatch.setattr(db, "_pg_alive", lambda sc: True)
+    monkeypatch.setattr(db, "_pg_stop_one", lambda name, keep_record = False: True)
+    assert db.pg_start(name = "neo") == 1
+    err = capsys.readouterr().err
+    assert ("stopping it" in err) and ("restore it" in err), err
+
