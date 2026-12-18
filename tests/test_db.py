@@ -226,7 +226,7 @@ def test_pg_start_reports_a_stale_sidecar_and_rebuilds(data_dir, tmp_path, monke
     pw.write_text("old")
     db._write_sidecar({"path": str(data), "password_path": str(pw), "port": 5000}, "pg", "neo")
     monkeypatch.setattr(db, "_pg_alive", lambda sc: False)
-    monkeypatch.setattr(db, "_pg_stop_one", lambda name: True)  # nothing alive to stop
+    monkeypatch.setattr(db, "_pg_stop_one", lambda name, keep_record = False: True)  # nothing alive to stop
     started = []
     monkeypatch.setattr(db, "_pg_start_embedded", lambda name, persist, port, *rest: (started.append((persist, port)) or 0))
     monkeypatch.setattr(db, "_free_port", lambda: 5001)
@@ -244,16 +244,23 @@ def test_pg_start_reuses_a_live_cluster_and_prints_the_rebuilt_dsn(data_dir, tmp
     assert db.pg_start(name = "neo") == 0
     assert capsys.readouterr().out.strip().splitlines()[-1] == ("postgresql://postgres:sekrit@127.0.0.1:5000/postgres")
 
-def test_pg_start_rebuilds_a_reused_cluster_whose_password_file_is_gone(data_dir, tmp_path, monkeypatch):
+def test_pg_start_refuses_a_live_cluster_whose_password_file_is_gone(data_dir, tmp_path, monkeypatch, capsys):
+    # A live postmaster with no usable credential is stopped (record kept),
+    # then refused: the embedded start would otherwise leave it running with
+    # nobody able to log in and no record pointing at it.
     data = tmp_path / "pgdata"
     data.mkdir()
     db._write_sidecar({"path": str(data), "password_path": str(tmp_path / "gone.pw"), "port": 5000}, "pg", "neo")
     monkeypatch.setattr(db, "_pg_alive", lambda sc: True)
-    monkeypatch.setattr(db, "_pg_stop_one", lambda name: True)
+    stops = []
+    monkeypatch.setattr(db, "_pg_stop_one", lambda name, keep_record = False: (stops.append(keep_record) or True))
     started = []
     monkeypatch.setattr(db, "_pg_start_embedded", lambda name, persist, port, *rest: (started.append(name) or 0))
-    assert db.pg_start(name = "neo") == 0
-    assert started == ["neo"], "a sidecar naming a missing password file hands off to the embedded start"
+    assert db.pg_start(name = "neo") == 1
+    assert stops == [True], "the live cluster is stopped with its record kept"
+    assert started == [], "a cluster nobody can log into is never started"
+    assert "no usable password" in capsys.readouterr().err
+    assert db._read_sidecar("pg", "neo"), "the record survives so the data directory is not lost"
 
 def test_turso_sidecar_missing_its_path_is_not_treated_as_a_live_instance(data_dir, monkeypatch, capsys):
     # Path("") is the cwd, so an emptied sidecar used to look present.
@@ -409,7 +416,7 @@ def test_pg_start_force_stops_a_live_cluster_first(data_dir, tmp_path, monkeypat
     db._write_sidecar({"path": str(data), "password_path": str(pw), "port": 5000}, "pg", "neo")
     order = []
     monkeypatch.setattr(db, "_pg_alive", lambda sc: True)
-    monkeypatch.setattr(db, "_pg_stop_one", lambda name: (order.append("stop") or True))
+    monkeypatch.setattr(db, "_pg_stop_one", lambda name, keep_record = False: (order.append("stop") or True))
     monkeypatch.setattr(db, "_pg_start_embedded", lambda name, persist, port, *rest: (order.append(("start", port)) or 0))
     monkeypatch.setattr(db, "_free_port", lambda: 5001)
     assert db.pg_start(name = "neo", force = True) == 0
@@ -420,7 +427,7 @@ def test_pg_start_force_refuses_when_the_stop_fails(data_dir, tmp_path, monkeypa
     data.mkdir()
     db._write_sidecar({"path": str(data), "password_path": str(tmp_path / "p.pw"), "port": 5000}, "pg", "neo")
     monkeypatch.setattr(db, "_pg_alive", lambda sc: True)
-    monkeypatch.setattr(db, "_pg_stop_one", lambda name: False)
+    monkeypatch.setattr(db, "_pg_stop_one", lambda name, keep_record = False: False)
     started = []
     monkeypatch.setattr(db, "_pg_start_embedded", lambda name, persist, port, *rest: (started.append(name) or 0))
     assert db.pg_start(name = "neo", force = True) == 1
@@ -705,3 +712,80 @@ def test_the_generated_password_is_long_and_not_a_default(data_dir, tmp_path, mo
     assert db._pg_start_embedded("neo", str(tmp_path), 5432, False) == 0
     password = pw.read_text()
     assert (len(password) >= 32) and (password not in {"postgres", "password", "devpassword"}), password
+
+def test_a_successful_restart_leaves_the_new_record_in_place(data_dir, tmp_path, monkeypatch):
+    # The S1 the clear-after-success bug existed for: the embedded start
+    # writes the record; a second clear from pg_start must not unlink it.
+    data = tmp_path / "pgdata-neo"
+    data.mkdir()
+    (data / "PG_VERSION").write_text("15")
+    pw = tmp_path / "pg-neo.pw"
+    pw.write_text("s")
+    db._write_sidecar({"path": str(data), "password_path": str(pw), "port": 5000}, "pg", "neo")
+    monkeypatch.setattr(db, "_pg_alive", lambda sc: False)
+    monkeypatch.setattr(db, "_pg_bin_dir", lambda: tmp_path / "bin")
+    monkeypatch.setattr(db, "_pg_vector_available", lambda bin_dir: True)
+
+    class _ok:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    monkeypatch.setattr(db.subprocess, "run", lambda cmd, **kw: _ok())
+    assert db.pg_start(name = "neo") == 0
+    back = db._read_sidecar("pg", "neo")
+    assert back and (back["port"] == 5000), back
+
+def test_a_record_without_a_port_is_refused_cleanly(data_dir, tmp_path, monkeypatch, capsys):
+    data = tmp_path / "pgdata"
+    data.mkdir()
+    pw = tmp_path / "pg.pw"
+    pw.write_text("s")
+    db._write_sidecar({"path": str(data), "password_path": str(pw), "port": None}, "pg", "neo")
+    monkeypatch.setattr(db, "_pg_alive", lambda sc: True)
+    assert db.pg_start(name = "neo") == 1
+    assert "no usable port" in capsys.readouterr().err
+
+def test_a_restart_under_another_persist_dir_warns(data_dir, tmp_path, monkeypatch, capsys):
+    recorded = tmp_path / "a"
+    (recorded / "pgdata").mkdir(parents = True)
+    (recorded / "pgdata" / "PG_VERSION").write_text("15")
+    (recorded / "pg.pw").write_text("s")
+    db._write_sidecar({"path": str(recorded / "pgdata"), "password_path": str(recorded / "pg.pw"), "port": 5000}, "pg", "neo")
+    monkeypatch.setattr(db, "_pg_alive", lambda sc: False)
+    monkeypatch.setattr(db, "_pg_start_embedded", lambda name, persist, port, *rest: 0)
+    assert db.pg_start(name = "neo", persist = str(tmp_path / "b")) == 0
+    assert "left in place" in capsys.readouterr().err
+
+def test_an_initdb_leftover_with_pg_notify_is_cleared(data_dir, tmp_path, monkeypatch):
+    data = tmp_path / "pgdata-neo"
+    (data / "pg_notify").mkdir(parents = True)
+    (data / "base").mkdir()
+    monkeypatch.setattr(db, "_pg_bin_dir", lambda: tmp_path / "bin")
+    monkeypatch.setattr(db, "_pg_vector_available", lambda bin_dir: True)
+
+    class _ok:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    def fake_run(cmd, **kw):
+        if cmd[0].endswith("initdb"):
+            cluster = Path(cmd[cmd.index("-D") + 1])
+            cluster.mkdir(parents = True, exist_ok = True)
+            (cluster / "postgresql.conf").write_text("")
+
+        return _ok()
+
+    monkeypatch.setattr(db.subprocess, "run", fake_run)
+    assert db._pg_start_embedded("neo", str(tmp_path), 5432, False) == 0
+
+def test_a_scaffolding_name_that_is_a_file_is_not_cleared(data_dir, tmp_path, monkeypatch, capsys):
+    data = tmp_path / "pgdata-neo"
+    data.mkdir(parents = True)
+    (data / "global").write_text("not a dir")
+    monkeypatch.setattr(db, "_pg_bin_dir", lambda: tmp_path / "bin")
+    monkeypatch.setattr(db, "_pg_vector_available", lambda bin_dir: True)
+    monkeypatch.setattr(db.subprocess, "run", lambda cmd, **kw: _done_rc())
+    assert db._pg_start_embedded("neo", str(tmp_path), 5432, False) == 1
+    assert (data / "global").exists()

@@ -399,7 +399,18 @@ def _pg_start_embedded(name: str, persist: str | None, port: int, require_pgvect
             # Only an initdb leftover (no PG_VERSION and nothing but initdb's
             # own scaffolding) is cleared; a directory with anything else in
             # it is the operator's and must be removed by hand.
-            leftovers = {p.name for p in data.iterdir()} - {"base", "global", "pg_wal", "pg_xact", "pg_multixact", "pg_subtrans", "pg_tblspc", "pg_stat", "pg_stat_tmp", "pg_commit_ts", "pg_dynshmem", "pg_replslot", "pg_snapshots", "pg_twophase", "pg_logical", "postgresql.conf", "postgresql.auto.conf", "pg_hba.conf", "pg_ident.conf", "PG_VERSION"}
+            scaffolding_dirs = {'base', 'global', 'pg_wal', 'pg_xact', 'pg_multixact', 'pg_subtrans', 'pg_tblspc', 'pg_stat', 'pg_stat_tmp', 'pg_commit_ts', 'pg_dynshmem', 'pg_replslot', 'pg_snapshots', 'pg_twophase', 'pg_logical', 'pg_notify', 'pg_serial'}
+            scaffolding_files = {"postgresql.conf", "postgresql.auto.conf", "pg_hba.conf", "pg_ident.conf"}
+            leftovers = []
+
+            for entry in data.iterdir():
+                if (entry.name in scaffolding_dirs) and entry.is_dir():
+                    continue
+
+                if (entry.name in scaffolding_files) and entry.is_file():
+                    continue
+
+                leftovers.append(entry.name)
 
             if leftovers:
                 _log("error", f"refusing to replace {data}: it holds {sorted(leftovers)[:5]} and no complete cluster; remove it by hand to start fresh")
@@ -450,7 +461,7 @@ def _pg_start_embedded(name: str, persist: str | None, port: int, require_pgvect
     print(_pg_url(sidecar, password))
     return 0
 
-def _pg_stop_one(name: str) -> bool:
+def _pg_stop_one(name: str, keep_record: bool = False) -> bool:
     """Stop the recorded cluster. True = nothing is left to manage.
 
     Success covers four cases: no record at all (idempotent), a record whose
@@ -459,8 +470,9 @@ def _pg_stop_one(name: str) -> bool:
     (record cleared). A record we cannot act on -- data present but no
     PostgreSQL binaries to ask -- and a pg_ctl that refused both keep their
     record and report False: the operator must not read "stopped" while a
-    postmaster may still be running.
-    """
+    postmaster may still be running. With keep_record the record survives
+    even on success: pg_start uses it so a failed restart does not lose the
+    data directory and port."""
     sc = _sidecar_or_exit("pg", name)
 
     if not sc:
@@ -484,7 +496,9 @@ def _pg_stop_one(name: str) -> bool:
             _log("error", f"pg_ctl could not stop the cluster at {data} (-m fast -w -t 30): {detail[-300:]}")
             return False
 
-    _clear_sidecar("pg", name)
+    if not keep_record:
+        _clear_sidecar("pg", name)
+
     return True
 
 def pg_start(persist: str | None = None, force: bool = False, name: str = DEFAULT_INSTANCE, port: int = 0, require_pgvector: bool = False) -> int:
@@ -517,49 +531,58 @@ def pg_start(persist: str | None = None, force: bool = False, name: str = DEFAUL
     if sc.get("path") and Path(sc["path"]).exists():
         recorded_base = str(Path(sc["path"]).parent)
 
+    sc_port = sc.get("port")
+
     if sc and not force:
         password = _pg_password_of(sc)
+        alive = _pg_alive(sc)
 
-        if password and _pg_alive(sc):
-            if (port > 0) and (port != sc.get("port")):
-                _log("error", f"PG[{name}] is already running on port {sc.get('port')}; --port {port} would need --force (which restarts it)")
+        if not isinstance(sc_port, int) or (sc_port <= 0):
+            # A record without a usable port cannot yield a connectable URL;
+            # refuse here rather than let _pg_url raise a traceback later.
+            _log("error", f"the record for PG[{name}] has no usable port ({sc_port!r}); repair or remove {_sidecar_path('pg', name)}")
+            return 1
+
+        if password and alive:
+            if (port > 0) and (port != sc_port):
+                _log("error", f"PG[{name}] is already running on port {sc_port}; --port {port} would need --force (which restarts it)")
                 return 1
 
-            _log("info", f"PG[{name}] already running -> postgresql://postgres@127.0.0.1:{sc.get('port')}/postgres")
+            _log("info", f"PG[{name}] already running -> postgresql://postgres@127.0.0.1:{sc_port}/postgres")
             print(_pg_url(sc, password))
             return 0
 
         # A recorded-but-dead cluster is the case that used to print a working-
         # looking DSN straight into a failed connection: say so and restart it
         # where it was. The record is kept until the restart succeeds, so a
-        # failed restart still knows where the data and port were.
-        alive = _pg_alive(sc)
-
+        # failed restart still knows where the data and port were. A live
+        # cluster is stopped with its record kept for the same reason.
         if not password:
             # The postmaster may well be up; it just has no usable credential.
-            # Stop it if so, then let the embedded start refuse with the fix.
-            if alive and not _pg_stop_one(name):
+            if alive and not _pg_stop_one(name, keep_record = True):
                 return 1
-        elif alive:
-            _log("info", f"PG[{name}] is recorded and running but its password file is unusable; stopping it")
 
-            if not _pg_stop_one(name):
-                return 1
-        else:
+            _log("info", f"PG[{name}] has no usable password file; refusing to start it (the record is kept so the data directory is not lost)")
+            return 1
+
+        if alive:
             _log("info", f"PG[{name}] is recorded but not running; starting it where it was")
     elif sc:
         # --force means restart. A live cluster must be stopped first or
-        # pg_ctl start refuses (postmaster.pid is still there).
-        if not _pg_stop_one(name):
+        # pg_ctl start refuses (postmaster.pid is still there). Its record
+        # stays until the restart has succeeded.
+        if not _pg_stop_one(name, keep_record = True):
             return 1
+
+    if persist and recorded_base and (Path(persist).resolve() != Path(recorded_base).resolve()):
+        _log("warn", f"PG[{name}] was recorded under {recorded_base}; restarting it under {persist} (the old data directory is left in place)")
 
     # A restart keeps the recorded port too: "ensure it is running" callers
     # must not be handed a different DSN every time.
-    chosen = port if port > 0 else (sc.get("port") or _free_port())
+    chosen = port if port > 0 else ((sc_port if isinstance(sc_port, int) and (sc_port > 0) else None) or _free_port())
+    # The embedded start writes the new record itself on success; the old one
+    # is only cleared when a restart has NOT replaced it.
     rc = _pg_start_embedded(name, persist or recorded_base, chosen, require_pgvector)
-
-    if (rc == 0) and sc:
-        _clear_sidecar("pg", name)  # superseded by the record the start wrote
 
     return rc
 
