@@ -509,7 +509,7 @@ def pg_start(persist: str | None = None, force: bool = False, name: str = DEFAUL
     _validate_name(name)
 
     if port and (not _usable_port(port)):
-        _log("error", f"--port must be 0 (pick a free one) or 1..65535, got {port}")
+        _log("error", f"--port must be 0 (keep the recorded port, else pick a free one) or 1..65535, got {port}")
         return 1
 
     # The pgvector requirement is checked BEFORE any reuse: a cluster that is

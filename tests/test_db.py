@@ -842,6 +842,14 @@ def test_a_bool_port_in_the_record_is_refused(data_dir, tmp_path, monkeypatch, c
     assert "no usable port" in capsys.readouterr().err
 
 def test_an_out_of_range_port_is_refused_up_front(data_dir, monkeypatch, capsys):
-    monkeypatch.setattr(db, "_pg_start_embedded", lambda name, persist, port, *rest: 0)
+    # Any side effect (a --force stop, a sidecar read) must come after the
+    # range check, so the embedded start must never be reached.
+    seen = []
+    monkeypatch.setattr(db, "_pg_start_embedded", lambda name, persist, port, *rest: (seen.append(port) or 0))
     assert db.pg_start(name = "neo", port = 70000) == 1
+    assert db.pg_start(name = "neo", port = -1) == 1
+    assert seen == []
     assert "1..65535" in capsys.readouterr().err
+    # The bounds are the helper's, not the message's.
+    assert db._usable_port(65535) and db._usable_port(1)
+    assert not db._usable_port(65536) and not db._usable_port(0)
