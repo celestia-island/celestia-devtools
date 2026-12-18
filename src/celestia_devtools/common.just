@@ -35,7 +35,8 @@
 # that the importing justfile also declares ("redefined on line N"), and every
 # consumer that overrides a shared variable already declares
 # `set allow-duplicate-variables` itself. #304 added the line for those
-# overrides; it only ever parsed in a checkout that had not staged this file.
+# overrides; it breaks exactly the checkouts that both stage this file and
+# declare that setting themselves.
 
 # ── Tool resolution ───────────────────────────────────────────────────────────
 
