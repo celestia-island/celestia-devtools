@@ -6,7 +6,7 @@
 # parse the justfile before fetch, so your own recipes always work.
 #
 # Stage or refresh it with:  just fetch
-# Version: 0.7.1
+# Version: 0.7.2
 #
 # All recipes and variables are overridable — redefine anything after the
 # `import?` line in your justfile to customize it.
@@ -31,7 +31,12 @@
 # one command per line, no `&&`/`||`/`$()`/line-continuations. Bash-syntax
 # logic belongs in the CLI, or in a `[script('python')]` body at most.
 
-set allow-duplicate-variables := true
+# A shared recipe file must not re-`set` anything: `just` refuses a `set`
+# that the importing justfile also declares ("redefined on line N"), and every
+# consumer that overrides a shared variable already declares
+# `set allow-duplicate-variables` itself. #304 added the line for those
+# overrides; it breaks exactly the checkouts that both stage this file and
+# declare that setting themselves.
 
 # ── Tool resolution ───────────────────────────────────────────────────────────
 
