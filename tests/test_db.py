@@ -4,7 +4,7 @@ The three layers mirror the module seams:
 
 * name/sidecar layout — validation, per-backend/per-name sidecars, iteration;
 * turso — `start` seeds and records a file, `stop` forgets it, `status`
-  reports the file the sidecar names (and only when it exists);
+  reports the file the sidecar names (and only when it exists) — MUT:dv-turso-status-gone;
 * pg — the embedded-cluster path is stubbed at the `subprocess`/bin-discovery
   seams, so what is pinned here is the contract (password file mode, the URL
   printed with its password, the port handed to `pg_ctl`).
@@ -647,7 +647,7 @@ def test_an_unreadable_sidecar_fails_closed_on_stop_and_status(data_dir, tmp_pat
 
     assert "unreadable" in capsys.readouterr().err
     # The record survives: a postmaster that may still be up is never reported
-    # as stopped.
+    # as stopped. MUT:m10-unreadable-swallowed
     assert db._sidecar_path("pg", "neo").exists()
 
 def test_single_instance_status_never_carries_the_dsn_or_the_password(data_dir, tmp_path, monkeypatch, capsys):
@@ -664,7 +664,7 @@ def test_single_instance_status_never_carries_the_dsn_or_the_password(data_dir, 
 
 def test_turso_force_stays_in_the_recorded_directory(data_dir, tmp_path):
     # Same semantics as pg: a restart lands where the record says, so the
-    # recorded file is never orphaned under the managed directory.
+    # recorded file is never orphaned under the managed directory. MUT:m02-force-to-managed
     recorded = tmp_path / "elsewhere"
     recorded.mkdir()
     (recorded / "neo.db").touch()
@@ -843,7 +843,7 @@ def test_a_bool_port_in_the_record_is_refused(data_dir, tmp_path, monkeypatch, c
 
 def test_an_out_of_range_port_is_refused_up_front(data_dir, monkeypatch, capsys):
     # Any side effect (a --force stop, a sidecar read) must come after the
-    # range check, so the embedded start must never be reached.
+    # range check, so the embedded start must never be reached. MUT:m36-port-range-dropped
     seen = []
     monkeypatch.setattr(db, "_pg_start_embedded", lambda name, persist, port, *rest: (seen.append(port) or 0))
     assert db.pg_start(name = "neo", port = 70000) == 1
