@@ -49,8 +49,8 @@ DEFAULT_ROOTFS_URL = "https://cloud-images.ubuntu.com/wsl/releases/24.04/current
 # Build-time packages installed via apt before rust/docker. libssl-dev covers
 # the most common native dep (openssl); pkg-config + curl are universally
 # needed. ca-certificates ensures HTTPS for rustup / get.docker.com.
-# nodejs + npm back the shared PGlite facility (env/pglite.py) — entelecheia
-# and shittim-chest both use it for temporary embedded-Postgres instances.
+# nodejs + npm back the vite recipes (vite-build / vite-serve / vite-dev)
+# and the npm sibling linker; the shared database facility needs neither.
 # QEMU for cross-architecture testing (kei x86_64/riscv64/aarch64)
 # Cross-compilers for kei/aris musl builds
 APT_PACKAGES = ["build-essential", "pkg-config", "libssl-dev", "curl", "ca-certificates", "git", "nodejs", "npm", "qemu-system-arm", "qemu-system-x86", "qemu-system-misc", "qemu-user-static", "gdb-multiarch", "gcc-aarch64-linux-gnu", "libc6-dev-arm64-cross"]
@@ -187,7 +187,7 @@ def _enable_systemd(distro: str) -> None:
 def _ensure_mirrored_networking() -> None:
     """Configure %UserProfile%\\.wslconfig with networkingMode=mirrored so the
     distro shares the host's network stack (no NAT isolation). Lets a service
-    bound inside the distro (e.g. PGlite on 127.0.0.1:PORT) be reachable from
+    bound inside the distro (e.g. an embedded database on 127.0.0.1:PORT) be reachable from
     Windows host code, and vice-versa — essential for the dev loop where the
     Tauri client (Windows) talks to a backend (WSL2) on localhost.
 

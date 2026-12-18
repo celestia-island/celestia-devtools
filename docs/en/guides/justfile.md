@@ -37,7 +37,7 @@ fetch URL='':
 `import?` (optional import) lets a fresh clone parse the justfile before
 staging, so your own recipes always work. Run `just fetch` (or
 `celestia-devtools init`) to stage the shared recipes — `cache-guard`,
-`fmt-markdown`, `prefetch`, `cross-check`, `locate`, `db`, `pglite`, `wsl-ensure`,
+`fmt-markdown`, `prefetch`, `cross-check`, `locate`, `db`, `wsl-ensure`,
 `dev-watch`, [`devenv`](./devenv.md), `agent-brief`, `agent-doctor`,
 `agent-packet`, `agent-handoff`, `agent-confidence`, `agent-prompt`,
 `agent-fleet`, etc. All recipes are overridable —
