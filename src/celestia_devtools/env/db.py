@@ -31,11 +31,11 @@ Usage::
     celestia-devtools db pg stop  [--name NAME | --all]
     celestia-devtools db pg status [--name NAME | --all]
 
-``start`` prints exactly one URL on the LAST line of stdout. Both consumers
-rely on that: ``entelecheia/scripts/benchmark/minimal_runtime.py`` takes the
-literal last line and refuses anything not starting with ``postgresql://``;
-``shittim-chest/scripts/dev.py`` takes the last line and checks the same
-prefix. Diagnostics go to stderr via the logger, never to stdout.
+``start`` prints exactly one URL on the LAST line of stdout and nothing else;
+diagnostics go to stderr via the logger, never to stdout. That is the whole
+contract consumers may rely on: take the last stdout line, and treat anything
+that does not start with the expected scheme as a refused start rather than
+as a DSN.
 """
 
 from __future__ import annotations
@@ -463,12 +463,18 @@ def pg_start(persist: str | None = None, force: bool = False, name: str = DEFAUL
     # The pgvector requirement is checked BEFORE any reuse: a cluster that is
     # already running would otherwise sail past the check on the fast path
     # below and fail later, at CREATE EXTENSION time, with an error that
-    # points at the migration instead of at this server.
-    bin_dir = _pg_bin_dir()
+    # points at the migration instead of at this server. Two different
+    # causes, two different fixes, so they are reported separately.
+    if require_pgvector:
+        bin_dir = _pg_bin_dir()
 
-    if require_pgvector and ((bin_dir is None) or (not _pg_vector_available(bin_dir))):
-        _log("error", f"pgvector is required but not installed for the PostgreSQL under {bin_dir} (apt install postgresql-<ver>-pgvector)")
-        return 1
+        if bin_dir is None:
+            _log("error", "pgvector is required but no PostgreSQL server binaries were found (apt install postgresql)")
+            return 1
+
+        if not _pg_vector_available(bin_dir):
+            _log("error", f"pgvector is required but not installed for the PostgreSQL under {bin_dir} (apt install postgresql-<ver>-pgvector)")
+            return 1
 
     sc = _sidecar_or_exit("pg", name)
     # Where a recorded cluster lives. Both restart paths must honour it: a
@@ -563,12 +569,12 @@ def _build_parser() -> argparse.ArgumentParser:
         b = sub.add_parser(backend, help = f"{backend} backend")
         v = b.add_subparsers(dest = "verb", required = True)
         s = v.add_parser("start", help = "start (or seed) an instance")
-        s.add_argument("--persist", default = None, help = "data directory (default: managed)")
+        s.add_argument("--persist", default = None, help = "data directory (default: the recorded one, else managed)")
         s.add_argument("--force", action = "store_true", help = "rewrite the record (turso) / restart the cluster (pg)")
         s.add_argument("--name", default = DEFAULT_INSTANCE, help = "instance name (default: default)")
 
         if backend == "pg":
-            s.add_argument("--port", type = int, default = 0, help = "0 = pick a free port")
+            s.add_argument("--port", type = int, default = 0, help = "0 = keep the recorded port, else pick a free one")
             s.add_argument("--require-pgvector", action = "store_true", help = "fail unless this server can host the vector extension")
 
         st = v.add_parser("stop", help = "stop an instance")

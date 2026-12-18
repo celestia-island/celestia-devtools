@@ -375,10 +375,10 @@ def test_pg_start_force_keeps_the_recorded_persist_dir(data_dir, tmp_path, monke
     db._write_sidecar({"path": str(data), "password_path": str(pw), "port": 5000}, "pg", "neo")
     seen = []
     monkeypatch.setattr(db, "_pg_alive", lambda sc: False)
-    monkeypatch.setattr(db, "_pg_start_embedded", lambda name, persist, port, *rest: (seen.append(persist) or 0))
+    monkeypatch.setattr(db, "_pg_start_embedded", lambda name, persist, port, *rest: (seen.append((persist, port)) or 0))
     monkeypatch.setattr(db, "_free_port", lambda: 5001)
     assert db.pg_start(name = "neo", force = True) == 0
-    assert seen == [str(tmp_path / "elsewhere")]
+    assert seen == [(str(tmp_path / "elsewhere"), 5000)], "a restart keeps the recorded port too"
 
 def test_pg_stop_reports_the_exit_code_when_pg_ctl_is_silent(data_dir, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(db, "_pg_bin_dir", lambda: _pg_bin(tmp_path))
@@ -404,10 +404,10 @@ def test_pg_start_force_stops_a_live_cluster_first(data_dir, tmp_path, monkeypat
     order = []
     monkeypatch.setattr(db, "_pg_alive", lambda sc: True)
     monkeypatch.setattr(db, "_pg_stop_one", lambda name: (order.append("stop") or True))
-    monkeypatch.setattr(db, "_pg_start_embedded", lambda name, persist, port, *rest: (order.append("start") or 0))
+    monkeypatch.setattr(db, "_pg_start_embedded", lambda name, persist, port, *rest: (order.append(("start", port)) or 0))
     monkeypatch.setattr(db, "_free_port", lambda: 5001)
     assert db.pg_start(name = "neo", force = True) == 0
-    assert order == ["stop", "start"], "--force must restart, not collide with the postmaster"
+    assert order == ["stop", ("start", 5000)], "--force must restart on the recorded port, not collide with the postmaster"
 
 def test_pg_start_force_refuses_when_the_stop_fails(data_dir, tmp_path, monkeypatch):
     data = tmp_path / "pgdata"
