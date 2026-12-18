@@ -15,6 +15,7 @@ Nothing here spawns a real server; the real-process behaviour is covered by
 
 from __future__ import annotations
 import json
+import pathlib
 from pathlib import Path
 import pytest
 from celestia_devtools.env import db
@@ -598,3 +599,109 @@ def test_a_failed_sidecar_write_stops_the_cluster_it_just_started(data_dir, tmp_
     assert db._pg_start_embedded("neo", str(tmp_path), 5432, False) == 1
     assert any(c.endswith("pg_ctl") and ran[-1].endswith("pg_ctl") for c in ran) and (ran.count(ran[-1]) == 2), ran
     assert "record could not be written" in capsys.readouterr().err
+
+def test_the_liveness_probe_reads_pg_ctl_status_through_the_real_path(data_dir, tmp_path, monkeypatch):
+    # Every other test stubs _pg_alive itself; this one drives the probe so
+    # a regression inside it ("data dir present" mistaken for "running")
+    # turns red here.
+    data = tmp_path / "pgdata"
+    data.mkdir()
+    pw = tmp_path / "pg.pw"
+    pw.write_text("s")
+    db._write_sidecar({"path": str(data), "password_path": str(pw), "port": 5000}, "pg", "neo")
+
+    class _down:
+        returncode = 3  # pg_ctl status: no server running
+        stdout = "pg_ctl: no server running" + chr(10)
+        stderr = ""
+
+    monkeypatch.setattr(db, "_pg_bin_dir", lambda: tmp_path / "bin")
+    monkeypatch.setattr(db.subprocess, "run", lambda cmd, **kw: _down())
+    assert db._pg_alive(db._read_sidecar("pg", "neo")) is False
+
+def test_an_unreadable_sidecar_fails_closed_on_stop_and_status(data_dir, tmp_path, monkeypatch, capsys):
+    data = tmp_path / "pgdata"
+    data.mkdir()
+    pw = tmp_path / "pg.pw"
+    pw.write_text("s")
+    db._write_sidecar({"path": str(data), "password_path": str(pw), "port": 5000}, "pg", "neo")
+    real_read = pathlib.Path.read_text
+
+    def boom(self, *a, **kw):
+        if self == db._sidecar_path("pg", "neo"):
+            raise PermissionError(13, "Permission denied")
+
+        return real_read(self, *a, **kw)
+
+    monkeypatch.setattr(pathlib.Path, "read_text", boom)
+
+    with pytest.raises(SystemExit):
+        db.pg_stop(name = "neo")
+
+    assert "unreadable" in capsys.readouterr().err
+    # The record survives: a postmaster that may still be up is never reported
+    # as stopped.
+    assert db._sidecar_path("pg", "neo").exists()
+
+def test_single_instance_status_never_carries_the_dsn_or_the_password(data_dir, tmp_path, monkeypatch, capsys):
+    data = tmp_path / "pgdata"
+    data.mkdir()
+    pw = tmp_path / "pg.pw"
+    pw.write_text("Secr3t-neo")
+    db._write_sidecar({"path": str(data), "password_path": str(pw), "port": 5000}, "pg", "neo")
+    monkeypatch.setattr(db, "_pg_alive", lambda sc: True)
+    assert db.pg_status(name = "neo") == 0
+    out = capsys.readouterr().out
+    assert ("Secr3t-neo" not in out) and ("postgresql://" not in out), out
+    assert "url" not in json.loads(out)
+
+def test_turso_force_stays_in_the_recorded_directory(data_dir, tmp_path):
+    # Same semantics as pg: a restart lands where the record says, so the
+    # recorded file is never orphaned under the managed directory.
+    recorded = tmp_path / "elsewhere"
+    recorded.mkdir()
+    (recorded / "neo.db").touch()
+    db._write_sidecar({"path": str(recorded / "neo.db"), "url": "file:x"}, "turso", "neo")
+    assert db.turso_start(name = "neo", force = True) == 0
+    back = db._read_sidecar("turso", "neo")
+    assert Path(back["path"]).parent == recorded.resolve(), back
+
+def test_pg_ctl_start_failure_prints_no_dsn(data_dir, tmp_path, monkeypatch, capsys):
+    data = tmp_path / "pgdata-neo"
+    data.mkdir()
+    (data / "PG_VERSION").write_text("15")
+    (tmp_path / "pg-neo.pw").write_text("s")
+    monkeypatch.setattr(db, "_pg_bin_dir", lambda: tmp_path / "bin")
+    monkeypatch.setattr(db, "_pg_vector_available", lambda bin_dir: True)
+
+    class _refused:
+        returncode = 1
+        stdout = ""
+        stderr = "pg_ctl: another server might be running"
+
+    monkeypatch.setattr(db.subprocess, "run", lambda cmd, **kw: _refused())
+    assert db._pg_start_embedded("neo", str(tmp_path), 5432, False) == 1
+    assert capsys.readouterr().out.strip() == ""
+
+def test_the_generated_password_is_long_and_not_a_default(data_dir, tmp_path, monkeypatch):
+    pw = tmp_path / "pg-neo.pw"
+    monkeypatch.setattr(db, "_pg_bin_dir", lambda: tmp_path / "bin")
+    monkeypatch.setattr(db, "_pg_vector_available", lambda bin_dir: True)
+
+    class _ok:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    def fake_run(cmd, **kw):
+        if cmd[0].endswith("initdb"):
+            cluster = Path(cmd[cmd.index("-D") + 1])
+            cluster.mkdir(parents = True, exist_ok = True)
+            (cluster / "postgresql.conf").write_text("")
+
+        return _ok()
+
+    monkeypatch.setattr(db.subprocess, "run", fake_run)
+    assert db._pg_start_embedded("neo", str(tmp_path), 5432, False) == 0
+    password = pw.read_text()
+    assert (len(password) >= 32) and (password not in {"postgres", "password", "devpassword"}), password

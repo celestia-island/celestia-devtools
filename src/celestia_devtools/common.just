@@ -350,6 +350,11 @@ preflight *REQS='':
 db *ARGS='':
     {{ _devtools }} db {{ARGS}}
 
+# Legacy alias while consumers migrate: the PGlite bridge is retired in favour
+# of `db pg` (a real embedded PostgreSQL) and will be removed with W1-4.
+pglite *ARGS='':
+    {{ _devtools }} pglite {{ARGS}}
+
 # ── npx precompiled distribution ─────────────────────────────────────────────
 #
 # Turn a cross-compiled Rust binary into a publishable npm package so users run
