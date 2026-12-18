@@ -537,7 +537,7 @@ def pg_start(persist: str | None = None, force: bool = False, name: str = DEFAUL
         password = _pg_password_of(sc)
         alive = _pg_alive(sc)
 
-        if not isinstance(sc_port, int) or (sc_port <= 0):
+        if (not isinstance(sc_port, int)) or isinstance(sc_port, bool) or (not (0 < sc_port < 65536)):
             # A record without a usable port cannot yield a connectable URL;
             # refuse here rather than let _pg_url raise a traceback later.
             _log("error", f"the record for PG[{name}] has no usable port ({sc_port!r}); repair or remove {_sidecar_path('pg', name)}")
@@ -585,7 +585,8 @@ def pg_start(persist: str | None = None, force: bool = False, name: str = DEFAUL
 
     # A restart keeps the recorded port too: "ensure it is running" callers
     # must not be handed a different DSN every time.
-    chosen = port if port > 0 else ((sc_port if isinstance(sc_port, int) and (sc_port > 0) else None) or _free_port())
+    sc_port_ok = isinstance(sc_port, int) and (not isinstance(sc_port, bool)) and (0 < sc_port < 65536)
+    chosen = port if port > 0 else ((sc_port if sc_port_ok else None) or _free_port())
     # The embedded start writes the new record itself on success; the old one
     # is only cleared when a restart has NOT replaced it.
     rc = _pg_start_embedded(name, persist or recorded_base, chosen, require_pgvector)

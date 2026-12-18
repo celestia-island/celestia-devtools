@@ -828,3 +828,15 @@ def test_a_live_cluster_without_a_password_says_it_stopped_it(data_dir, tmp_path
     assert db.pg_start(name = "neo") == 1
     err = capsys.readouterr().err
     assert ("stopping it" in err) and ("restore it" in err), err
+
+def test_a_bool_port_in_the_record_is_refused(data_dir, tmp_path, monkeypatch, capsys):
+    # bool is an int subclass; a hand-edited port=true must not render
+    # postgresql://...:True/postgres.
+    data = tmp_path / "pgdata-neo"
+    data.mkdir()
+    pw = tmp_path / "pg-neo.pw"
+    pw.write_text("s")
+    db._write_sidecar({"path": str(data), "password_path": str(pw), "port": True}, "pg", "neo")
+    monkeypatch.setattr(db, "_pg_alive", lambda sc: True)
+    assert db.pg_start(name = "neo") == 1
+    assert "no usable port" in capsys.readouterr().err
