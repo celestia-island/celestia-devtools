@@ -145,9 +145,11 @@ def _sidecar_or_exit(backend: str, name: str = DEFAULT_INSTANCE) -> dict:
         _log("error", str(e))
         raise SystemExit(1) from e
 
-def _write_sidecar(data: dict, backend: str, name: str = DEFAULT_INSTANCE) -> None:
+def _write_sidecar(data: dict, backend: str, name: str = DEFAULT_INSTANCE) -> bool:
     # 0600: a sidecar names a password file (pg) or a database path (turso),
     # so it is credential-adjacent state, not a world-readable status file.
+    # False = the record did not land; callers that just started something
+    # must treat that as a failure, not a warning.
     path = _sidecar_path(backend, name)
 
     try:
@@ -156,25 +158,16 @@ def _write_sidecar(data: dict, backend: str, name: str = DEFAULT_INSTANCE) -> No
         with os.fdopen(fd, "w") as fh:
             fh.write(json.dumps(data))
     except OSError as e:
-        _log("warn", f"could not write sidecar: {e}")
+        _log("error", f"could not write sidecar: {e}")
+        return False
+
+    return True
 
 def _clear_sidecar(backend: str, name: str = DEFAULT_INSTANCE) -> None:
     try:
         _sidecar_path(backend, name).unlink(missing_ok = True)
     except OSError as e:
         _log("warn", f"could not remove sidecar: {e}")
-
-def _proc_alive(pid: int) -> bool:
-    if pid <= 0:
-        return False
-
-    try:
-        os.kill(pid, 0)
-        return True
-    except (ProcessLookupError, PermissionError):
-        return False
-    except OSError:
-        return False
 
 def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
@@ -201,7 +194,14 @@ def turso_start(persist: str | None = None, force: bool = False, name: str = DEF
         print(recorded_url)
         return 0
 
-    base = Path(persist) if persist else (_data_dir() / "turso")
+    # A recorded database that moved (or a --force restart) stays where it was
+    # recorded, like pg: a different directory would orphan the old file.
+    recorded_base = str(Path(recorded_path).parent) if recorded_path and Path(recorded_path).parent.exists() else None
+
+    if recorded_base and persist and (Path(persist).resolve() != Path(recorded_base).resolve()):
+        _log("warn", f"Turso[{name}] was recorded under {recorded_base}; moving the record to {persist} (the old file is left in place)")
+
+    base = Path(persist or recorded_base) if (persist or recorded_base) else (_data_dir() / "turso")
     base.mkdir(parents = True, exist_ok = True)
     path = (base / f"{name}.db").resolve()
 
@@ -209,7 +209,10 @@ def turso_start(persist: str | None = None, force: bool = False, name: str = DEF
         path.touch()
 
     url = _turso_url(path)
-    _write_sidecar({"pid": 0, "path": str(path), "url": url, "name": name, "started_at": time.time()}, "turso", name)
+
+    if not _write_sidecar({"pid": 0, "path": str(path), "url": url, "name": name, "started_at": time.time()}, "turso", name):
+        return 1
+
     _log("info", f"✓ Turso[{name}] ready → {url}")
     print(url)
     return 0
@@ -328,6 +331,13 @@ def _pg_password_of(sidecar: dict) -> str:
 def _pg_url(sidecar: dict, password: str) -> str:
     host = sidecar.get("host") or "127.0.0.1"
     port = sidecar.get("port") or 0
+
+    if not isinstance(port, int) or (port <= 0):
+        # A record without a usable port cannot yield a connectable URL; the
+        # caller treats this like any other bad record instead of printing
+        # ":0" and letting the consumer fail far away from the cause.
+        raise ValueError(f"sidecar has no usable port: {port!r}")
+
     return f"postgresql://postgres:{password}@{host}:{port}/postgres"
 
 def _pg_alive(sidecar: dict) -> bool:
@@ -376,8 +386,25 @@ def _pg_start_embedded(name: str, persist: str | None, port: int, require_pgvect
     password = password_path.read_text().strip() if password_path.exists() else ""
     fresh = not (data / "PG_VERSION").exists()
 
+    # A cluster whose password file is gone or empty cannot be served: nobody
+    # could connect, and starting it would leave a live postmaster with no
+    # usable credential and (since the caller reports failure) no record. Say
+    # so BEFORE touching the postmaster.
+    if not fresh and not password:
+        _log("error", f"the password file for the existing cluster is missing or empty: {password_path} (restore it, or remove {data} to start a fresh cluster)")
+        return 1
+
     if fresh:
         if data.exists():
+            # Only an initdb leftover (no PG_VERSION and nothing but initdb's
+            # own scaffolding) is cleared; a directory with anything else in
+            # it is the operator's and must be removed by hand.
+            leftovers = {p.name for p in data.iterdir()} - {"base", "global", "pg_wal", "pg_xact", "pg_multixact", "pg_subtrans", "pg_tblspc", "pg_stat", "pg_stat_tmp", "pg_commit_ts", "pg_dynshmem", "pg_replslot", "pg_snapshots", "pg_twophase", "pg_logical", "postgresql.conf", "postgresql.auto.conf", "pg_hba.conf", "pg_ident.conf", "PG_VERSION"}
+
+            if leftovers:
+                _log("error", f"refusing to replace {data}: it holds {sorted(leftovers)[:5]} and no complete cluster; remove it by hand to start fresh")
+                return 1
+
             shutil.rmtree(data)
 
         password = os.urandom(24).hex()
@@ -406,16 +433,19 @@ def _pg_start_embedded(name: str, persist: str | None, port: int, require_pgvect
         _log("error", f"pg_ctl start failed: {started.stderr.strip()[-400:]}")
         return 1
 
-    if not password:
-        _log("error", f"missing password file for existing cluster: {password_path}")
-        return 1
-
     # The sidecar deliberately carries NO DSN: the password lives in its 0600
     # file and the URL is rebuilt on demand. A sidecar that carried the DSN
     # would leak it twice over -- through status output and through every
     # backup of the state directory.
     sidecar = {"pid": 0, "path": str(data), "password_path": str(password_path), "host": "127.0.0.1", "port": port, "data_dir": str(data), "name": name, "started_at": time.time()}
-    _write_sidecar(sidecar, "pg", name)
+
+    if not _write_sidecar(sidecar, "pg", name):
+        # A running postmaster nobody can find again is worse than a stopped
+        # one: roll it back so the state is exactly "nothing is running".
+        subprocess.run([str(bin_dir / "pg_ctl"), "-D", str(data), "-m", "fast", "-w", "stop"], capture_output = True, text = True)
+        _log("error", f"the cluster started but its record could not be written; it was stopped again (data kept at {data})")
+        return 1
+
     _log("info", f"PG[{name}] ready -> postgresql://postgres@127.0.0.1:{port}/postgres  (data {data})")
     print(_pg_url(sidecar, password))
     return 0
@@ -491,17 +521,32 @@ def pg_start(persist: str | None = None, force: bool = False, name: str = DEFAUL
         password = _pg_password_of(sc)
 
         if password and _pg_alive(sc):
+            if (port > 0) and (port != sc.get("port")):
+                _log("error", f"PG[{name}] is already running on port {sc.get('port')}; --port {port} would need --force (which restarts it)")
+                return 1
+
             _log("info", f"PG[{name}] already running -> postgresql://postgres@127.0.0.1:{sc.get('port')}/postgres")
             print(_pg_url(sc, password))
             return 0
 
         # A recorded-but-dead cluster is the case that used to print a working-
         # looking DSN straight into a failed connection: say so and restart it
-        # where it was.
-        _log("info", f"PG[{name}] is recorded but not running; starting it where it was")
+        # where it was. The record is kept until the restart succeeds, so a
+        # failed restart still knows where the data and port were.
+        alive = _pg_alive(sc)
 
-        if not _pg_stop_one(name):
-            return 1
+        if not password:
+            # The postmaster may well be up; it just has no usable credential.
+            # Stop it if so, then let the embedded start refuse with the fix.
+            if alive and not _pg_stop_one(name):
+                return 1
+        elif alive:
+            _log("info", f"PG[{name}] is recorded and running but its password file is unusable; stopping it")
+
+            if not _pg_stop_one(name):
+                return 1
+        else:
+            _log("info", f"PG[{name}] is recorded but not running; starting it where it was")
     elif sc:
         # --force means restart. A live cluster must be stopped first or
         # pg_ctl start refuses (postmaster.pid is still there).
@@ -511,7 +556,12 @@ def pg_start(persist: str | None = None, force: bool = False, name: str = DEFAUL
     # A restart keeps the recorded port too: "ensure it is running" callers
     # must not be handed a different DSN every time.
     chosen = port if port > 0 else (sc.get("port") or _free_port())
-    return _pg_start_embedded(name, persist or recorded_base, chosen, require_pgvector)
+    rc = _pg_start_embedded(name, persist or recorded_base, chosen, require_pgvector)
+
+    if (rc == 0) and sc:
+        _clear_sidecar("pg", name)  # superseded by the record the start wrote
+
+    return rc
 
 def pg_stop(name: str = DEFAULT_INSTANCE, all_: bool = False) -> int:
     if all_:

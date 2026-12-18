@@ -19,6 +19,11 @@ from pathlib import Path
 import pytest
 from celestia_devtools.env import db
 
+class _done_rc:
+    returncode = 0
+    stderr = ""
+    stdout = ""
+
 @pytest.fixture
 def data_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "_data_dir", lambda: tmp_path)
@@ -238,7 +243,7 @@ def test_pg_start_reuses_a_live_cluster_and_prints_the_rebuilt_dsn(data_dir, tmp
     assert db.pg_start(name = "neo") == 0
     assert capsys.readouterr().out.strip().splitlines()[-1] == ("postgresql://postgres:sekrit@127.0.0.1:5000/postgres")
 
-def test_pg_start_refuses_a_reused_cluster_without_a_password(data_dir, tmp_path, monkeypatch):
+def test_pg_start_rebuilds_a_reused_cluster_whose_password_file_is_gone(data_dir, tmp_path, monkeypatch):
     data = tmp_path / "pgdata"
     data.mkdir()
     db._write_sidecar({"path": str(data), "password_path": str(tmp_path / "gone.pw"), "port": 5000}, "pg", "neo")
@@ -247,7 +252,7 @@ def test_pg_start_refuses_a_reused_cluster_without_a_password(data_dir, tmp_path
     started = []
     monkeypatch.setattr(db, "_pg_start_embedded", lambda name, persist, port, *rest: (started.append(name) or 0))
     assert db.pg_start(name = "neo") == 0
-    assert started == ["neo"], "a sidecar naming a missing password file must rebuild"
+    assert started == ["neo"], "a sidecar naming a missing password file hands off to the embedded start"
 
 def test_turso_sidecar_missing_its_path_is_not_treated_as_a_live_instance(data_dir, monkeypatch, capsys):
     # Path("") is the cwd, so an emptied sidecar used to look present.
@@ -518,3 +523,78 @@ def test_require_pgvector_without_any_postgresql_names_the_right_package(data_di
     assert db.pg_start(name = "neo", require_pgvector = True) == 1
     assert started == []
     assert "no PostgreSQL server binaries" in capsys.readouterr().err
+
+def test_a_reused_cluster_without_a_password_is_refused_before_pg_ctl_runs(data_dir, tmp_path, monkeypatch, capsys):
+    # The S1 the gate exists for: starting first and checking the password
+    # after would leave a live postmaster with no usable credential and,
+    # since the caller reports failure, no record.
+    data = tmp_path / "pgdata-neo"
+    data.mkdir()
+    (data / "PG_VERSION").write_text("15")
+    pw = tmp_path / "pg-neo.pw"
+    pw.write_text("")  # present but empty
+    monkeypatch.setattr(db, "_pg_bin_dir", lambda: tmp_path / "bin")
+    monkeypatch.setattr(db, "_pg_vector_available", lambda bin_dir: True)
+    ran = []
+    monkeypatch.setattr(db.subprocess, "run", lambda cmd, **kw: (ran.append(cmd[0]) or _done_rc()))
+    assert db._pg_start_embedded("neo", str(tmp_path), 5432, False) == 1
+    assert not any(c.endswith("pg_ctl") for c in ran), "pg_ctl must not start a cluster nobody can log into"
+    assert "missing or empty" in capsys.readouterr().err
+
+def test_start_refuses_to_wipe_a_directory_that_is_not_an_initdb_leftover(data_dir, tmp_path, monkeypatch, capsys):
+    data = tmp_path / "pgdata-neo"
+    (data / "operator-stuff").mkdir(parents = True)
+    monkeypatch.setattr(db, "_pg_bin_dir", lambda: tmp_path / "bin")
+    monkeypatch.setattr(db, "_pg_vector_available", lambda bin_dir: True)
+    monkeypatch.setattr(db.subprocess, "run", lambda cmd, **kw: _done_rc())
+    assert db._pg_start_embedded("neo", str(tmp_path), 5432, False) == 1
+    assert (data / "operator-stuff").exists(), "an operator directory must never be removed by the tool"
+    assert "refusing to replace" in capsys.readouterr().err
+
+def test_a_live_cluster_on_another_port_refuses_the_reused_fast_path(data_dir, tmp_path, monkeypatch, capsys):
+    data = tmp_path / "pgdata"
+    data.mkdir()
+    pw = tmp_path / "pg.pw"
+    pw.write_text("s")
+    db._write_sidecar({"path": str(data), "password_path": str(pw), "port": 5000}, "pg", "neo")
+    monkeypatch.setattr(db, "_pg_alive", lambda sc: True)
+    assert db.pg_start(name = "neo", port = 6000) == 1
+    assert "--port 6000" in capsys.readouterr().err
+
+def test_turso_start_keeps_the_recorded_directory_when_the_file_is_gone(data_dir, tmp_path, capsys):
+    recorded = tmp_path / "elsewhere"
+    recorded.mkdir()
+    db._write_sidecar({"path": str(recorded / "neo.db"), "url": "file:x"}, "turso", "neo")
+    (recorded / "neo.db").touch()
+    (recorded / "neo.db").unlink()  # the file vanished; the directory did not
+    assert db.turso_start(name = "neo") == 0
+    back = db._read_sidecar("turso", "neo")
+    assert Path(back["path"]).parent == recorded.resolve(), back
+    assert Path(back["path"]).exists()
+
+def test_a_sidecar_without_a_port_never_prints_a_zero_port_url(data_dir, tmp_path):
+    with pytest.raises(ValueError):
+        db._pg_url({"host": "127.0.0.1", "port": 0}, "pw")
+
+    with pytest.raises(ValueError):
+        db._pg_url({"host": "127.0.0.1"}, "pw")
+
+def test_a_failed_sidecar_write_stops_the_cluster_it_just_started(data_dir, tmp_path, monkeypatch, capsys):
+    data = tmp_path / "pgdata-neo"
+    data.mkdir()
+    (data / "PG_VERSION").write_text("15")
+    pw = tmp_path / "pg-neo.pw"
+    pw.write_text("s")
+    monkeypatch.setattr(db, "_pg_bin_dir", lambda: tmp_path / "bin")
+    monkeypatch.setattr(db, "_pg_vector_available", lambda bin_dir: True)
+    ran = []
+
+    def fake_run(cmd, **kw):
+        ran.append(cmd[0])
+        return _done_rc()
+
+    monkeypatch.setattr(db.subprocess, "run", fake_run)
+    monkeypatch.setattr(db, "_write_sidecar", lambda *a, **kw: False)
+    assert db._pg_start_embedded("neo", str(tmp_path), 5432, False) == 1
+    assert any(c.endswith("pg_ctl") and ran[-1].endswith("pg_ctl") for c in ran) and (ran.count(ran[-1]) == 2), ran
+    assert "record could not be written" in capsys.readouterr().err
