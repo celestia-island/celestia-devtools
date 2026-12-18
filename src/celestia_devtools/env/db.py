@@ -3,9 +3,12 @@
 
 Two backends, one CLI surface (``celestia-devtools db <backend> <verb>``):
 
-* ``turso`` — a Turso (SQLite-compatible, in-process Rust engine) database
-  file. No process is spawned at all: opening a local file IS the database,
-  so ``start`` only seeds the file, records the sidecar, and prints its URI.
+* ``turso`` — a Turso database file (in-process Rust engine; the file is
+  SQLite-format). No process is spawned at all: opening a local file IS the
+  database, so ``start`` only seeds the file, records the sidecar, and
+  prints its URI. The family uses it the PostgreSQL way (ledger R9): the
+  SQL written against it is the surface both engines share, never the
+  SQLite dialect.
 * ``pg`` — a real PostgreSQL server, embedded (``initdb`` + ``pg_ctl`` on a
   free loopback port, with pgvector) or external (an existing server). This
   is the lane for everything Turso cannot host: ``pg_advisory_lock``-gated
@@ -15,12 +18,13 @@ Why two backends rather than one: the PGlite bridge these both replaced was
 a WASM PostgreSQL behind a Node WebSocket -- single-session (every DB test
 needed ``--test-threads=1``), unable to take a migration advisory lock, and
 prone to corrupting its PG wire protocol on pipe output. Turso has none of
-those defects but speaks SQLite, so its lane is the throwaway-database
-workload that does not need PostgreSQL semantics; anything that does need
-PostgreSQL keeps a real server. (celestia-integration's ``embedded_pg.py``
-is the same shape for its own lanes.)
+those defects, and the family's ORM targets PostgreSQL; so the split is by
+what the engine can host, not by dialect: Turso's lane is the
+throwaway-database workload that needs no server-side PostgreSQL feature,
+and anything that does (advisory locks, pgvector, plpgsql) keeps a real
+server. (celestia-integration's ``embedded_pg.py`` is the same shape for its
+own lanes.)
 
-Usage::
 Usage::
 
     celestia-devtools db turso start [--persist DIR] [--name NAME]
