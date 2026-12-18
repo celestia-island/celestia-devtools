@@ -31,10 +31,11 @@ Usage::
     celestia-devtools db pg stop  [--name NAME | --all]
     celestia-devtools db pg status [--name NAME | --all]
 
-``start`` prints exactly one URL on the LAST line of stdout. Consumers
-parse that line (``entelecheia/scripts/benchmark/minimal_runtime.py`` takes
-``splitlines()[-1]``; ``shittim-chest/scripts/dev.py`` scans for the URL
-scheme). Diagnostics go to stderr via the logger, never to stdout.
+``start`` prints exactly one URL on the LAST line of stdout; both consumers
+(``entelecheia/scripts/benchmark/minimal_runtime.py`` and
+``shittim-chest/scripts/dev.py``) take that line and refuse anything that does
+not start with ``postgresql://``. Diagnostics go to stderr via the logger,
+never to stdout.
 """
 
 from __future__ import annotations
@@ -350,6 +351,13 @@ def _pg_start_embedded(name: str, persist: str | None, port: int) -> int:
         _log("error", "no PostgreSQL server binaries found (need initdb + pg_ctl; apt install postgresql)")
         return 1
 
+    if not _pg_vector_available(bin_dir):
+        # Not fatal: plenty of databases never declare a vector column. But a
+        # consumer that does will only learn it at CREATE EXTENSION time, with
+        # an error that points at the migration rather than at this server --
+        # so say it here, where the fix belongs.
+        _log("warn", "pgvector is not installed for this PostgreSQL; CREATE EXTENSION vector will fail (apt install postgresql-<ver>-pgvector)")
+
     base = Path(persist) if persist else (_data_dir() / "pg")
     base.mkdir(parents = True, exist_ok = True)
     data = (base / f"pgdata-{name}").resolve()
@@ -405,23 +413,41 @@ def _pg_start_embedded(name: str, persist: str | None, port: int) -> int:
     return 0
 
 def _pg_stop_one(name: str) -> bool:
-    sc = _sidecar_or_exit("pg", name)
-    data = sc.get("path")
-    bin_dir = _pg_bin_dir()
+    """Stop the recorded cluster. True = nothing is left to manage.
 
-    if data and Path(data).exists() and (bin_dir is not None):
+    Success covers three cases: no record at all (idempotent), a record whose
+    data directory is gone (stale, cleared), and a postmaster pg_ctl stopped
+    (record cleared). A record we cannot act on -- data present but no
+    PostgreSQL binaries to ask -- and a pg_ctl that refused both keep their
+    record and report False: the operator must not read "stopped" while a
+    postmaster may still be running.
+    """
+    sc = _sidecar_or_exit("pg", name)
+
+    if not sc:
+        return True
+
+    data = sc.get("path") or ""
+
+    if data and Path(data).exists() and (_pg_bin_dir() is None):
+        _log("error", f"cannot tell whether the cluster at {data} is running (no PostgreSQL binaries found); the record is kept")
+        return False
+
+    if _pg_alive(sc):
+        bin_dir = _pg_bin_dir()
+        assert bin_dir is not None  # _pg_alive just proved the binaries exist
+
         # -m fast lets the postmaster drain and exit; -w waits for it. The
-        # return code is the answer to "did it stop", so it is what we
-        # report: a stop that failed must NOT clear the record and leave an
-        # unmanaged postmaster behind.
+        # return code is the answer to "did it stop".
         stopped = subprocess.run([str(bin_dir / "pg_ctl"), "-D", data, "-m", "fast", "-w", "-t", "30", "stop"], capture_output = True, text = True)
 
         if stopped.returncode != 0:
-            _log("error", f"pg_ctl could not stop the cluster at {data}: {stopped.stderr.strip()[-300:]}")
+            detail = stopped.stderr.strip() or stopped.stdout.strip() or f"exit code {stopped.returncode}, no output"
+            _log("error", f"pg_ctl could not stop the cluster at {data} (-m fast -w -t 30): {detail[-300:]}")
             return False
 
     _clear_sidecar("pg", name)
-    return bool(sc)
+    return True
 
 def pg_start(persist: str | None = None, force: bool = False, name: str = DEFAULT_INSTANCE, port: int = 0) -> int:
     _validate_name(name)
@@ -441,14 +467,16 @@ def pg_start(persist: str | None = None, force: bool = False, name: str = DEFAUL
         _clear_sidecar("pg", name)
     elif sc:
         # --force means restart. A live cluster must be stopped first or
-        # pg_ctl start refuses (postmaster.pid is still there).
-        if _pg_alive(sc):
-            _log("info", f"PG[{name}] is running; stopping it for --force")
+        # pg_ctl start refuses (postmaster.pid is still there). The restarted
+        # cluster stays where the old one was unless the caller names a new
+        # --persist: stopping a --persist cluster and silently rebuilding it
+        # under the managed directory would orphan the old data directory.
+        recorded_base = str(Path(sc["path"]).parent) if sc.get("path") else None
 
-            if not _pg_stop_one(name):
-                return 1
-        else:
-            _clear_sidecar("pg", name)
+        if not _pg_stop_one(name):
+            return 1
+
+        persist = persist or recorded_base
 
     return _pg_start_embedded(name, persist, port if port > 0 else _free_port())
 
@@ -460,8 +488,13 @@ def pg_stop(name: str = DEFAULT_INSTANCE, all_: bool = False) -> int:
             _log("info", "no recorded PG instances.")
             return 0
 
-        stopped = [n for n in names if _pg_stop_one(n)]
-        _log("info", f"✓ stopped {len(stopped)}/{len(names)} PG instance(s): {', '.join(stopped) or 'none'}")
+        failed = [n for n in names if not _pg_stop_one(n)]
+
+        if failed:
+            _log("error", f"could not stop {len(failed)}/{len(names)} PG instance(s): {', '.join(failed)} (records kept)")
+            return 1
+
+        _log("info", f"stopped {len(names)}/{len(names)} PG instance(s)")
         return 0
 
     _validate_name(name)

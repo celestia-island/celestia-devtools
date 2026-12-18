@@ -297,22 +297,100 @@ def test_status_stdout_is_parseable_json(data_dir, monkeypatch, capsys):
     assert db.main() == 1
     assert json.loads(capsys.readouterr().out) == {"running": False}
 
-def test_pg_stop_keeps_the_record_when_pg_ctl_fails(data_dir, tmp_path, monkeypatch):
+def _pg_bin(tmp_path):
     bin_dir = tmp_path / "pgbin"
-    bin_dir.mkdir()
+    bin_dir.mkdir(exist_ok = True)
     (bin_dir / "pg_ctl").write_text("")
-    data = tmp_path / "pgdata"
-    data.mkdir()
-    db._write_sidecar({"path": str(data)}, "pg", "neo")
+    return bin_dir
 
-    class _failed:
-        returncode = 1
-        stderr = "still running"
+def _recorded(tmp_path, name = "neo"):
+    data = tmp_path / f"pgdata-{name}"
+    data.mkdir(exist_ok = True)
+    pw = tmp_path / f"{name}.pw"
+    pw.write_text("s")
+    db._write_sidecar({"path": str(data), "password_path": str(pw), "port": 5000}, "pg", name)
+    return data
 
-    monkeypatch.setattr(db, "_pg_bin_dir", lambda: bin_dir)
-    monkeypatch.setattr(db.subprocess, "run", lambda cmd, **kw: _failed())
+def test_pg_stop_keeps_the_record_when_pg_ctl_fails(data_dir, tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "_pg_bin_dir", lambda: _pg_bin(tmp_path))
+    _recorded(tmp_path)
+
+    class _reply:
+        def __init__(self, cmd):
+            self.returncode = 0 if "status" in cmd else 1  # alive, but refuses to stop
+            self.stderr = "still running"
+            self.stdout = ""
+
+    monkeypatch.setattr(db.subprocess, "run", lambda cmd, **kw: _reply(cmd))
     assert db.pg_stop(name = "neo") == 1
     assert db._read_sidecar("pg", "neo"), "a failed stop must not erase the record"
+
+def test_pg_stop_with_no_record_is_a_noop_success(data_dir):
+    # Teardown calls `stop` unconditionally; "nothing recorded" is not a failure.
+    assert db.pg_stop(name = "never-started") == 0
+
+def test_pg_stop_clears_a_stale_record_whose_datadir_is_gone(data_dir, tmp_path):
+    data = tmp_path / "gone"
+    db._write_sidecar({"path": str(data)}, "pg", "neo")
+    assert db.pg_stop(name = "neo") == 0
+    assert db._read_sidecar("pg", "neo") == {}
+
+def test_pg_stop_refuses_to_clear_a_record_it_cannot_verify(data_dir, tmp_path, monkeypatch):
+    # Data directory present, no PostgreSQL binaries: there is no way to know
+    # whether a postmaster is still running, so the record must survive.
+    _recorded(tmp_path)
+    monkeypatch.setattr(db, "_pg_bin_dir", lambda: None)
+    assert db.pg_stop(name = "neo") == 1
+    assert db._read_sidecar("pg", "neo"), "an unverifiable stop must keep the record"
+
+def test_pg_stop_all_reports_failure_when_one_refuses(data_dir, tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "_pg_bin_dir", lambda: _pg_bin(tmp_path))
+    _recorded(tmp_path, "good")
+    _recorded(tmp_path, "bad")
+
+    class _reply:
+        def __init__(self, cmd):
+            data = cmd[cmd.index("-D") + 1]
+            refuses = data.endswith("pgdata-bad")
+            self.returncode = 1 if (("stop" in cmd) and refuses) else 0
+            self.stderr = "nope" if refuses else ""
+            self.stdout = ""
+
+    monkeypatch.setattr(db.subprocess, "run", lambda cmd, **kw: _reply(cmd))
+    assert db.pg_stop(all_ = True) == 1
+    assert db._read_sidecar("pg", "good") == {}, "the one that stopped is cleared"
+    assert db._read_sidecar("pg", "bad"), "the one that refused keeps its record"
+
+def test_pg_start_force_keeps_the_recorded_persist_dir(data_dir, tmp_path, monkeypatch):
+    # A cluster started with --persist elsewhere must restart THERE, not under
+    # the managed directory (that would orphan the old data directory).
+    data = tmp_path / "elsewhere" / "pgdata-neo"
+    data.parent.mkdir()
+    data.mkdir()
+    pw = tmp_path / "elsewhere" / "neo.pw"
+    pw.write_text("s")
+    db._write_sidecar({"path": str(data), "password_path": str(pw), "port": 5000}, "pg", "neo")
+    seen = []
+    monkeypatch.setattr(db, "_pg_alive", lambda sc: False)
+    monkeypatch.setattr(db, "_pg_start_embedded", lambda name, persist, port: (seen.append(persist) or 0))
+    monkeypatch.setattr(db, "_free_port", lambda: 5001)
+    assert db.pg_start(name = "neo", force = True) == 0
+    assert seen == [str(tmp_path / "elsewhere")]
+
+def test_pg_stop_reports_the_exit_code_when_pg_ctl_is_silent(data_dir, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(db, "_pg_bin_dir", lambda: _pg_bin(tmp_path))
+    _recorded(tmp_path)
+
+    class _mute:
+        def __init__(self, cmd):
+            self.returncode = 0 if "status" in cmd else 1  # alive, dies silently
+            self.stderr = ""
+            self.stdout = ""
+
+    monkeypatch.setattr(db.subprocess, "run", lambda cmd, **kw: _mute(cmd))
+    assert db.pg_stop(name = "neo") == 1
+    # The columnar logger may wrap the line, so match on the part that survives.
+    assert "no output" in capsys.readouterr().err
 
 def test_pg_start_force_stops_a_live_cluster_first(data_dir, tmp_path, monkeypatch):
     data = tmp_path / "pgdata"
