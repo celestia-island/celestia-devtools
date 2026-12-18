@@ -344,7 +344,7 @@ def _pg_alive(sidecar: dict) -> bool:
     res = subprocess.run([str(bin_dir / "pg_ctl"), "-D", data, "status"], capture_output = True, text = True)
     return res.returncode == 0
 
-def _pg_start_embedded(name: str, persist: str | None, port: int) -> int:
+def _pg_start_embedded(name: str, persist: str | None, port: int, require_pgvector: bool = False) -> int:
     bin_dir = _pg_bin_dir()
 
     if bin_dir is None:
@@ -352,10 +352,15 @@ def _pg_start_embedded(name: str, persist: str | None, port: int) -> int:
         return 1
 
     if not _pg_vector_available(bin_dir):
-        # Not fatal: plenty of databases never declare a vector column. But a
-        # consumer that does will only learn it at CREATE EXTENSION time, with
-        # an error that points at the migration rather than at this server --
-        # so say it here, where the fix belongs.
+        # Plenty of databases never declare a vector column, so absence is a
+        # warning by default. A consumer whose schema does (and says so with
+        # --require-pgvector) would otherwise only learn it at CREATE EXTENSION
+        # time, as a migration error pointing away from this server -- or, behind
+        # a service that migrates at boot, as an opaque readiness timeout.
+        if require_pgvector:
+            _log("error", "pgvector is required but not installed for this PostgreSQL (apt install postgresql-<ver>-pgvector)")
+            return 1
+
         _log("warn", "pgvector is not installed for this PostgreSQL; CREATE EXTENSION vector will fail (apt install postgresql-<ver>-pgvector)")
 
     base = Path(persist) if persist else (_data_dir() / "pg")
@@ -449,7 +454,7 @@ def _pg_stop_one(name: str) -> bool:
     _clear_sidecar("pg", name)
     return True
 
-def pg_start(persist: str | None = None, force: bool = False, name: str = DEFAULT_INSTANCE, port: int = 0) -> int:
+def pg_start(persist: str | None = None, force: bool = False, name: str = DEFAULT_INSTANCE, port: int = 0, require_pgvector: bool = False) -> int:
     _validate_name(name)
     sc = _sidecar_or_exit("pg", name)
 
@@ -478,7 +483,7 @@ def pg_start(persist: str | None = None, force: bool = False, name: str = DEFAUL
 
         persist = persist or recorded_base
 
-    return _pg_start_embedded(name, persist, port if port > 0 else _free_port())
+    return _pg_start_embedded(name, persist, port if port > 0 else _free_port(), require_pgvector)
 
 def pg_stop(name: str = DEFAULT_INSTANCE, all_: bool = False) -> int:
     if all_:
@@ -542,6 +547,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
         if backend == "pg":
             s.add_argument("--port", type = int, default = 0, help = "0 = pick a free port")
+            s.add_argument("--require-pgvector", action = "store_true", help = "fail unless this server can host the vector extension")
 
         st = v.add_parser("stop", help = "stop an instance")
         st.add_argument("--name", default = DEFAULT_INSTANCE, help = "instance name to stop")
@@ -565,7 +571,7 @@ def main() -> int:
         return turso_status(args.name, args.all_)
 
     if args.verb == "start":
-        return pg_start(args.persist, args.force, args.name, args.port)
+        return pg_start(args.persist, args.force, args.name, args.port, args.require_pgvector)
 
     if args.verb == "stop":
         return pg_stop(args.name, args.all_)

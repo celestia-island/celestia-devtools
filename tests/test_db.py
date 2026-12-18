@@ -221,7 +221,7 @@ def test_pg_start_reports_a_stale_sidecar_and_rebuilds(data_dir, tmp_path, monke
     db._write_sidecar({"path": str(data), "password_path": str(pw), "port": 5000}, "pg", "neo")
     monkeypatch.setattr(db, "_pg_alive", lambda sc: False)
     started = []
-    monkeypatch.setattr(db, "_pg_start_embedded", lambda name, persist, port: (started.append((name, port)) or 0))
+    monkeypatch.setattr(db, "_pg_start_embedded", lambda name, persist, port, *rest: (started.append((name, port)) or 0))
     monkeypatch.setattr(db, "_free_port", lambda: 5001)
     assert db.pg_start(name = "neo") == 0
     assert started == [("neo", 5001)]
@@ -242,7 +242,7 @@ def test_pg_start_refuses_a_reused_cluster_without_a_password(data_dir, tmp_path
     db._write_sidecar({"path": str(data), "password_path": str(tmp_path / "gone.pw"), "port": 5000}, "pg", "neo")
     monkeypatch.setattr(db, "_pg_alive", lambda sc: True)
     started = []
-    monkeypatch.setattr(db, "_pg_start_embedded", lambda name, persist, port: (started.append(name) or 0))
+    monkeypatch.setattr(db, "_pg_start_embedded", lambda name, persist, port, *rest: (started.append(name) or 0))
     assert db.pg_start(name = "neo") == 0
     assert started == ["neo"], "a sidecar naming a missing password file must rebuild"
 
@@ -272,7 +272,7 @@ def test_cli_main_routes_each_backend_verb(data_dir, monkeypatch):
     calls = []
     monkeypatch.setattr(db, "turso_start", lambda persist, force, name: (calls.append(("t-start", persist, force, name)) or 0))
     monkeypatch.setattr(db, "turso_stop", lambda name, all_: (calls.append(("t-stop", name, all_)) or 0))
-    monkeypatch.setattr(db, "pg_start", lambda persist, force, name, port: (calls.append(("p-start", persist, force, name, port)) or 0))
+    monkeypatch.setattr(db, "pg_start", lambda persist, force, name, port, require_pgvector: (calls.append(("p-start", persist, force, name, port, require_pgvector)) or 0))
     monkeypatch.setattr(db, "pg_stop", lambda name, all_: (calls.append(("p-stop", name, all_)) or 0))
     monkeypatch.setattr(db.sys, "argv", ["db", "turso", "start", "--persist", "/tmp/x", "--force", "--name", "n"])
     assert db.main() == 0
@@ -280,7 +280,7 @@ def test_cli_main_routes_each_backend_verb(data_dir, monkeypatch):
     assert db.main() == 0
     monkeypatch.setattr(db.sys, "argv", ["db", "pg", "stop", "--all"])
     assert db.main() == 0
-    assert calls == [("t-start", "/tmp/x", True, "n"), ("p-start", None, False, "n", 7), ("p-stop", "default", True)]
+    assert calls == [("t-start", "/tmp/x", True, "n"), ("p-start", None, False, "n", 7, False), ("p-stop", "default", True)]
 
 def test_start_writes_only_the_url_to_stdout(data_dir, monkeypatch, capsys):
     """stdout carries the URL and nothing else; diagnostics go to stderr."""
@@ -372,7 +372,7 @@ def test_pg_start_force_keeps_the_recorded_persist_dir(data_dir, tmp_path, monke
     db._write_sidecar({"path": str(data), "password_path": str(pw), "port": 5000}, "pg", "neo")
     seen = []
     monkeypatch.setattr(db, "_pg_alive", lambda sc: False)
-    monkeypatch.setattr(db, "_pg_start_embedded", lambda name, persist, port: (seen.append(persist) or 0))
+    monkeypatch.setattr(db, "_pg_start_embedded", lambda name, persist, port, *rest: (seen.append(persist) or 0))
     monkeypatch.setattr(db, "_free_port", lambda: 5001)
     assert db.pg_start(name = "neo", force = True) == 0
     assert seen == [str(tmp_path / "elsewhere")]
@@ -401,7 +401,7 @@ def test_pg_start_force_stops_a_live_cluster_first(data_dir, tmp_path, monkeypat
     order = []
     monkeypatch.setattr(db, "_pg_alive", lambda sc: True)
     monkeypatch.setattr(db, "_pg_stop_one", lambda name: (order.append("stop") or True))
-    monkeypatch.setattr(db, "_pg_start_embedded", lambda name, persist, port: (order.append("start") or 0))
+    monkeypatch.setattr(db, "_pg_start_embedded", lambda name, persist, port, *rest: (order.append("start") or 0))
     monkeypatch.setattr(db, "_free_port", lambda: 5001)
     assert db.pg_start(name = "neo", force = True) == 0
     assert order == ["stop", "start"], "--force must restart, not collide with the postmaster"
@@ -413,6 +413,54 @@ def test_pg_start_force_refuses_when_the_stop_fails(data_dir, tmp_path, monkeypa
     monkeypatch.setattr(db, "_pg_alive", lambda sc: True)
     monkeypatch.setattr(db, "_pg_stop_one", lambda name: False)
     started = []
-    monkeypatch.setattr(db, "_pg_start_embedded", lambda name, persist, port: (started.append(name) or 0))
+    monkeypatch.setattr(db, "_pg_start_embedded", lambda name, persist, port, *rest: (started.append(name) or 0))
     assert db.pg_start(name = "neo", force = True) == 1
     assert started == [], "starting over a postmaster that would not stop is not a restart"
+
+def _pg_server_without_vector(tmp_path, monkeypatch):
+    bin_dir = tmp_path / "pgbin"
+    bin_dir.mkdir()
+
+    for tool in ("initdb", "pg_ctl"):
+        (bin_dir / tool).write_text("")
+
+    monkeypatch.setattr(db, "_pg_bin_dir", lambda: bin_dir)
+    monkeypatch.setattr(db, "_pg_vector_available", lambda _b: False)
+    monkeypatch.setattr(db, "_free_port", lambda: 15432)
+    return bin_dir
+
+def test_pg_start_require_pgvector_fails_closed_when_the_extension_is_absent(data_dir, tmp_path, monkeypatch):
+    _pg_server_without_vector(tmp_path, monkeypatch)
+    started = []
+
+    class _done:
+        returncode = 0
+        stderr = ""
+        stdout = ""
+
+    monkeypatch.setattr(db.subprocess, "run", lambda cmd, **kw: (started.append(cmd) or _done()))
+    assert db.pg_start(name = "neo", persist = str(tmp_path / "pg"), require_pgvector = True) == 1
+    assert started == [], "no initdb may run against a server that cannot host the schema"
+
+def test_pg_start_without_the_flag_only_warns_about_a_missing_extension(data_dir, tmp_path, monkeypatch):
+    _pg_server_without_vector(tmp_path, monkeypatch)
+    started = []
+
+    class _done:
+        returncode = 0
+        stderr = ""
+        stdout = ""
+
+    def fake_run(cmd, **kw):
+        started.append(cmd)
+
+        if cmd[0].endswith("initdb"):
+            cluster = Path(cmd[cmd.index("-D") + 1])
+            cluster.mkdir(parents = True, exist_ok = True)
+            (cluster / "postgresql.conf").write_text("")
+
+        return _done()
+
+    monkeypatch.setattr(db.subprocess, "run", fake_run)
+    assert db.pg_start(name = "neo", persist = str(tmp_path / "pg")) == 0
+    assert any(c[0].endswith("initdb") for c in started)
