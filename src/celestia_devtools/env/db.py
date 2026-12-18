@@ -6,22 +6,21 @@ Two backends, one CLI surface (``celestia-devtools db <backend> <verb>``):
 * ``turso`` — a Turso (SQLite-compatible, in-process Rust engine) database
   file. No process is spawned at all: opening a local file IS the database,
   so ``start`` only seeds the file, records the sidecar, and prints its URI.
-  This is the lane that replaces the PGlite bridge; the ``pglite`` subcommand
-  stays until every consumer has moved over.
 * ``pg`` — a real PostgreSQL server, embedded (``initdb`` + ``pg_ctl`` on a
   free loopback port, with pgvector) or external (an existing server). This
   is the lane for everything Turso cannot host: ``pg_advisory_lock``-gated
   migrations, pgvector columns, plpgsql triggers, ``pg_terminate_backend``.
 
-Why two backends rather than one: PGlite was a WASM PostgreSQL behind a
-Node WebSocket bridge. It was single-session (every DB test needed
-``--test-threads=1``), it could not take a migration advisory lock, and the
-bridge itself corrupted its PG wire protocol on pipe output. Turso has none
-of those defects but speaks SQLite, so its lane is the throwaway-database
+Why two backends rather than one: the PGlite bridge these both replaced was
+a WASM PostgreSQL behind a Node WebSocket -- single-session (every DB test
+needed ``--test-threads=1``), unable to take a migration advisory lock, and
+prone to corrupting its PG wire protocol on pipe output. Turso has none of
+those defects but speaks SQLite, so its lane is the throwaway-database
 workload that does not need PostgreSQL semantics; anything that does need
-PostgreSQL keeps a real server, which is what ``embedded_pg.py`` in
-celestia-integration already did.
+PostgreSQL keeps a real server. (celestia-integration's ``embedded_pg.py``
+is the same shape for its own lanes.)
 
+Usage::
 Usage::
 
     celestia-devtools db turso start [--persist DIR] [--name NAME]
