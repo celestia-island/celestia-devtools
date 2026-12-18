@@ -341,8 +341,8 @@ preflight *REQS='':
 # ── Shared temporary databases ───────────────────────────────────────────────
 #
 # One CLI for both backends:
-#   turso — a database FILE (no process); the default for DB tests that do not
-#           need PostgreSQL semantics.
+#   turso — a database FILE (no process); the default for DB tests that need no
+#           server-side PostgreSQL feature (ledger R9: used the pg way).
 #   pg    — a real embedded PostgreSQL (initdb + pg_ctl + pgvector) for the
 #           tests that DO need advisory locks / pgvector / plpgsql.
 #
