@@ -31,6 +31,21 @@ env/
 .DS_Store
 Thumbs.db
 
+# Stray databases from running ``celestia-devtools db turso start --persist <dir>``
+# inside the repo root (an empty fresh5/default.db was committed that way once).
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.db-tshm
+# ``db pg start --persist <dir>`` leaves a whole cluster behind: the data
+# and socket directories, the log, and a 0600 PASSWORD file (pg-<name>.pw).
+# The password file must never reach a git tree.
+pgdata-*/
+pgsock-*/
+pg-*.log
+pg-*.pw
+
 # Environment
 .env
 .env.local
