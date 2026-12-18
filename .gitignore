@@ -31,6 +31,13 @@ env/
 .DS_Store
 Thumbs.db
 
+# Stray databases from running ``celestia-devtools db turso start --persist <dir>``
+# inside the repo root (an empty fresh5/default.db was committed that way once).
+*.db
+*.db-wal
+*.db-shm
+*.db-tshm
+
 # Environment
 .env
 .env.local

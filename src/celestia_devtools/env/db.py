@@ -31,11 +31,11 @@ Usage::
     celestia-devtools db pg stop  [--name NAME | --all]
     celestia-devtools db pg status [--name NAME | --all]
 
-``start`` prints exactly one URL on the LAST line of stdout; both consumers
-(``entelecheia/scripts/benchmark/minimal_runtime.py`` and
-``shittim-chest/scripts/dev.py``) take that line and refuse anything that does
-not start with ``postgresql://``. Diagnostics go to stderr via the logger,
-never to stdout.
+``start`` prints exactly one URL on the LAST line of stdout. Both consumers
+rely on that: ``entelecheia/scripts/benchmark/minimal_runtime.py`` takes the
+literal last line and refuses anything not starting with ``postgresql://``;
+``shittim-chest/scripts/dev.py`` takes the last line and checks the same
+prefix. Diagnostics go to stderr via the logger, never to stdout.
 """
 
 from __future__ import annotations
@@ -298,10 +298,13 @@ def _pg_vector_available(bin_dir: Path) -> bool:
     pg_config = bin_dir / "pg_config"
 
     if pg_config.exists():
-        res = subprocess.run([str(pg_config), "--sharedir"], capture_output = True, text = True)
+        try:
+            res = subprocess.run([str(pg_config), "--sharedir"], capture_output = True, text = True, timeout = 10)
 
-        if res.returncode == 0:
-            sharedir = Path(res.stdout.strip())
+            if res.returncode == 0:
+                sharedir = Path(res.stdout.strip())
+        except (OSError, subprocess.SubprocessError):
+            sharedir = None
 
     if sharedir is None:
         for cand in (bin_dir.parent / "share", Path("/usr/share/postgresql") / bin_dir.parent.name):
@@ -358,7 +361,7 @@ def _pg_start_embedded(name: str, persist: str | None, port: int, require_pgvect
         # time, as a migration error pointing away from this server -- or, behind
         # a service that migrates at boot, as an opaque readiness timeout.
         if require_pgvector:
-            _log("error", "pgvector is required but not installed for this PostgreSQL (apt install postgresql-<ver>-pgvector)")
+            _log("error", f"pgvector is required but not installed for the PostgreSQL under {bin_dir} (apt install postgresql-<ver>-pgvector)")
             return 1
 
         _log("warn", "pgvector is not installed for this PostgreSQL; CREATE EXTENSION vector will fail (apt install postgresql-<ver>-pgvector)")
@@ -420,8 +423,9 @@ def _pg_start_embedded(name: str, persist: str | None, port: int, require_pgvect
 def _pg_stop_one(name: str) -> bool:
     """Stop the recorded cluster. True = nothing is left to manage.
 
-    Success covers three cases: no record at all (idempotent), a record whose
-    data directory is gone (stale, cleared), and a postmaster pg_ctl stopped
+    Success covers four cases: no record at all (idempotent), a record whose
+    data directory is gone (stale, cleared), a record whose postmaster is
+    already down (cleared silently), and a postmaster pg_ctl stopped
     (record cleared). A record we cannot act on -- data present but no
     PostgreSQL binaries to ask -- and a pg_ctl that refused both keep their
     record and report False: the operator must not read "stopped" while a
@@ -433,15 +437,14 @@ def _pg_stop_one(name: str) -> bool:
         return True
 
     data = sc.get("path") or ""
+    data_present = bool(data) and Path(data).exists()
+    bin_dir = _pg_bin_dir()
 
-    if data and Path(data).exists() and (_pg_bin_dir() is None):
+    if data_present and (bin_dir is None):
         _log("error", f"cannot tell whether the cluster at {data} is running (no PostgreSQL binaries found); the record is kept")
         return False
 
     if _pg_alive(sc):
-        bin_dir = _pg_bin_dir()
-        assert bin_dir is not None  # _pg_alive just proved the binaries exist
-
         # -m fast lets the postmaster drain and exit; -w waits for it. The
         # return code is the answer to "did it stop".
         stopped = subprocess.run([str(bin_dir / "pg_ctl"), "-D", data, "-m", "fast", "-w", "-t", "30", "stop"], capture_output = True, text = True)
@@ -456,7 +459,27 @@ def _pg_stop_one(name: str) -> bool:
 
 def pg_start(persist: str | None = None, force: bool = False, name: str = DEFAULT_INSTANCE, port: int = 0, require_pgvector: bool = False) -> int:
     _validate_name(name)
+
+    # The pgvector requirement is checked BEFORE any reuse: a cluster that is
+    # already running would otherwise sail past the check on the fast path
+    # below and fail later, at CREATE EXTENSION time, with an error that
+    # points at the migration instead of at this server.
+    bin_dir = _pg_bin_dir()
+
+    if require_pgvector and ((bin_dir is None) or (not _pg_vector_available(bin_dir))):
+        _log("error", f"pgvector is required but not installed for the PostgreSQL under {bin_dir} (apt install postgresql-<ver>-pgvector)")
+        return 1
+
     sc = _sidecar_or_exit("pg", name)
+    # Where a recorded cluster lives. Both restart paths must honour it: a
+    # cluster that was started with --persist elsewhere and later stopped (by
+    # hand, by a reboot) must come back THERE, not silently under the managed
+    # directory -- that would orphan the old data directory. Only a directory
+    # that still exists counts; a vanished one falls back to the managed dir.
+    recorded_base = None
+
+    if sc.get("path") and Path(sc["path"]).exists():
+        recorded_base = str(Path(sc["path"]).parent)
 
     if sc and not force:
         password = _pg_password_of(sc)
@@ -467,23 +490,22 @@ def pg_start(persist: str | None = None, force: bool = False, name: str = DEFAUL
             return 0
 
         # A recorded-but-dead cluster is the case that used to print a working-
-        # looking DSN straight into a failed connection: say so and rebuild.
-        _log("info", f"PG[{name}] is recorded but not running; starting it")
-        _clear_sidecar("pg", name)
-    elif sc:
-        # --force means restart. A live cluster must be stopped first or
-        # pg_ctl start refuses (postmaster.pid is still there). The restarted
-        # cluster stays where the old one was unless the caller names a new
-        # --persist: stopping a --persist cluster and silently rebuilding it
-        # under the managed directory would orphan the old data directory.
-        recorded_base = str(Path(sc["path"]).parent) if sc.get("path") else None
+        # looking DSN straight into a failed connection: say so and restart it
+        # where it was.
+        _log("info", f"PG[{name}] is recorded but not running; starting it where it was")
 
         if not _pg_stop_one(name):
             return 1
+    elif sc:
+        # --force means restart. A live cluster must be stopped first or
+        # pg_ctl start refuses (postmaster.pid is still there).
+        if not _pg_stop_one(name):
+            return 1
 
-        persist = persist or recorded_base
-
-    return _pg_start_embedded(name, persist, port if port > 0 else _free_port(), require_pgvector)
+    # A restart keeps the recorded port too: "ensure it is running" callers
+    # must not be handed a different DSN every time.
+    chosen = port if port > 0 else (sc.get("port") or _free_port())
+    return _pg_start_embedded(name, persist or recorded_base, chosen, require_pgvector)
 
 def pg_stop(name: str = DEFAULT_INSTANCE, all_: bool = False) -> int:
     if all_:
@@ -499,7 +521,7 @@ def pg_stop(name: str = DEFAULT_INSTANCE, all_: bool = False) -> int:
             _log("error", f"could not stop {len(failed)}/{len(names)} PG instance(s): {', '.join(failed)} (records kept)")
             return 1
 
-        _log("info", f"stopped {len(names)}/{len(names)} PG instance(s)")
+        _log("info", f"stopped {len(names)}/{len(names)} PG instance(s): {', '.join(names)}")
         return 0
 
     _validate_name(name)

@@ -220,11 +220,13 @@ def test_pg_start_reports_a_stale_sidecar_and_rebuilds(data_dir, tmp_path, monke
     pw.write_text("old")
     db._write_sidecar({"path": str(data), "password_path": str(pw), "port": 5000}, "pg", "neo")
     monkeypatch.setattr(db, "_pg_alive", lambda sc: False)
+    monkeypatch.setattr(db, "_pg_stop_one", lambda name: True)  # nothing alive to stop
     started = []
-    monkeypatch.setattr(db, "_pg_start_embedded", lambda name, persist, port, *rest: (started.append((name, port)) or 0))
+    monkeypatch.setattr(db, "_pg_start_embedded", lambda name, persist, port, *rest: (started.append((persist, port)) or 0))
     monkeypatch.setattr(db, "_free_port", lambda: 5001)
     assert db.pg_start(name = "neo") == 0
-    assert started == [("neo", 5001)]
+    # Restarted where it was, on the port it was recorded on -- not on a fresh one.
+    assert started == [(str(tmp_path), 5000)]
 
 def test_pg_start_reuses_a_live_cluster_and_prints_the_rebuilt_dsn(data_dir, tmp_path, monkeypatch, capsys):
     data = tmp_path / "pgdata"
@@ -241,6 +243,7 @@ def test_pg_start_refuses_a_reused_cluster_without_a_password(data_dir, tmp_path
     data.mkdir()
     db._write_sidecar({"path": str(data), "password_path": str(tmp_path / "gone.pw"), "port": 5000}, "pg", "neo")
     monkeypatch.setattr(db, "_pg_alive", lambda sc: True)
+    monkeypatch.setattr(db, "_pg_stop_one", lambda name: True)
     started = []
     monkeypatch.setattr(db, "_pg_start_embedded", lambda name, persist, port, *rest: (started.append(name) or 0))
     assert db.pg_start(name = "neo") == 0
@@ -442,7 +445,20 @@ def test_pg_start_require_pgvector_fails_closed_when_the_extension_is_absent(dat
     assert db.pg_start(name = "neo", persist = str(tmp_path / "pg"), require_pgvector = True) == 1
     assert started == [], "no initdb may run against a server that cannot host the schema"
 
-def test_pg_start_without_the_flag_only_warns_about_a_missing_extension(data_dir, tmp_path, monkeypatch):
+def test_require_pgvector_is_checked_even_when_the_cluster_is_already_running(data_dir, tmp_path, monkeypatch, capsys):
+    # The reuse fast path returns before _pg_start_embedded; the check must
+    # not live only there.
+    _pg_server_without_vector(tmp_path, monkeypatch)
+    data = tmp_path / "pgdata"
+    data.mkdir()
+    pw = tmp_path / "pg.pw"
+    pw.write_text("s")
+    db._write_sidecar({"path": str(data), "password_path": str(pw), "port": 5000}, "pg", "neo")
+    monkeypatch.setattr(db, "_pg_alive", lambda sc: True)  # running
+    assert db.pg_start(name = "neo", require_pgvector = True) == 1
+    assert capsys.readouterr().out.strip() == "", "no URL may be printed for a server that cannot host the schema"
+
+def test_pg_start_without_the_flag_warns_about_a_missing_extension(data_dir, tmp_path, monkeypatch, capsys):
     _pg_server_without_vector(tmp_path, monkeypatch)
     started = []
 
@@ -464,3 +480,31 @@ def test_pg_start_without_the_flag_only_warns_about_a_missing_extension(data_dir
     monkeypatch.setattr(db.subprocess, "run", fake_run)
     assert db.pg_start(name = "neo", persist = str(tmp_path / "pg")) == 0
     assert any(c[0].endswith("initdb") for c in started)
+    captured = capsys.readouterr()
+    assert "pgvector is not installed" in captured.err, "the warning is the whole point of this path"
+    assert captured.out.strip().splitlines()[-1].startswith("postgresql://")
+
+def test_pg_start_force_refuses_when_the_recorded_cluster_cannot_be_verified(data_dir, tmp_path, monkeypatch):
+    # --force is fail-closed too: with data present and no binaries there is
+    # no way to stop the old postmaster, so nothing may be rebuilt over it.
+    data = tmp_path / "pgdata"
+    data.mkdir()
+    db._write_sidecar({"path": str(data), "password_path": str(tmp_path / "p.pw"), "port": 5000}, "pg", "neo")
+    monkeypatch.setattr(db, "_pg_bin_dir", lambda: None)
+    started = []
+    monkeypatch.setattr(db, "_pg_start_embedded", lambda name, persist, port, *rest: (started.append(name) or 0))
+    assert db.pg_start(name = "neo", force = True) == 1
+    assert started == []
+    assert db._read_sidecar("pg", "neo"), "the record must survive a refused --force"
+
+def test_pg_vector_available_looks_for_vector_control(tmp_path):
+    bin_dir = tmp_path / "pg15" / "bin"
+    bin_dir.mkdir(parents = True)
+    (bin_dir / "pg_config").write_text("")
+    # pg_config here is a stub file, so --sharedir fails; the probe falls
+    # back to <prefix>/share.
+    share = tmp_path / "pg15" / "share" / "extension"
+    assert db._pg_vector_available(bin_dir) is False
+    share.mkdir(parents = True)
+    (share / "vector.control").write_text("")
+    assert db._pg_vector_available(bin_dir) is True
