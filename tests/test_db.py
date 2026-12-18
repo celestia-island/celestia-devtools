@@ -828,4 +828,3 @@ def test_a_live_cluster_without_a_password_says_it_stopped_it(data_dir, tmp_path
     assert db.pg_start(name = "neo") == 1
     err = capsys.readouterr().err
     assert ("stopping it" in err) and ("restore it" in err), err
-
