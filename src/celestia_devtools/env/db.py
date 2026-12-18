@@ -328,11 +328,15 @@ def _pg_password_of(sidecar: dict) -> str:
     except OSError:
         return ""
 
+def _usable_port(value) -> bool:
+    # bool is an int subclass; True must never pass as port 1.
+    return isinstance(value, int) and (not isinstance(value, bool)) and (0 < value < 65536)
+
 def _pg_url(sidecar: dict, password: str) -> str:
     host = sidecar.get("host") or "127.0.0.1"
     port = sidecar.get("port") or 0
 
-    if not isinstance(port, int) or (port <= 0):
+    if not _usable_port(port):
         # A record without a usable port cannot yield a connectable URL; the
         # caller treats this like any other bad record instead of printing
         # ":0" and letting the consumer fail far away from the cause.
@@ -504,6 +508,10 @@ def _pg_stop_one(name: str, keep_record: bool = False) -> bool:
 def pg_start(persist: str | None = None, force: bool = False, name: str = DEFAULT_INSTANCE, port: int = 0, require_pgvector: bool = False) -> int:
     _validate_name(name)
 
+    if port and (not _usable_port(port)):
+        _log("error", f"--port must be 0 (pick a free one) or 1..65535, got {port}")
+        return 1
+
     # The pgvector requirement is checked BEFORE any reuse: a cluster that is
     # already running would otherwise sail past the check on the fast path
     # below and fail later, at CREATE EXTENSION time, with an error that
@@ -537,7 +545,7 @@ def pg_start(persist: str | None = None, force: bool = False, name: str = DEFAUL
         password = _pg_password_of(sc)
         alive = _pg_alive(sc)
 
-        if (not isinstance(sc_port, int)) or isinstance(sc_port, bool) or (not (0 < sc_port < 65536)):
+        if not _usable_port(sc_port):
             # A record without a usable port cannot yield a connectable URL;
             # refuse here rather than let _pg_url raise a traceback later.
             _log("error", f"the record for PG[{name}] has no usable port ({sc_port!r}); repair or remove {_sidecar_path('pg', name)}")
@@ -585,7 +593,7 @@ def pg_start(persist: str | None = None, force: bool = False, name: str = DEFAUL
 
     # A restart keeps the recorded port too: "ensure it is running" callers
     # must not be handed a different DSN every time.
-    sc_port_ok = isinstance(sc_port, int) and (not isinstance(sc_port, bool)) and (0 < sc_port < 65536)
+    sc_port_ok = _usable_port(sc_port)
     chosen = port if port > 0 else ((sc_port if sc_port_ok else None) or _free_port())
     # The embedded start writes the new record itself on success; the old one
     # is only cleared when a restart has NOT replaced it.

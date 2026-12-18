@@ -840,3 +840,8 @@ def test_a_bool_port_in_the_record_is_refused(data_dir, tmp_path, monkeypatch, c
     monkeypatch.setattr(db, "_pg_alive", lambda sc: True)
     assert db.pg_start(name = "neo") == 1
     assert "no usable port" in capsys.readouterr().err
+
+def test_an_out_of_range_port_is_refused_up_front(data_dir, monkeypatch, capsys):
+    monkeypatch.setattr(db, "_pg_start_embedded", lambda name, persist, port, *rest: 0)
+    assert db.pg_start(name = "neo", port = 70000) == 1
+    assert "1..65535" in capsys.readouterr().err
