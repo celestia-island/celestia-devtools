@@ -508,3 +508,13 @@ def test_pg_vector_available_looks_for_vector_control(tmp_path):
     share.mkdir(parents = True)
     (share / "vector.control").write_text("")
     assert db._pg_vector_available(bin_dir) is True
+
+def test_require_pgvector_without_any_postgresql_names_the_right_package(data_dir, monkeypatch, capsys):
+    # No binaries at all is a different cause (and a different apt line) from
+    # "PostgreSQL present, pgvector missing".
+    monkeypatch.setattr(db, "_pg_bin_dir", lambda: None)
+    started = []
+    monkeypatch.setattr(db, "_pg_start_embedded", lambda name, persist, port, *rest: (started.append(name) or 0))
+    assert db.pg_start(name = "neo", require_pgvector = True) == 1
+    assert started == []
+    assert "no PostgreSQL server binaries" in capsys.readouterr().err
