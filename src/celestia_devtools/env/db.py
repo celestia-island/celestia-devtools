@@ -14,16 +14,12 @@ Two backends, one CLI surface (``celestia-devtools db <backend> <verb>``):
   is the lane for everything Turso cannot host: ``pg_advisory_lock``-gated
   migrations, pgvector columns, plpgsql triggers, ``pg_terminate_backend``.
 
-Why two backends rather than one: the PGlite bridge these both replaced was
-a WASM PostgreSQL behind a Node WebSocket -- single-session (every DB test
-needed ``--test-threads=1``), unable to take a migration advisory lock, and
-prone to corrupting its PG wire protocol on pipe output. Turso has none of
-those defects, and the family's ORM targets PostgreSQL; so the split is by
-what the engine can host, not by dialect: Turso's lane is the
-throwaway-database workload that needs no server-side PostgreSQL feature,
-and anything that does (advisory locks, pgvector, plpgsql) keeps a real
-server. (celestia-integration's ``embedded_pg.py`` is the same shape for its
-own lanes.)
+Why two backends rather than one: the family's ORM targets PostgreSQL, and
+the split is by what the engine can host, not by dialect. Turso's lane is the
+throwaway-database workload that needs no server-side PostgreSQL feature;
+anything that does (advisory locks, pgvector, plpgsql) keeps a real server.
+(celestia-integration's ``embedded_pg.py`` is the same shape for its own
+lanes.)
 
 Usage::
 
@@ -351,8 +347,7 @@ def _pg_alive(sidecar: dict) -> bool:
     """Is the recorded cluster actually accepting connections?
 
     A sidecar names a data directory; a data directory outlives a crashed or
-    stopped postmaster, so existence alone answers the wrong question (the
-    PGlite facility made the same distinction with a pid probe). `pg_ctl
+    stopped postmaster, so existence alone answers the wrong question. `pg_ctl
     status` exits 0 only for a live server.
     """
     data = sidecar.get("path") or ""
