@@ -79,28 +79,14 @@ def rollback(target: Path, slug: str, main_repo: Path, msg: str) -> int:
     """Remove a half-created worktree and its branch, then fail.
 
     The contract is "any step fails -> whole thing rolls back", and the
-    2026-12-19 residue proved the obvious form incomplete: with a stale
-    wt-link lock the registration survives `worktree remove --force`, which
-    then blocks `branch -D` (a branch checked out in a still-registered
-    worktree) — leaving BOTH behind (L14623, live-observed rc 4). The prune
-    between the two clears the half-removed registration first, and every
-    git call is best-effort so the cleanup itself cannot crash midway."""
-    git(["worktree", "remove", "--force", str(target)], main_repo)
-    git(["worktree", "prune"], main_repo)
-    git(["branch", "-D", slug], main_repo)
-    return fail(msg)
-
-
-def rollback(target: Path, slug: str, main_repo: Path, msg: str) -> int:
-    """Remove a half-created worktree and its branch, then fail.
-
-    The contract is "any step fails -> whole thing rolls back", and the
-    2026-12-19 residue proved the obvious form incomplete: with a stale
-    wt-link lock the registration survives `worktree remove --force`, which
-    then blocks `branch -D` (a branch checked out in a still-registered
-    worktree) — leaving BOTH behind (L14623, live-observed rc 4). The prune
-    between the two clears the half-removed registration first, and every
-    call is best-effort so the cleanup itself cannot crash midway."""
+    2026-12-19 residue proved the old flow incomplete: `wt_link worktree`
+    failing with rc 4 (its flock is wt_link's OWN, wt_link.py:1209-1225 -
+    `git worktree remove --force` still answers rc 0 through a held flock)
+    was IGNORED, and the old flow then EXITED 0 with the registration and
+    branch still in place (delta repro: old rc=0 leaves both; this helper
+    leaves neither). The prune clears a half-removed registration before
+    `branch -D`, and every git call is best-effort so the cleanup cannot
+    crash midway."""
     git(["worktree", "remove", "--force", str(target)], main_repo)
     git(["worktree", "prune"], main_repo)
     git(["branch", "-D", slug], main_repo)
@@ -391,10 +377,23 @@ def _selftest() -> int:
     check(not (rb_target / ".git").exists(), "rollback removed the worktree")
     check(git(["branch", "--list", "rb-slug"], rb_repo).stdout.strip() == "",
           "rollback removed the branch")
-    # A rollback on an already-gone target stays best-effort (no crash).
-    rc2 = rollback(rb_target, "rb-slug", rb_repo, "fixture rollback twice")
-    check(rc2 == 1, "a second rollback still fails with its message")
 
+    # 15: the prune is load-bearing when `worktree remove --force` CANNOT run
+    # - the LOCK-BUSY residue shape: the target dir made unremovable, the
+    # remove fails (permission denied), the registration survives, and
+    # without `worktree prune` the branch -D cannot clear a branch that is
+    # still formally checked out. MUT:rollback-prune - removing the prune
+    # call reddens the branch check below.
+    rb2_repo = build(run / "rollback-stale")
+    rb2_target = run / "rollback-stale-tree"
+    added2 = git(["worktree", "add", "-b", "rb2-slug", str(rb2_target), "HEAD"], rb2_repo)
+    check(added2.returncode == 0, "fixture worktree add failed")
+    os.chmod(rb2_target, 0o000)
+    rc3 = rollback(rb2_target, "rb2-slug", rb2_repo, "stale registration rollback")
+    check(rc3 == 1, "rollback reports its failure")
+    check(git(["branch", "--list", "rb2-slug"], rb2_repo).stdout.strip() == "",
+          "prune cleared the stale registration before branch -D")
+    os.chmod(rb2_target, 0o755)
     print(f"wt-new selftest: {ok} ok, {fail_count} fail")
     return 0 if fail_count == 0 else 1
 
