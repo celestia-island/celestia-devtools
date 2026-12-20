@@ -29,6 +29,16 @@ for npm, `cargo-v0.6.0` for crates):
     the repository tagged a version the registry does not serve. The release
     notes promise an artifact that cannot be installed, and the tag claims a
     lane the world never received.
+`retired-tag` (warning, never drift)
+    a tag without a published version that sits BELOW the lane's newest
+    published version. Such a tag can never move the registry's `latest`
+    again (npm serves a lower version without moving the dist-tag), the
+    number is burned by the failed release that pushed it, and the fix is to
+    delete the tag — never to back-fill the version. The real incident
+    (hikari, 2026-12-20): three such tags kept the audit permanently red on
+    every push while nobody could publish those numbers. A tag AT or ABOVE
+    the newest published version is never retired: it is a fresh release
+    whose publish failed or is still in flight, and it stays drift.
 `skipped-patch` (warning, never drift)
     a patch number missing inside the NEWEST published minor. The rule says do
     not back-fill: the number is burned, and re-publishing it would make one
@@ -234,6 +244,7 @@ class lane:
     tags: List[str] = field(default_factory = list)
     published_untagged: List[str] = field(default_factory = list)
     tagged_unpublished: List[str] = field(default_factory = list)
+    retired_tags: List[str] = field(default_factory = list)
     skipped: List[int] = field(default_factory = list)
     skipped_total: int = 0
     ignored_published: int = 0
@@ -244,12 +255,16 @@ class lane:
 
     @property
     def has_drift(self) -> bool:
-        """True when the tag set and the published set disagree in either direction."""
+        """True when the tag set and the published set disagree in either direction.
+
+        `retired_tags` is deliberately absent: a burned tag below the newest
+        published version is a warning, never drift (see the module doctrine).
+        """
         return bool(self.published_untagged or self.tagged_unpublished)
 
     def to_dict(self) -> dict:
         """The frozen machine shape of one lane (flat keys, stable names)."""
-        return {"kind": self.kind, "name": self.name, "tag_prefix": self.tag_prefix, "floor": self.floor, "published_count": len(self.published), "tagged_count": len(self.tags), "published_untagged": list(self.published_untagged), "tagged_unpublished": list(self.tagged_unpublished), "skipped": list(self.skipped), "skipped_total": self.skipped_total, "ignored_published": self.ignored_published, "ignored_tags": self.ignored_tags, "unparsed_tags": self.unparsed_tags, "latest_published": self.latest_published, "latest_tag": self.latest_tag, "drift": self.has_drift}
+        return {"kind": self.kind, "name": self.name, "tag_prefix": self.tag_prefix, "floor": self.floor, "published_count": len(self.published), "tagged_count": len(self.tags), "published_untagged": list(self.published_untagged), "tagged_unpublished": list(self.tagged_unpublished), "retired_tags": list(self.retired_tags), "skipped": list(self.skipped), "skipped_total": self.skipped_total, "ignored_published": self.ignored_published, "ignored_tags": self.ignored_tags, "unparsed_tags": self.unparsed_tags, "latest_published": self.latest_published, "latest_tag": self.latest_tag, "drift": self.has_drift}
 
 def lane_versions(repo_tags: Sequence[str], prefix: str) -> Tuple[List[str], int]:
     """Versions carried by *repo_tags* under *prefix*, plus the unparseable count.
@@ -331,7 +346,18 @@ def reconcile_lane(kind: str, name: str, tag_prefix: str, published: Sequence[st
     published_untagged = sorted([version for version in kept_published if version not in tagged_set], key = version_sort_key)
     tagged_unpublished = sorted([version for version in kept_tags if version not in published_set], key = version_sort_key)
     shown, skipped_total = skipped_patches(kept_published, skips_limit)
-    return lane(kind = kind, name = name, tag_prefix = tag_prefix, floor = floor, published = sorted(kept_published, key = version_sort_key), tags = sorted(kept_tags, key = version_sort_key), published_untagged = published_untagged, tagged_unpublished = tagged_unpublished, skipped = shown, skipped_total = skipped_total, ignored_published = ignored_published, ignored_tags = ignored_tags, unparsed_tags = unparsed_tags, latest_published = latest_version(kept_published), latest_tag = latest_version(kept_tags))
+    latest_published = latest_version(kept_published)
+    retired_tags: List[str] = []
+    actionable: List[str] = []
+    if latest_published is None:
+        # No published version to compare against — every unpushed tag is a
+        # fresh anomaly, not retired history (fail loud, not silent).
+        actionable = tagged_unpublished
+    else:
+        latest_key = version_sort_key(latest_published)
+        for version in tagged_unpublished:
+            (retired_tags if version_sort_key(version) < latest_key else actionable).append(version)
+    return lane(kind = kind, name = name, tag_prefix = tag_prefix, floor = floor, published = sorted(kept_published, key = version_sort_key), tags = sorted(kept_tags, key = version_sort_key), published_untagged = published_untagged, tagged_unpublished = actionable, retired_tags = retired_tags, skipped = shown, skipped_total = skipped_total, ignored_published = ignored_published, ignored_tags = ignored_tags, unparsed_tags = unparsed_tags, latest_published = latest_published, latest_tag = latest_version(kept_tags))
 
 # ── The run ──────────────────────────────────────────────────────────────────
 
@@ -557,6 +583,10 @@ def render_text(result: audit_report) -> str:
         if item.tagged_unpublished:
             lines.append(f"  drift: {len(item.tagged_unpublished)} tag(s) without a published version: {', '.join(item.tagged_unpublished)}")
 
+        if item.retired_tags:
+            latest = item.latest_published or "none"
+            lines.append(f"  warn: {len(item.retired_tags)} tag(s) retired as burned (below the newest published {latest}; delete the tag, never back-fill): {', '.join(item.retired_tags)}")
+
         if item.skipped_total:
             shown = ", ".join(str(number) for number in item.skipped) or "(none shown)"
             hidden = f" (+{item.skipped_total - len(item.skipped)} more)" if item.skipped_total > len(item.skipped) else ""
@@ -625,6 +655,21 @@ def selftest() -> int:
     unpushed = reconcile_lane("npm", "pkg", "v", ["0.5.0"], ["v0.5.0", "v0.5.9"])
     check("tagged-unpublished: listed", unpushed.tagged_unpublished, ["0.5.9"])
     check("tagged-unpublished: has drift", unpushed.has_drift, True)
+    # A burned tag BELOW the newest published version is retired, not drift:
+    # it can never move the registry's `latest` again and the fix is to
+    # delete the tag, never to back-fill the number (hikari, 2026-12-20:
+    # three such tags kept the audit permanently red on every push).
+    burned = reconcile_lane("npm", "pkg", "v", ["0.5.0", "0.5.12"], ["v0.5.0", "v0.5.9", "v0.5.11", "v0.5.12"])
+    check("retired: below-latest tags listed", burned.retired_tags, ["0.5.9", "0.5.11"])
+    check("retired: not drift", burned.tagged_unpublished, [])
+    check("retired: lane clean", burned.has_drift, False)
+    mixed = reconcile_lane("npm", "pkg", "v", ["0.5.0", "0.5.12"], ["v0.5.0", "v0.5.9", "v0.6.5"])
+    check("retired: below-latest splits out", mixed.retired_tags, ["0.5.9"])
+    check("retired: above-latest stays drift", mixed.tagged_unpublished, ["0.6.5"])
+    check("retired: mixed still drifts", mixed.has_drift, True)
+    empty_published = reconcile_lane("npm", "pkg", "v", [], ["v0.5.9"])
+    check("retired: nothing published keeps drift", empty_published.tagged_unpublished, ["0.5.9"])
+    check("retired: nothing published retires nothing", empty_published.retired_tags, [])
     floored = reconcile_lane("npm", "pkg", "v", ["0.4.4", "0.4.5", "0.30.0", "0.31.0"], ["v0.1.0", "v0.4.4", "v0.30.0"], floor = "0.30.0")
     check("floor: published ignored", floored.ignored_published, 2)
     check("floor: tags ignored", floored.ignored_tags, 2)
@@ -671,7 +716,7 @@ def selftest() -> int:
     check("run: no errors", both.errors, [])
     payload = both.to_dict()
     check("json: run keys", sorted(payload), sorted(["ok", "repo", "floor", "skips_limit", "lanes", "errors"]))
-    check("json: lane keys", sorted(payload["lanes"][0]), sorted(["kind", "name", "tag_prefix", "floor", "published_count", "tagged_count", "published_untagged", "tagged_unpublished", "skipped", "skipped_total", "ignored_published", "ignored_tags", "unparsed_tags", "latest_published", "latest_tag", "drift"]))
+    check("json: lane keys", sorted(payload["lanes"][0]), sorted(["kind", "name", "tag_prefix", "floor", "published_count", "tagged_count", "published_untagged", "tagged_unpublished", "retired_tags", "skipped", "skipped_total", "ignored_published", "ignored_tags", "unparsed_tags", "latest_published", "latest_tag", "drift"]))
     broken = run_audit(Path("."), npm_packages = ["@scope/pkg"], listed_tags = [], fetch = broken_registry)
     check("broken registry: fail closed", broken.ok, False)
     check("broken registry: error recorded", len(broken.errors), 1)
