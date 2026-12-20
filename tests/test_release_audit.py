@@ -114,6 +114,19 @@ def test_retired_only_run_is_ok(monkeypatch):
     assert result.ok is True
     assert result.errors == []
     assert result.lanes[0].retired_tags == ["0.5.9", "0.5.11"]
+    text = audit.render_text(result)
+    # MUT:retired-warn-dropped — deleting the warn block reddens this pin.
+    assert "warn: 2 tag(s) retired as burned (below the newest published 0.5.12; delete the tag, never back-fill): 0.5.9, 0.5.11" in text
+    assert "no drift" in text
+
+def test_human_output_renders_the_retired_warning(monkeypatch, capsys):
+    _fake_sources(monkeypatch, _tags("0.5.0", "0.5.9", "0.5.11", "0.5.12"), ["0.5.0", "0.5.12"])
+    rc = audit.main(["--repo", ".", "--npm", "pkg"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    # MUT:retired-warn-dropped — deleting the warn block reddens this pin.
+    assert "warn: 2 tag(s) retired as burned" in out
+    assert "never back-fill" in out
 
 def test_both_directions_are_reported_together():
     result = audit.reconcile_lane("npm", "pkg", "v", ["0.5.0", "0.5.4"], _tags("0.5.0", "0.5.3"))
