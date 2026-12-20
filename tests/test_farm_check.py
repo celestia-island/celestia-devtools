@@ -198,7 +198,7 @@ def test_worktree_package_is_not_followed_through_symlink(tmp_path: Path) -> Non
     assert len(result.findings) == 1
     assert result.findings[0].path == "node_modules/nested"
 
-def test_unreadable_directory_is_not_a_clean_report(tmp_path: Path) -> None:
+def test_unreadable_directory_is_not_a_clean_report(tmp_path: Path, capsys) -> None:
     repo = _repo(tmp_path, "demo-repo")
     unreadable = repo / "node_modules"
     unreadable.mkdir(parents = True)
@@ -206,6 +206,7 @@ def test_unreadable_directory_is_not_a_clean_report(tmp_path: Path) -> None:
 
     try:
         result = farm_check.scan_workspace(tmp_path)
+        rc = farm_check.main(["--workspace", str(tmp_path), "--json"])
     finally:
         os.chmod(unreadable, 0o755)
 
@@ -214,6 +215,12 @@ def test_unreadable_directory_is_not_a_clean_report(tmp_path: Path) -> None:
     else:
         assert result.unreadable, "a directory that could not be listed must be recorded, not judged clean"
         assert result.ok() is False
+        assert result.error() is not None
+        assert rc == 1, "an unreadable scan must exit 1, not read as clean"
+        payload = json.loads(capsys.readouterr().out.strip())
+        assert payload["ok"] is False
+        assert payload["findings"] == []
+        assert payload["error"]
 
 def test_unreadable_sibling_without_git_does_not_abort(tmp_path: Path) -> None:
     """An ext4 ``lost+found`` (0700) makes ``.git`` unstat-able; it is not a checkout."""
@@ -233,6 +240,68 @@ def test_unreadable_sibling_without_git_does_not_abort(tmp_path: Path) -> None:
 
 def test_module_selftest_passes() -> None:
     assert farm_check.selftest() == 0
+
+# Behaviour claim: the depth cap is inclusive at MAX_TREE_DEPTH — a node_modules
+# four directories down is judged, five and six down are not. MUT:depth-cap-remove
+# and MUT:depth-cap-loose redden this test.
+def test_depth_cap_is_pinned(tmp_path: Path) -> None:
+    repo = _repo(tmp_path, "deep-repo")
+    store = _store(tmp_path, "slug", "vue")
+    at_cap = repo / "a" / "b" / "c" / "d" / "node_modules"
+    at_cap.mkdir(parents = True)
+    (at_cap / "at_cap").symlink_to(store)
+    beyond = repo / "a" / "b" / "c" / "d" / "e" / "node_modules"
+    beyond.mkdir(parents = True)
+    (beyond / "beyond_cap").symlink_to(store)
+    deeper = repo / "a" / "b" / "c" / "d" / "e" / "f" / "node_modules"
+    deeper.mkdir(parents = True)
+    (deeper / "deeper").symlink_to(store)
+    result = farm_check.scan_workspace(tmp_path)
+    assert [one.path for one in result.findings] == ["a/b/c/d/node_modules/at_cap"]
+
+# Behaviour claim: a plain file where a directory slot is expected is absent, not
+# unreadable — MUT:nondir-unreadable reddens this test.
+def test_plain_file_named_bin_or_scope_is_not_unreadable(tmp_path: Path, capsys) -> None:
+    repo = _repo(tmp_path, "demo-repo")
+    modules = repo / "node_modules"
+    modules.mkdir()
+    (modules / ".bin").write_text("not a directory\n", encoding = "utf-8")
+    (modules / "@plainfile").write_text("not a directory\n", encoding = "utf-8")
+    (modules / ".pnpm").mkdir()
+    (modules / ".pnpm" / "node_modules").write_text("not a directory\n", encoding = "utf-8")
+    result = farm_check.scan_workspace(tmp_path)
+    assert result.unreadable == []
+    assert result.ok() is True
+    assert farm_check.main(["--workspace", str(tmp_path)]) == 0
+    assert "ERROR:" not in capsys.readouterr().out
+
+def _unreadable_result(tmp_path: Path) -> farm_check.scan_result:
+    return farm_check.scan_result(workspace = tmp_path, repos_scanned = 2, unreadable = ["/x/node_modules: Permission denied", "/y/node_modules: Permission denied"])
+
+# Behaviour claim: unreadable paths are a checked error signal, not a clean farm —
+# JSON carries ok=false plus error, text says ERROR, and main() exits 1 even with
+# zero findings. MUT:error-field and MUT:main-rc-unreadable redden this test.
+def test_unreadable_only_sets_error_and_exits_one(tmp_path: Path, monkeypatch, capsys) -> None:
+    result = _unreadable_result(tmp_path)
+    assert result.ok() is False
+    assert result.error() is not None
+    assert result.to_dict()["error"] == result.error()
+    assert result.to_dict()["ok"] is False
+    assert result.to_dict()["findings"] == []
+    assert "ERROR:" in farm_check.render_text(result)
+    monkeypatch.setattr(farm_check, "scan_workspace", lambda *a, **k: result)
+    assert farm_check.main(["--workspace", str(tmp_path), "--json"]) == 1
+    payload = json.loads(capsys.readouterr().out.strip())
+    assert payload["ok"] is False
+    assert payload["findings"] == []
+    assert payload["error"]
+    assert farm_check.main(["--workspace", str(tmp_path)]) == 1
+    assert "ERROR:" in capsys.readouterr().out
+
+def test_exit_code_maps_unreadable_to_one(tmp_path: Path) -> None:
+    clean = farm_check.scan_result(workspace = tmp_path, repos_scanned = 1)
+    assert farm_check.exit_code(clean) == 0
+    assert farm_check.exit_code(_unreadable_result(tmp_path)) == 1
 
 def _shim() -> Path:
     """The deployed shim the workspace calls (committed under ``_tools/``)."""

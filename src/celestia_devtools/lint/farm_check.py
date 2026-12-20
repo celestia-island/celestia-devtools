@@ -51,16 +51,23 @@ reports, and it prints the sanctioned command for each polluted repository.
 a ``node_modules`` (that tree is the farm, not repository structure — reading it is
 what turns a scan into minutes on a real checkout). A node_modules nested inside
 another one, or reached through a symlinked directory, is not judged; the walk is
-capped at ``MAX_TREE_DEPTH`` levels below the repository root. Store-internal peer
+capped at ``MAX_TREE_DEPTH`` levels below the repository root (a ``node_modules``
+four directories down is judged, five down is not). Store-internal peer
 links (``.pnpm/<pkg>@<ver>/node_modules/<dep>``) are likewise not read: there can
 be thousands, and every incident re-pointed the package-level links first.
 
 *Nothing scanned is an error, not a clean report* (exit 2): an empty or mistyped
-workspace must never read as "no pollution".
+workspace must never read as "no pollution". A scan that could not list part of
+the workspace is not clean either: the report carries an ``error`` field and
+``ok`` is false, so a consumer that only reads ``findings`` cannot mistake that
+state for a clean farm.
 
 *Exit codes:* ``0`` clean (residue alone is still clean), ``1`` package-level
-pollution found, ``2`` usage / nothing judged (missing workspace, unknown repo, no
-git checkout under it), ``3`` unexpected failure.
+pollution found **or** part of the workspace could not be read (``error`` names
+the unreadable paths; ``findings`` may be empty), ``2`` usage / nothing judged
+(missing workspace, unknown repo, no git checkout under it), ``3`` unexpected
+failure. ``exit_code`` is the one mapping the CLI uses, so the contract is
+testable without a subprocess.
 
 Usage::
 
@@ -141,10 +148,21 @@ class scan_result:
 
         return (not self.findings) and (not self.unreadable)
 
+    def error(self) -> str | None:
+        """Why an otherwise-finding-free scan is not clean: unreadable paths, or None."""
+
+        if not self.unreadable:
+            return None
+
+        shown = "; ".join(self.unreadable[:3])
+        more = f" (+{len(self.unreadable) - 3} more)" if len(self.unreadable) > 3 else ""
+
+        return f"{len(self.unreadable)} path(s) could not be listed and nothing there was judged: {shown}{more}"
+
     def to_dict(self) -> dict[str, object]:
         """The machine-readable report (the sweeper consumes this shape)."""
 
-        return {"ok": self.ok(), "workspace": str(self.workspace), "repos_scanned": self.repos_scanned, "unreadable": list(self.unreadable), "polluted_repos": self.polluted_repos(), "residue_repos": self.residue_repos(), "repairs": self.repairs(), "findings": [one.to_dict() for one in self.findings], "residue": [one.to_dict() for one in self.residue]}
+        return {"ok": self.ok(), "error": self.error(), "workspace": str(self.workspace), "repos_scanned": self.repos_scanned, "unreadable": list(self.unreadable), "polluted_repos": self.polluted_repos(), "residue_repos": self.residue_repos(), "repairs": self.repairs(), "findings": [one.to_dict() for one in self.findings], "residue": [one.to_dict() for one in self.residue]}
 
 def repair_command(repo_root: Path) -> str:
     """The one sanctioned repair: a frozen install in the MAIN checkout.
@@ -169,14 +187,14 @@ def _mentions_worktree(path: str) -> bool:
 def _list_dir(directory: Path, unreadable: list[str]) -> list[str] | None:
     """Sorted entry names; None when absent or unreadable (unreadable is recorded).
 
-    A missing directory is not a fault (a farm without shims has no ``.bin``), but
-    a permission or transport error must not read as "no links here" — that is how
-    a check turns into a clean report that judged nothing.
+    A missing directory, or a plain file in a directory slot (``.bin``, ``@scope``),
+    is not a fault; a permission or transport error must not read as "no links
+    here" — that is how a check turns into a clean report that judged nothing.
     """
 
     try:
         return sorted(os.listdir(directory))
-    except FileNotFoundError:
+    except (FileNotFoundError, NotADirectoryError):
         return None
     except OSError as exc:
         unreadable.append(f"{directory}: {exc}")
@@ -192,18 +210,20 @@ def _direct_links(directory: Path, unreadable: list[str]) -> list[Path]:
 
     return [directory / name for name in names if os.path.islink(directory / name)]
 
-def _level_links(directory: Path, unreadable: list[str]) -> list[Path]:
+def _level_links(directory: Path, unreadable: list[str]) -> list[Path] | None:
     """Links at the top level of ``directory`` plus one level inside its ``@scope`` children.
 
     The packages themselves are links; anything deeper in a package is its own
     content and out of scope. A scope entry that is itself a symlink is not
-    followed (the walk policy applies to the farm too).
+    followed (the walk policy applies to the farm too). None means ``directory``
+    itself could not be listed, so the caller must not probe sibling slots under
+    it and record the same unreadable directory again.
     """
 
     names = _list_dir(directory, unreadable)
 
     if names is None:
-        return []
+        return None
 
     links = [directory / name for name in names if os.path.islink(directory / name)]
 
@@ -219,6 +239,10 @@ def _package_links(node_modules: Path, unreadable: list[str]) -> list[Path]:
     """Gating package-level links of one farm: top level, ``@scope/*``, ``.bin``."""
 
     links = _level_links(node_modules, unreadable)
+
+    if links is None:
+        return []
+
     links.extend(_direct_links(node_modules / ".bin", unreadable))
 
     return links
@@ -226,7 +250,7 @@ def _package_links(node_modules: Path, unreadable: list[str]) -> list[Path]:
 def _hoisted_links(node_modules: Path, unreadable: list[str]) -> list[Path]:
     """Advisory links in pnpm's flat ``.pnpm/node_modules`` directory (one level)."""
 
-    return _level_links(node_modules / ".pnpm" / "node_modules", unreadable)
+    return _level_links(node_modules / ".pnpm" / "node_modules", unreadable) or []
 
 def _judge(repo_root: Path, repo: str, link: Path) -> finding | None:
     """The finding for one symlink, or None when it does not land in a worktree.
@@ -394,6 +418,11 @@ def scan_workspace(workspace: Path, repo: str | None = None) -> scan_result:
 
     return result
 
+def exit_code(result: scan_result) -> int:
+    """0 clean; 1 pollution or unreadable paths (an unreadable scan is not clean)."""
+
+    return 0 if result.ok() else 1
+
 def render_text(result: scan_result) -> str:
     """Human report: one line per polluted link, the repairs, then advisory residue."""
 
@@ -414,7 +443,7 @@ def render_text(result: scan_result) -> str:
                 lines.append(f"  repair {repo}: {result.repairs()[repo]}")
 
         if result.unreadable:
-            lines.append(f"WARN: {len(result.unreadable)} path(s) could not be listed — nothing there was judged")
+            lines.append(f"ERROR: {result.error()}")
 
             for one in result.unreadable:
                 lines.append(f"  {one}")
@@ -448,7 +477,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         print(render_text(result))
 
-    return 0 if result.ok() else 1
+    return exit_code(result)
 
 def _selftest_check(failures: list[str], condition: bool, label: str) -> int:
     """Record one control; returns 1 so the caller can count assertions."""
@@ -477,9 +506,14 @@ def selftest() -> int:
     * a hoisted ``.pnpm/node_modules`` link is reported as residue and never gates
       (the 2026-12-17 ledger shape);
     * a node_modules nested inside another one, and one reached through a symlinked
-      directory, must not be read at all — the depth cap and the no-follow rule.
+      directory, must not be read at all — the depth cap and the no-follow rule;
+    * the depth cap itself is pinned on both sides: one at ``MAX_TREE_DEPTH`` is
+      judged, one below it is not, and a plain file in a directory slot is absent;
+    * unreadable paths are a checked signal: ``error`` is set, ``ok`` is false and
+      the CLI exits 1 even when ``findings`` is empty.
     """
 
+    global scan_workspace
     failures: list[str] = []
     checked = 0
 
@@ -554,6 +588,52 @@ def selftest() -> int:
         checked += _selftest_check(failures, (payload.get("ok") is False) and (payload.get("repos_scanned") == 3) and (len(payload.get("findings") or []) == 3), "the JSON report must carry ok / repos_scanned / findings")
         checked += _selftest_check(failures, len(payload.get("residue") or []) == 2, "the JSON report must carry the advisory residue list")
         checked += _selftest_check(failures, sorted(payload.get("repairs") or {}) == ["demo-repo"], "the JSON report must carry one repair per polluted repo")
+        checked += _selftest_check(failures, payload.get("error") is None, "a clean-enough finding report must carry error=None")
+        deep_root = root / "deep-workspace"
+        deep_repo = deep_root / "deep-repo"
+        (deep_repo / ".git").mkdir(parents = True)
+        at_cap = deep_repo / "a" / "b" / "c" / "d" / "node_modules"
+        at_cap.mkdir(parents = True)
+        (at_cap / "at_cap").symlink_to(store)
+        beyond_1 = deep_repo / "a" / "b" / "c" / "d" / "e" / "node_modules"
+        beyond_1.mkdir(parents = True)
+        (beyond_1 / "beyond_cap").symlink_to(store)
+        beyond_2 = deep_repo / "a" / "b" / "c" / "d" / "e" / "f" / "node_modules"
+        beyond_2.mkdir(parents = True)
+        (beyond_2 / "deeper").symlink_to(store)
+        root_modules = deep_repo / "node_modules"
+        root_modules.mkdir(parents = True)
+        (root_modules / ".bin").write_text("not a directory\n", encoding = "utf-8")
+        (root_modules / "@plainfile").write_text("not a directory\n", encoding = "utf-8")
+        (root_modules / ".pnpm").mkdir(parents = True)
+        (root_modules / ".pnpm" / "node_modules").write_text("not a directory\n", encoding = "utf-8")
+        deep_result = scan_workspace(deep_root)
+        checked += _selftest_check(failures, [one.path for one in deep_result.findings] == ["a/b/c/d/node_modules/at_cap"], f"depth cap boundary: expected only the depth-4 link, got {[one.path for one in deep_result.findings]}")
+        checked += _selftest_check(failures, deep_result.unreadable == [], f"a plain file in a directory slot must not be unreadable, got {deep_result.unreadable}")
+        checked += _selftest_check(failures, exit_code(deep_result) == 1, "the depth-4 finding must exit 1")
+        clean_result = scan_result(workspace = clean_root, repos_scanned = 1)
+        checked += _selftest_check(failures, exit_code(clean_result) == 0, "a clean result must exit 0")
+        unreadable_result = scan_result(workspace = root, repos_scanned = 2, unreadable = ["/x/node_modules: Permission denied"])
+        checked += _selftest_check(failures, unreadable_result.ok() is False, "unreadable paths must make ok false")
+        checked += _selftest_check(failures, unreadable_result.error() is not None, "unreadable paths must produce an error field")
+        checked += _selftest_check(failures, exit_code(unreadable_result) == 1, "an unreadable-only result must exit 1")
+        unreadable_payload = unreadable_result.to_dict()
+        checked += _selftest_check(failures, (unreadable_payload.get("ok") is False) and (unreadable_payload.get("error") is not None) and (unreadable_payload.get("findings") == []), "the JSON for unreadable paths must carry ok=false and a non-empty error")
+        unreadable_text = render_text(unreadable_result)
+        checked += _selftest_check(failures, "ERROR:" in unreadable_text, "the text report for unreadable paths must say ERROR")
+        original_scan = scan_workspace
+
+        def fake_scan(workspace: Path, repo: str | None = None) -> scan_result:
+            return unreadable_result
+
+        scan_workspace = fake_scan
+
+        try:
+            unreadable_rc = _quiet_main(["--workspace", str(root), "--json"])
+        finally:
+            scan_workspace = original_scan
+
+        checked += _selftest_check(failures, unreadable_rc == 1, f"main() must exit 1 on an unreadable-only scan, got {unreadable_rc}")
 
     if failures:
         for one in failures:
@@ -562,7 +642,7 @@ def selftest() -> int:
         print(f"farm-check selftest: {len(failures)} control(s) failed of {checked}", file = sys.stderr)
         return 1
 
-    print(f"farm-check selftest OK: {checked} controls (package-level pollution live+dangling detected, residue advisory, clean stays green, depth cap holds, nothing-read-on-symlink)")
+    print(f"farm-check selftest OK: {checked} controls (pollution live+dangling detected, residue advisory, depth cap boundary pinned, plain-file slots ignored, unreadable is error+exit 1, clean stays green)")
     return 0
 
 if __name__ == "__main__":
