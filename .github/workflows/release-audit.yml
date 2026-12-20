@@ -7,9 +7,13 @@ name: Release Audit
 # dispatch typos, and seven breaking changes shipped inside patch releases.
 # Nothing compared the registry against the repository's tags, so from either
 # side every number looked intentional. `release-audit` makes that
-# disagreement fail a job: a published version without its tag (or a tag with
-# no published version) is drift, a burned patch number is only a warning (the
-# rule says never back-fill), and an unreadable registry fails closed.
+# disagreement fail a job: a published version without its tag is drift, a
+# tag whose number sits below the newest published version is retired as
+# burned (warning only - it can never move the registry's latest again;
+# delete the tag, never back-fill), a tag at or above the newest published
+# version is drift (a fresh release whose publish failed or is in flight), a
+# burned patch number is only a warning (the rule says never back-fill), and
+# an unreadable registry fails closed.
 #
 # Usage (caller):
 #
