@@ -648,3 +648,24 @@ def test_a_snapshot_refuses_a_reason_outside_the_enumeration(tmp_path: Path) -> 
     rows = [json.loads(row) for row in path.read_text(encoding = "utf-8").splitlines() if row.strip()]
     assert (rows[0]["kind"] == "snapshot") and (rows[0]["reason"] == "batch-reclaim")
     assert [row["i"] for row in rows[1:]] == [0, 1, 2]
+
+
+def test_wt_new_fails_fast_when_the_link_step_reports_lock_busy(tmp_path: Path) -> None:
+    # MUT:link-rc4-failfast - the 2026-12-19 residue: the OLD flow ignored the
+    # link step's rc 4 (wt_link's flock is its own; git worktree remove still
+    # answers rc 0 through a held flock), fell through to verify, and EXITED 0
+    # with the registration and branch still in place. Deleting the
+    # `linked.returncode` branch in main() reddens this: the create reports
+    # success while the worktree and branch survive.
+    fake, repo = _fixture_workspace(tmp_path, mirror_helper = False)
+    link = fake / "_tools" / "wt_link.py"
+    link.write_text(
+        "import sys\nmode = sys.argv[1] if len(sys.argv) > 1 else ''\n"
+        "if mode == 'worktree':\n    sys.exit(4)\n"
+        "print('[wt-link-stub] OK' if mode == 'verify' else '[wt-link-stub] worktree')\n",
+        encoding = "utf-8",
+    )
+    result = _create(fake)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert not (fake / "_worktree" / "fixture-repo" / "pinned").exists(), "worktree residue"
+    assert _git(repo, "branch", "--list", "pinned").strip() == "", "branch residue"

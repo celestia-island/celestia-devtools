@@ -75,6 +75,24 @@ def fail(msg: str) -> int:
     return 1
 
 
+def rollback(target: Path, slug: str, main_repo: Path, msg: str) -> int:
+    """Remove a half-created worktree and its branch, then fail.
+
+    The contract is "any step fails -> whole thing rolls back", and the
+    2026-12-19 residue proved the old flow incomplete: `wt_link worktree`
+    failing with rc 4 (its flock is wt_link's OWN, wt_link.py:1209-1225 -
+    `git worktree remove --force` still answers rc 0 through a held flock)
+    was IGNORED, and the old flow then EXITED 0 with the registration and
+    branch still in place (delta repro: old rc=0 leaves both; this helper
+    leaves neither). The prune clears a half-removed registration before
+    `branch -D`, and every git call is best-effort so the cleanup cannot
+    crash midway."""
+    git(["worktree", "remove", "--force", str(target)], main_repo)
+    git(["worktree", "prune"], main_repo)
+    git(["branch", "-D", slug], main_repo)
+    return fail(msg)
+
+
 def index_only_pollution(main_repo: Path) -> list[str] | None:
     """Paths whose dirtiness is index-only, or None when anything is real dirt.
 
@@ -346,6 +364,36 @@ def _selftest() -> int:
     check((content_guard / "e.txt").read_text() == "epsilOn\n",
           "a differing worktree file lost content")
 
+    # 13-14: the rollback contract (the 2026-12-19 residue — wt-link rc 4
+    # left the registration + branch behind): the helper removes the worktree
+    # AND the branch, best-effort, without crashing.
+    rb_repo = build(run / "rollback")
+    rb_target = run / "rollback-tree"
+    added_rb = git(["worktree", "add", "-b", "rb-slug", str(rb_target), "HEAD"], rb_repo)
+    check(added_rb.returncode == 0, "fixture worktree add failed")
+    check((rb_target / ".git").exists(), "fixture worktree registered")
+    rc = rollback(rb_target, "rb-slug", rb_repo, "fixture rollback")
+    check(rc == 1, "rollback reports the failure it carries")
+    check(not (rb_target / ".git").exists(), "rollback removed the worktree")
+    check(git(["branch", "--list", "rb-slug"], rb_repo).stdout.strip() == "",
+          "rollback removed the branch")
+
+    # 15: the prune is load-bearing when `worktree remove --force` CANNOT run
+    # - the LOCK-BUSY residue shape: the target dir made unremovable, the
+    # remove fails (permission denied), the registration survives, and
+    # without `worktree prune` the branch -D cannot clear a branch that is
+    # still formally checked out. MUT:rollback-prune - removing the prune
+    # call reddens the branch check below.
+    rb2_repo = build(run / "rollback-stale")
+    rb2_target = run / "rollback-stale-tree"
+    added2 = git(["worktree", "add", "-b", "rb2-slug", str(rb2_target), "HEAD"], rb2_repo)
+    check(added2.returncode == 0, "fixture worktree add failed")
+    os.chmod(rb2_target, 0o000)
+    rc3 = rollback(rb2_target, "rb2-slug", rb2_repo, "stale registration rollback")
+    check(rc3 == 1, "rollback reports its failure")
+    check(git(["branch", "--list", "rb2-slug"], rb2_repo).stdout.strip() == "",
+          "prune cleared the stale registration before branch -D")
+    os.chmod(rb2_target, 0o755)
     print(f"wt-new selftest: {ok} ok, {fail_count} fail")
     return 0 if fail_count == 0 else 1
 
@@ -512,17 +560,16 @@ def main() -> int:
             dot_git_file.write_text(expected_gitdir_line, encoding="utf-8")
             print("wt-new: normalized worktree registration spelling", file=sys.stderr)
     except OSError as exc:
-        git(["worktree", "remove", "--force", str(target)], main_repo)
-        git(["branch", "-D", a.slug], main_repo)
-        return fail(f"worktree 注册指针不可读写，已回滚：{exc}")
+        return rollback(target, a.slug, main_repo, f"worktree 注册指针不可读写，已回滚：{exc}")
     listed = git(["worktree", "list", "--porcelain"], main_repo)
     if listed.returncode != 0 or f"worktree {target}\n" not in listed.stdout:
-        git(["worktree", "remove", "--force", str(target)], main_repo)
-        git(["branch", "-D", a.slug], main_repo)
-        return fail("worktree 注册校验失败（git worktree list 未按写入拼写解析），已回滚")
+        return rollback(target, a.slug, main_repo, "worktree 注册校验失败（git worktree list 未按写入拼写解析），已回滚")
 
     # Mandatory cache links + strict verification.  The post-checkout hook also
     # runs, but this step is the contract: success means verified, not "hook ran".
+    # The LINK step fails fast with a rollback (the 2026-12-19 residue: a
+    # LOCK-BUSY rc 4 here used to fall through to verify, whose rollback then
+    # raced a still-held lock and left the registration + branch behind).
     linked = subprocess.run(
         [sys.executable, str(WT_LINK), "worktree", str(target)],
         capture_output=True, text=True, timeout=180,
@@ -531,6 +578,8 @@ def main() -> int:
         print(linked.stdout.strip())
     if linked.stderr.strip():
         print(linked.stderr.strip(), file=sys.stderr)
+    if linked.returncode != 0:
+        return rollback(target, a.slug, main_repo, f"缓存软链失败（rc {linked.returncode}，含 LOCK-BUSY），已回滚 {target}")
     verified = subprocess.run(
         [sys.executable, str(WT_LINK), "verify", str(target)],
         capture_output=True, text=True, timeout=180,
@@ -539,16 +588,12 @@ def main() -> int:
     if verified.returncode != 0:
         print(verified.stderr.strip(), file=sys.stderr)
         # Do not leave a half-usable worktree behind.
-        git(["worktree", "remove", "--force", str(target)], main_repo)
-        git(["branch", "-D", a.slug], main_repo)
-        return fail(f"缓存软链验证失败，已回滚 {target}")
+        return rollback(target, a.slug, main_repo, f"缓存软链验证失败，已回滚 {target}")
 
     source_match = re.search(r"(\d+) cache link\(s\) verified", verified.stdout)
     source_count = int(source_match.group(1)) if source_match else 0
     if a.require_links and source_count == 0:
-        git(["worktree", "remove", "--force", str(target)], main_repo)
-        git(["branch", "-D", a.slug], main_repo)
-        return fail("主 checkout 没有可链接缓存；先在主 checkout install 再重试")
+        return rollback(target, a.slug, main_repo, "主 checkout 没有可链接缓存；先在主 checkout install 再重试")
 
     # Seed generated artifacts (best effort — a failure here is a warning,
     # not a rollback: the affected tests fail loudly at import resolution and
