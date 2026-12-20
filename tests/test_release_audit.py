@@ -17,6 +17,7 @@ of the same commit, which is exactly what a test must not do.
 | MUT:drop-skipped-warn - stop collecting the skip gaps | 8 reds |
 | MUT:ignore-floor - keep every version (floor split disabled) | 5 reds |
 | MUT:no-numeric-order - collapse the version sort key | 6 reds |
+| MUT:retire-everything - skip the below-latest split (every unpushed tag stays drift) | 4 reds |
 """
 
 import http.client
@@ -75,10 +76,64 @@ def test_tag_without_a_published_version_is_drift():
     assert result.published_untagged == []
     assert result.latest_tag == "0.5.9"
 
+def test_burned_tag_below_latest_is_retired_not_drift():
+    # MUT:retire-everything — skipping the below-latest split leaves every
+    # unpushed tag in tagged_unpublished and reddens this test plus the
+    # mixed/whole-run retired tests.
+    result = audit.reconcile_lane("npm", "pkg", "v", ["0.5.0", "0.5.12"], _tags("0.5.0", "0.5.9", "0.5.11", "0.5.12"))
+    assert result.retired_tags == ["0.5.9", "0.5.11"]
+    assert result.tagged_unpublished == []
+    assert result.has_drift is False
+
+def test_mixed_retired_and_fresh_tags_drift_only_above_latest():
+    result = audit.reconcile_lane("npm", "pkg", "v", ["0.5.0", "0.5.12"], _tags("0.5.0", "0.5.9", "0.5.12", "0.6.5"))
+    assert result.retired_tags == ["0.5.9"]
+    assert result.tagged_unpublished == ["0.6.5"]
+    assert result.has_drift is True
+
+def test_prerelease_tag_below_its_release_is_retired():
+    # `1.0.0-rc.1` sorts below `1.0.0`: a tag for a prerelease whose release
+    # shipped without it is burned history, not a fresh anomaly.
+    result = audit.reconcile_lane("npm", "pkg", "v", ["1.0.0"], _tags("1.0.0-rc.1", "1.0.0"))
+    assert result.retired_tags == ["1.0.0-rc.1"]
+    assert result.tagged_unpublished == []
+    assert result.has_drift is False
+
+def test_nothing_published_retires_nothing():
+    # A lane the registry knows nothing about cannot rank any tag against a
+    # latest version, so every unpushed tag stays drift (fail loud).
+    result = audit.reconcile_lane("npm", "pkg", "v", [], _tags("v0.5.9"))
+    result = audit.reconcile_lane("npm", "pkg", "v", [], _tags("0.5.9"))
+    assert result.retired_tags == []
+    assert result.tagged_unpublished == ["0.5.9"]
+    assert result.has_drift is True
+
+def test_retired_only_run_is_ok(monkeypatch):
+    _fake_sources(monkeypatch, _tags("0.5.0", "0.5.9", "0.5.11", "0.5.12"), ["0.5.0", "0.5.12"])
+    result = audit.run_audit(Path("."), npm_packages = ["@scope/pkg"], listed_tags = _tags("0.5.0", "0.5.9", "0.5.11", "0.5.12"))
+    assert result.ok is True
+    assert result.errors == []
+    assert result.lanes[0].retired_tags == ["0.5.9", "0.5.11"]
+    text = audit.render_text(result)
+    # MUT:retired-warn-dropped — deleting the warn block reddens this pin.
+    assert "warn: 2 tag(s) retired as burned (below the newest published 0.5.12; delete the tag, never back-fill): 0.5.9, 0.5.11" in text
+    assert "no drift" in text
+
+def test_human_output_renders_the_retired_warning(monkeypatch, capsys):
+    _fake_sources(monkeypatch, _tags("0.5.0", "0.5.9", "0.5.11", "0.5.12"), ["0.5.0", "0.5.12"])
+    rc = audit.main(["--repo", ".", "--npm", "pkg"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    # MUT:retired-warn-dropped — deleting the warn block reddens this pin.
+    assert "warn: 2 tag(s) retired as burned" in out
+    assert "never back-fill" in out
+
 def test_both_directions_are_reported_together():
     result = audit.reconcile_lane("npm", "pkg", "v", ["0.5.0", "0.5.4"], _tags("0.5.0", "0.5.3"))
     assert result.published_untagged == ["0.5.4"]
-    assert result.tagged_unpublished == ["0.5.3"]
+    # 0.5.3 sits below the newest published 0.5.4: it is retired, not drift.
+    assert result.retired_tags == ["0.5.3"]
+    assert result.tagged_unpublished == []
 
 def test_floor_ignores_pre_publish_history():
     result = audit.reconcile_lane("npm", "pkg", "v", ["0.4.4", "0.4.5", "0.30.0", "0.31.0"], _tags("0.1.0", "0.4.4", "0.30.0"), floor = "0.30.0")

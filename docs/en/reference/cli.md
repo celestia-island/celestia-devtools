@@ -123,7 +123,7 @@ dedicated page are marked 🔗.
 | --- | --- |
 | `publish-crates` | Publish workspace crates to crates.io with exit-code triage |
 | `release-notes` 🔗 | Generate categorized GitHub release notes from squash PR subjects |
-| `release-audit` | Reconcile a repository's release tags against its npm/crates registries: a published version without its tag (or the reverse) is drift; burned patch numbers only warn |
+| `release-audit` | Reconcile a repository's release tags against its npm/crates registries: a published version without its tag is drift; a tag below the newest published version is retired as burned (warning - delete the tag, never back-fill); a tag at or above the newest published version is drift; other burned patch numbers only warn |
 | `npm-release` | Publish staged npm packages from `./dist` |
 
 ## Agent confidence
