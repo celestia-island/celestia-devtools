@@ -87,12 +87,12 @@ what the ban exists to stop. ``--selftest`` pins that negative control.
 non-empty. ``[exempt_repos]`` exempts every SCRIPT in a repository by name, and
 deliberately does NOT reach module files: a frozen repository keeps its shell
 scripts (a maintenance-wave debt that a blanket entry can carry) but the ruling
-gives `.mjs`/`.cjs` no such blanket, so those files stay individually named in
+gives `.mjs`/`.cjs`/`.jsx` no such blanket, so those files stay individually named in
 the baseline — which is what keeps that list complete and shrinkable. Every
 ``[module_baseline]`` entry needs a ``classification`` (``artifact`` or
 ``source-pending``) and a non-empty ``reason``, its key must name a ``.mjs`` /
-``.cjs`` / ``.js`` file, and a ``.mjs`` / ``.cjs`` key may only be
-``source-pending``.
+``.cjs`` / ``.jsx`` / ``.js`` file, and a ``.mjs`` / ``.cjs`` / ``.jsx`` key may
+only be ``source-pending``.
 
 *Scan:* every immediate child of the workspace that is a git checkout is asked
 for its tracked files (``git ls-files``). The workspace-level ``_tools/`` and
@@ -164,7 +164,7 @@ class tool_audit_error(Exception):
 
 @dataclass(frozen = True)
 class baseline_entry:
-    """One registered ``.mjs`` / ``.cjs`` / ``.js`` file and why it is still tracked."""
+    """One registered ``.mjs`` / ``.cjs`` / ``.jsx`` / ``.js`` file and why it is still tracked."""
 
     path: str
     repo: str
