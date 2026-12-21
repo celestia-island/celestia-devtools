@@ -474,7 +474,7 @@ def test_all_clear_line_is_rendered_for_an_mjs_free_baseline(tmp_path, capsys):
     make_module_repo(workspace, "app", {"src/bundle.js": "export {}\n"})
     assert main([str(workspace)]) == 0
     captured = capsys.readouterr()
-    assert "mjs-source 0 — no .mjs/.cjs entry remains: the ban is fully enforced" in captured.err
+    assert "mjs-source 0 — no .mjs/.cjs/.jsx entry remains: the ban is fully enforced" in captured.err
 
 def test_all_clear_line_is_absent_while_banned_entries_remain(tmp_path, capsys):
     """A non-empty .mjs baseline prints the list, never the all-clear line (MUT:all-clear-absence)."""

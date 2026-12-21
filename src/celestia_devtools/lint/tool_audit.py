@@ -27,7 +27,8 @@ review is not a gate.
     waves are in flight — and every run prints the entries still in it.
     ``.jsx`` joins on the 2026-12-22 ruling: JSX source files are banned
     outright and family frontends are TypeScript only — a tracked ``.jsx`` is
-    a violation, never a build output and never registrable.
+    a violation, never a build output, and registrable only as
+    ``source-pending`` (owed the migration decision, never an ``artifact``).
 
 ``js-source``
     A tracked ``.js`` file is a violation unless ``[module_baseline]`` lists it
@@ -370,8 +371,8 @@ def module_is_pruned(inside: str) -> bool:
     *inside* is the path below the repository (or ``_tools`` / ``_hooks``)
     root; it is matched by path COMPONENT so ``dist/app.js`` is pruned while
     ``distro/app.js`` is not. Callers apply this to ``.js`` and the script
-    rules ONLY: ``.mjs`` / ``.cjs`` are never build output and are never
-    pruned (see ``mjs-source``).
+    rules ONLY: ``.mjs`` / ``.cjs`` / ``.jsx`` are never build output and are
+    never pruned (see ``mjs-source``).
     """
     return any(part in NEVER_SOURCE_DIRS for part in inside.split("/")[:-1])
 
@@ -525,7 +526,7 @@ def _record_module(result: report, book: ledger_book, relative: str, repo_name: 
     rule = module_rule(relative)
     entry = book.baseline.get(relative)
 
-    # Prune ONLY a .js: .mjs/.cjs is never a build output, so a mod.mjs under
+    # Prune ONLY a .js: .mjs/.cjs/.jsx is never a build output, so a mod.mjs under
     # dist/ is still an mjs-source finding. The prune set is the recorded
     # trust boundary for the js-source half, and for that half alone.
     if (rule == RULE_JS) and module_is_pruned(inside):
@@ -575,7 +576,7 @@ def render_baseline(result: report) -> List[str]:
     lines: List[str] = []
 
     if not result.baseline and not result.baseline_stale and not result.baseline_pruned:
-        lines.append("baseline: empty — no .mjs/.cjs/.js entry is registered")
+        lines.append("baseline: empty — no .mjs/.cjs/.jsx/.js entry is registered")
         return lines
 
     banned = [entry for entry in result.baseline if entry.rule == RULE_MJS]
@@ -583,16 +584,18 @@ def render_baseline(result: report) -> List[str]:
     pending = [entry for entry in modules if entry.classification == "source-pending"]
     artifacts = [entry for entry in modules if entry.classification == "artifact"]
     mjs_findings = any(item.rule == RULE_MJS for item in result.findings)
-    lines.append("baseline: %d entry(ies) still registered (temporary; the .mjs/.cjs list must reach zero)" % len(result.baseline))
+
+    if result.baseline:
+        lines.append("baseline: %d entry(ies) still registered (temporary; the .mjs/.cjs/.jsx list must reach zero)" % len(result.baseline))
 
     if banned:
-        lines.append("  mjs-source %d — migrate each to TypeScript or Python; .mjs/.cjs is never a build output:" % len(banned))
+        lines.append("  mjs-source %d — migrate each to TypeScript or Python; .mjs/.cjs/.jsx is never a build output:" % len(banned))
 
         for entry in banned:
             lines.append("    %s" % entry.path)
     elif not mjs_findings:
         # An unregistered .mjs/.cjs finding also contradicts the all-clear line.
-        lines.append("  mjs-source 0 — no .mjs/.cjs entry remains: the ban is fully enforced")
+        lines.append("  mjs-source 0 — no .mjs/.cjs/.jsx entry remains: the ban is fully enforced")
 
     lines.append("  js-source %d — %d source-pending, %d artifact" % (len(modules), len(pending), len(artifacts)))
     counts = result.source_pending_by_repo()

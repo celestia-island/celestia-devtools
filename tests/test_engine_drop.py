@@ -35,10 +35,10 @@ def repo_env(tmp_path: Path) -> Path:
     repo = repo_root / REPO_NAME
     repo.mkdir(parents = True)
     subprocess.run(["git", "init", "-b", "master", str(repo)], check = True, capture_output = True)
-    # The workspace's global hooks (core.hooksPath -> _hooks/) reject a push
-    # whose pre-push guard cannot map this throwaway repo to a gated path;
-    # the fixture tests the drop pipeline, not the hooks, so detach them the
-    # same way test_pr_gate.py does.
+    # The workspace's global hooks (core.hooksPath -> _hooks/) reject a push:
+    # the domain-leak --pushed segment cannot identify a throwaway repo and
+    # refuses. The fixture tests the drop pipeline, not the hooks, so detach
+    # them the same way test_pr_gate.py does.
     subprocess.run(["git", "-C", str(repo), "config", "core.hooksPath", "/dev/null"], check = True, capture_output = True)
     subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@example.com"], check = True, capture_output = True)
     subprocess.run(["git", "-C", str(repo), "config", "user.name", "t"], check = True, capture_output = True)
