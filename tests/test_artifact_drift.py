@@ -228,7 +228,8 @@ class test_real_corpus:
         # Skip only when bindings-absent findings are the ONLY findings: on a
         # bindings-absent machine a real drift finding on a BUILT component
         # must still red, never masquerade as an environment skip (mut round
-        # 1, S2).
+        # 1, S2; MUT:bindings-skip-only -- reverting the guard to an
+        # unconditioned skip reds this test, per the mut-delta M3-replay).
         if missing and (len(report.findings) == len(missing)):
             pytest.skip("hikari wasm bindings not built locally (run packages/wasm/build.py): " + ", ".join(missing))
 
