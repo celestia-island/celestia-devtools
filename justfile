@@ -56,6 +56,9 @@ lint:
     @# controls here: both defect classes, the legitimate multi-line shapes, the
     @# waiver anchor and the empty-scan refusal.
     {{python_cmd}} -m celestia_devtools string-lit-gate --selftest
+    @# The JSX/Vue rendered-comment gate parses synthetic diffs only, so its
+    @# controls here need neither a node toolchain nor a git checkout.
+    {{python_cmd}} -m celestia_devtools.lint.jsx_text_gate
     @# release-audit's reconciliation is proven offline here: the command itself
     @# reads a git checkout and talks to npm/crates.io, neither of which a lint
     @# gate may depend on.
