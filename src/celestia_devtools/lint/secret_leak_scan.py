@@ -248,7 +248,7 @@ def read_secret(args: argparse.Namespace) -> bytes:
         try:
             mode = source.stat().st_mode
         except OSError as exc:
-            raise usage_error(f"--from-file {args.from_file}: {exc.strerror}")
+            raise usage_error(f"--from-file {args.from_file}: {exc.strerror}") from exc
 
         if not stat_mod.S_ISREG(mode):
             raise usage_error(f"--from-file {args.from_file}: not a regular file")
@@ -296,7 +296,7 @@ def iter_files(targets: list[str], exclude: list[str]) -> list[Path]:
     try:
         skip_re = [re.compile(rx) for rx in exclude]
     except re.error as exc:
-        raise usage_error(f"--exclude {exc.pattern!r}: {exc.msg}")
+        raise usage_error(f"--exclude {exc.pattern!r}: {exc.msg}") from exc
 
     out: list[Path] = []
 

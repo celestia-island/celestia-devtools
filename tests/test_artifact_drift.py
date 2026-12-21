@@ -210,16 +210,38 @@ class test_scope:
 
 @pytest.mark.skipif(not (HIKARI / "packages" / "wasm").is_dir(), reason = "hikari checkout not present")
 class test_real_corpus:
-    """Control one against the ACTUAL four components, not a fixture."""
+    """Control against the ACTUAL components, not a fixture.
+
+    The JS bindings are generated-not-committed (packages/wasm/build.py),
+    so a component whose bindings are absent on this machine (not built yet) yields
+    a bindings-absent finding that is an ENVIRONMENT precondition, not a
+    gate defect — such components skip with the build command named.
+    """
+
+    def _bindings_absent_components(self, report) -> list[str]:
+        return sorted(f.component for f in report.findings if "bindings absent" in f.render())
 
     def test_the_four_components_match(self):
         report = artifact_drift.check_repo(HIKARI)
+        missing = self._bindings_absent_components(report)
+
+        # Skip only when bindings-absent findings are the ONLY findings: on a
+        # bindings-absent machine a real drift finding on a BUILT component
+        # must still red, never masquerade as an environment skip (mut round
+        # 1, S2; MUT:bindings-skip-only -- reverting the guard to an
+        # unconditioned skip reds this test, per the mut-delta M3-replay).
+        if missing and (len(report.findings) == len(missing)):
+            pytest.skip("hikari wasm bindings not built locally (run packages/wasm/build.py): " + ", ".join(missing))
+
         assert report.ok, [item.render() for item in report.findings]
-        assert [parsed.component for parsed in report.contracts] == ["highlight", "mermaid", "qr", "scene3d"]
+        assert [parsed.component for parsed in report.contracts] == ["formula", "highlight", "mermaid", "qr", "scene3d"]
 
     def test_the_versions_are_the_ones_the_contracts_declare(self):
         report = artifact_drift.check_repo(HIKARI)
-        assert {parsed.component: parsed.version for parsed in report.contracts} == {"highlight": "0.1.0", "mermaid": "0.1.0", "qr": "0.1.0", "scene3d": "0.1.0"}
+        # Contracts come from the WIT, not from the built bindings, so this
+        # control holds even on a machine without the bindings. formula is
+        # explicit: a silently added component still shows up here.
+        assert {parsed.component: parsed.version for parsed in report.contracts} == {"formula": "0.1.0", "highlight": "0.1.0", "mermaid": "0.1.0", "qr": "0.1.0", "scene3d": "0.1.0"}
 
     def test_a_bumped_contract_reds_against_the_real_bindings(self, tmp_path):
         """Control two against the real corpus: copy, bump one WIT, expect a named red."""
@@ -228,7 +250,10 @@ class test_real_corpus:
         shutil.copytree(HIKARI / "packages" / "vue" / "src" / "wasm", copied / "packages" / "vue" / "src" / "wasm")
         wit = copied / "packages" / "wasm" / "qr" / "wit" / "qr.wit"
         wit.write_text(wit.read_text(encoding = "utf-8").replace("@0.1.0;", "@0.2.0;", 1), encoding = "utf-8")
-        findings = artifact_drift.check_repo(copied).findings
+        # Components without locally built bindings report a bindings-absent
+        # finding (environment precondition); the control under test is the
+        # qr bump, so filter that class out before the named-red assertion.
+        findings = [item for item in artifact_drift.check_repo(copied).findings if "bindings absent" not in item.render()]
         assert [item.component for item in findings] == ["qr"], [item.render() for item in findings]
         assert ("wit@0.2.0" in findings[0].detail) and ("0.1.0" in findings[0].detail)
 

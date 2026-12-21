@@ -17,7 +17,6 @@ import pytest
 import subprocess
 from celestia_devtools.lint import comment_gate
 from celestia_devtools.lint import same_day_pins as same_day_pins_module
-import celestia_devtools.vcs.pr_gate as pr_gate_module
 from celestia_devtools.vcs.pr_gate import _gate, body_problems, check_pr, ledger_join, pilot_repos, title_problems
 from celestia_devtools.vcs import pr_gate as pr_gate_module
 from celestia_devtools.vcs.pr_gate import comment_waiver as pr_gate_comment_waiver

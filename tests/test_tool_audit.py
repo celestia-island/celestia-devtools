@@ -234,6 +234,25 @@ def test_cjs_is_judged_by_mjs_source(tmp_path, capsys):
     payload = json.loads(capsys.readouterr().out)
     assert {"path": "app/tools/legacy.cjs", "repo": "app", "kind": ".cjs", "rule": "mjs-source"} in payload["findings"]
 
+def test_jsx_is_banned_outright(tmp_path, capsys):
+    """(2026-12-22 ruling): a tracked .jsx is ALWAYS a violation — JSX source
+    files are banned outright and family frontends are TypeScript only
+    (MUT:jsx-banned)."""
+    workspace = workspace_with(tmp_path, '[exempt]\n"app/a.sh" = "installer"\n')
+    make_module_repo(workspace, "app", {"a.sh": "x\n", "src/widget.jsx": "export default () => null;\n"})
+    assert main([str(workspace), "--json"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert {"path": "app/src/widget.jsx", "repo": "app", "kind": ".jsx", "rule": "mjs-source"} in payload["findings"]
+
+def test_jsx_artifact_entry_is_a_ledger_error(tmp_path, capsys):
+    """The artifact tag is not a way out for .jsx either (MUT:jsx-artifact-refused)."""
+    body = baseline_body('"app/src/widget.jsx" = { classification = "artifact", reason = "generated" }')
+    workspace = workspace_with(tmp_path, body)
+    make_module_repo(workspace, "app", {"src/widget.jsx": "export default () => null;\n"})
+    assert main([str(workspace)]) == 2
+    captured = capsys.readouterr()
+    assert "never a build output" in captured.err
+
 def test_unregistered_js_is_a_violation(tmp_path, capsys):
     workspace = workspace_with(tmp_path, '[exempt]\n"app/a.sh" = "installer"\n')
     make_module_repo(workspace, "app", {"a.sh": "x\n", "src/helper.js": "export {}\n"})
@@ -371,7 +390,7 @@ def test_baseline_key_must_name_a_module_file(tmp_path, capsys):
     workspace = workspace_with(tmp_path, baseline_body('"app/src/a.ts" = { classification = "source-pending", reason = "x" }'))
     make_module_repo(workspace, "app", {"src/a.ts": "export {}\n"})
     assert main([str(workspace)]) == 2
-    assert "does not name a .mjs/.cjs/.js file" in capsys.readouterr().err
+    assert "does not name a .mjs/.cjs/.jsx/.js file" in capsys.readouterr().err
 
 def test_exempt_table_refuses_module_files(tmp_path, capsys):
     """One table per policy: a .mjs cannot be parked in the script allowlist (MUT:exempt-table-module)."""
@@ -455,7 +474,7 @@ def test_all_clear_line_is_rendered_for_an_mjs_free_baseline(tmp_path, capsys):
     make_module_repo(workspace, "app", {"src/bundle.js": "export {}\n"})
     assert main([str(workspace)]) == 0
     captured = capsys.readouterr()
-    assert "mjs-source 0 — no .mjs/.cjs entry remains: the ban is fully enforced" in captured.err
+    assert "mjs-source 0 — no .mjs/.cjs/.jsx entry remains: the ban is fully enforced" in captured.err
 
 def test_all_clear_line_is_absent_while_banned_entries_remain(tmp_path, capsys):
     """A non-empty .mjs baseline prints the list, never the all-clear line (MUT:all-clear-absence)."""
