@@ -225,7 +225,11 @@ class test_real_corpus:
         report = artifact_drift.check_repo(HIKARI)
         missing = self._bindings_absent_components(report)
 
-        if missing:
+        # Skip only when bindings-absent findings are the ONLY findings: on a
+        # bindings-absent machine a real drift finding on a BUILT component
+        # must still red, never masquerade as an environment skip (mut round
+        # 1, S2).
+        if missing and (len(report.findings) == len(missing)):
             pytest.skip("hikari wasm bindings not built locally (run packages/wasm/build.py): " + ", ".join(missing))
 
         assert report.ok, [item.render() for item in report.findings]
