@@ -19,12 +19,15 @@ review is not a gate.
     Unchanged since the first version.
 
 ``mjs-source``
-    A tracked ``.mjs`` / ``.cjs`` file is ALWAYS a violation unless
+    A tracked ``.mjs`` / ``.cjs`` / ``.jsx`` file is ALWAYS a violation unless
     ``[module_baseline]`` lists it verbatim. There is no artifact escape for
     these: the ruling bans them outright, so the ``artifact`` classification on
-    a ``.mjs`` key is a LEDGER ERROR rather than a way through. The baseline is
+    such a key is a LEDGER ERROR rather than a way through. The baseline is
     temporary — it lets the gate land green while the per-repository migration
     waves are in flight — and every run prints the entries still in it.
+    ``.jsx`` joins on the 2026-12-22 ruling: JSX source files are banned
+    outright and family frontends are TypeScript only — a tracked ``.jsx`` is
+    a violation, never a build output and never registrable.
 
 ``js-source``
     A tracked ``.js`` file is a violation unless ``[module_baseline]`` lists it
@@ -43,7 +46,7 @@ than copied), matched as path COMPONENTS: ``node_modules/``, ``dist/``,
 recorded TRUST BOUNDARY for two file kinds only — the script rules and
 ``js-source`` — and it is applied uniformly: a tracked script under
 ``dist/`` is pruned exactly like a tracked ``.js`` there, and the ``_tools/`` /
-``_hooks/`` walk prunes both kinds. ``.mjs`` / ``.cjs`` are NEVER pruned — they
+``_hooks/`` walk prunes both kinds. ``.mjs`` / ``.cjs`` / ``.jsx`` are NEVER pruned — they
 are never build output — so a ``mod.mjs`` under ``dist/`` is still an
 ``mjs-source`` finding. Pruned `.js` files are counted as ``skipped`` so a run
 over a pruned tree cannot read as no sources at all.
@@ -142,8 +145,12 @@ except ImportError:  # Python 3.9/3.10
 BEGIN_MARKER = "<!-- tool-audit:begin -->"
 END_MARKER = "<!-- tool-audit:end -->"
 SCRIPT_SUFFIXES = (".sh", ".ps1")
-MODULE_SUFFIXES = (".mjs", ".cjs", ".js")
-BANNED_MODULE_SUFFIXES = (".mjs", ".cjs")
+MODULE_SUFFIXES = (".mjs", ".cjs", ".jsx", ".js")
+# `.jsx` joins the banned set (2026-12-22 ruling): JSX source files are
+# banned outright — family frontends are TypeScript only (`browser frontends
+# are Vue via `.tsx`; no React), so a tracked `.jsx` is always a violation,
+# never a build output and never registrable.
+BANNED_MODULE_SUFFIXES = (".mjs", ".cjs", ".jsx")
 BASELINE_CLASSIFICATIONS = ("artifact", "source-pending")
 RULE_SCRIPT = "script-source"
 RULE_MJS = "mjs-source"
@@ -325,7 +332,7 @@ def _validate_baseline(data: dict) -> Dict[str, baseline_entry]:
             raise tool_audit_error("ledger [module_baseline] entry %r has unknown key(s) %s (only classification and reason are read)" % (key, ", ".join(unknown)))
 
         if not key.lower().endswith(MODULE_SUFFIXES):
-            raise tool_audit_error("ledger [module_baseline] entry %r does not name a .mjs/.cjs/.js file; the baseline only registers module files" % key)
+            raise tool_audit_error("ledger [module_baseline] entry %r does not name a .mjs/.cjs/.jsx/.js file; the baseline only registers module files" % key)
 
         classification = value.get("classification")
 
@@ -333,7 +340,7 @@ def _validate_baseline(data: dict) -> Dict[str, baseline_entry]:
             raise tool_audit_error("ledger [module_baseline] entry %r needs classification = artifact or source-pending (got %r)" % (key, classification))
 
         if (classification != "source-pending") and key.lower().endswith(BANNED_MODULE_SUFFIXES):
-            raise tool_audit_error("ledger [module_baseline] entry %r is a .mjs/.cjs file, which is never a build output; classify it source-pending and migrate it to TypeScript or Python" % key)
+            raise tool_audit_error("ledger [module_baseline] entry %r is a .mjs/.cjs/.jsx file, which is never a build output; classify it source-pending and migrate it to TypeScript or Python" % key)
 
         reason = value.get("reason")
 
@@ -841,7 +848,7 @@ def _selftest_controls(root: Path, failures: List[str], log: selftest_log) -> No
     _selftest_expect_error(root, "[module_baseline]\n\"app/src/tool.js\" = { classification = \"generated\", reason = \"x\" }\n", "needs classification", failures, log.refusals, "unknown classification")
     _selftest_expect_error(root, "[module_baseline]\n\"app/src/tool.js\" = { classification = \"source-pending\", reason = \"  \" }\n", "has no reason", failures, log.refusals, "blank reason")
     _selftest_expect_error(root, "[module_baseline]\n\"app/src/tool.js\" = \"source-pending\"\n", "must be an inline table", failures, log.refusals, "bare-string entry")
-    _selftest_expect_error(root, "[module_baseline]\n\"app/src/tool.ts\" = { classification = \"source-pending\", reason = \"x\" }\n", "does not name a .mjs/.cjs/.js file", failures, log.refusals, "non-module key")
+    _selftest_expect_error(root, "[module_baseline]\n\"app/src/tool.ts\" = { classification = \"source-pending\", reason = \"x\" }\n", "does not name a .mjs/.cjs/.jsx/.js file", failures, log.refusals, "non-module key")
     _selftest_expect_error(root, "[module_baseline]\n\"app/src/tool.js\" = { classification = \"source-pending\", reason = \"x\", owner = \"y\" }\n", "unknown key(s)", failures, log.refusals, "unexpected entry key")
     _selftest_expect_error(root, "[exempt]\n\"app/src/tool.js\" = \"looks like a script exemption\"\n", "never in [exempt]", failures, log.refusals, "[exempt] naming a module file")
     _selftest_expect_error(root, "", "declares nothing", failures, log.refusals, "blank ledger")
