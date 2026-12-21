@@ -50,7 +50,9 @@ def repo_env(tmp_path: Path) -> Path:
     # this fixture detaches the workspace global hooks entirely. The drop
     # pipeline commits/pushes without --no-verify (engine_drop.py), so the
     # detachment is what keeps them off the global chain; G6 itself is
-    # verified mechanically by check_description, not by a hook.
+    # verified mechanically by check_description, not by a hook
+    # (MUT:hooks-detach -- deleting the core.hooksPath line restores the
+    # 70-error pre-fix state).
     subprocess.run(["git", "-C", str(repo), "commit", "--no-verify", "-m", "✨ Seed the base."], check = True, capture_output = True)
     subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", str(bare)], check = True, capture_output = True)
     subprocess.run(["git", "-C", str(repo), "push", "-u", "origin", "master"], check = True, capture_output = True)

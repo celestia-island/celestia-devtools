@@ -554,18 +554,17 @@ def test_exempt_table_refuses_uppercase_module_files(tmp_path, capsys):
         assert main([str(workspace)]) == 2
         assert ".mjs/.cjs/.jsx/.js files are registered in [module_baseline]" in capsys.readouterr().err
 
-def _main_source() -> str:
-    """Source of tool_audit.main, where the argparse description lives."""
-
-    return inspect.getsource(tool_audit.main)
-
-
-def test_the_help_description_names_every_module_suffix():
+class test_the_help_description_names_every_module_suffix:
     """The argparse description is the user-visible statement of the ban;
     a suffix added to the constants must appear here too (mut round 1, F5:
     reverting .jsx in the description left every test green)."""
-    assert ".mjs/.cjs/.jsx/.js" in _main_source()
 
+    @staticmethod
+    def _main_source() -> str:
+        return inspect.getsource(tool_audit.main)
+
+    def test_the_description_names_every_module_suffix(self):
+        assert ".mjs/.cjs/.jsx/.js" in self._main_source()
 
 def test_selftest_banner_enumerates_the_controls_that_ran(capsys):
     """The banner is derived from the control lists, not hand-written (MUT:selftest-banner)."""
