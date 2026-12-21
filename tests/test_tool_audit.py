@@ -1,11 +1,13 @@
 """Tests for the tool-exemption audit (lint/tool_audit.py, SR-32)."""
 
 from __future__ import annotations
+import inspect
 import json
 import subprocess
 import pytest
 from pathlib import Path
 from celestia_devtools.lint.tool_audit import load_ledger, main, selftest, tool_audit_error
+from celestia_devtools.lint import tool_audit
 
 BEGIN = "<!-- tool-audit:begin -->"
 END = "<!-- tool-audit:end -->"
@@ -397,7 +399,7 @@ def test_exempt_table_refuses_module_files(tmp_path, capsys):
     workspace = workspace_with(tmp_path, '[exempt]\n"app/src/a.mjs" = "looks like a script exemption"\n')
     make_module_repo(workspace, "app", {"src/a.mjs": "export {}\n"})
     assert main([str(workspace)]) == 2
-    assert "never in [exempt]" in capsys.readouterr().err
+    assert ".mjs/.cjs/.jsx/.js files are registered in [module_baseline]" in capsys.readouterr().err
 
 def test_workspace_tools_module_files_are_scanned(tmp_path, capsys):
     workspace = workspace_with(tmp_path, '[exempt]\n"app/a.sh" = "installer"\n')
@@ -550,7 +552,19 @@ def test_exempt_table_refuses_uppercase_module_files(tmp_path, capsys):
         workspace_with(workspace, '[exempt]\n"%s" = "looks like a script exemption"\n' % spelling)
         make_module_repo(workspace, "app", {"src/" + spelling.rsplit("/", 1)[1]: "export {}\n"})
         assert main([str(workspace)]) == 2
-        assert "never in [exempt]" in capsys.readouterr().err
+        assert ".mjs/.cjs/.jsx/.js files are registered in [module_baseline]" in capsys.readouterr().err
+
+class test_the_help_description_names_every_module_suffix:
+    """The argparse description is the user-visible statement of the ban;
+    a suffix added to the constants must appear here too (mut round 1, F5:
+    reverting .jsx in the description left every test green)."""
+
+    @staticmethod
+    def _main_source() -> str:
+        return inspect.getsource(tool_audit.main)
+
+    def test_the_description_names_every_module_suffix(self):
+        assert ".mjs/.cjs/.jsx/.js" in self._main_source()
 
 def test_selftest_banner_enumerates_the_controls_that_ran(capsys):
     """The banner is derived from the control lists, not hand-written (MUT:selftest-banner)."""
