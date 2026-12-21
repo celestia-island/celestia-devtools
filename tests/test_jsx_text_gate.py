@@ -311,6 +311,38 @@ class test_the_vue_pair:
         assert result.ok
 
 
+class test_the_vue_checkout_pretest:
+    """`vue_needs_text` is the checkout-demand pre-test (adv S2 -> D4): True
+    only when a .vue section ADDS a comment-shaped line."""
+
+    def test_an_added_comment_line_demands_text(self):
+        # (MUT:vue-needs-text — wedging the function False reds this.)
+        diff = _diff("src/Page.vue", (
+            "@@ -2,4 +2,5 @@\n",
+            "   <div>\n",
+            "+      // this line needs the template block state\n",
+            "     <span />\n",
+        ))
+        assert jsx_text_gate.vue_needs_text(diff) is True
+
+    def test_a_vue_edit_without_comment_lines_does_not(self):
+        diff = _diff("src/Page.vue", (
+            "@@ -2,3 +2,4 @@\n",
+            "   <div>\n",
+            "+      <span new-graft />\n",
+            "     <span />\n",
+        ))
+        assert jsx_text_gate.vue_needs_text(diff) is False
+
+    def test_a_tsx_addition_never_demands_it(self):
+        diff = _diff("src/T.tsx", (
+            "@@ -1,2 +1,3 @@\n",
+            "     <div>\n",
+            "+      // tsx judgements are hunk-local, no file text needed\n",
+        ))
+        assert jsx_text_gate.vue_needs_text(diff) is False
+
+
 class test_the_loud_skip:
     def test_no_frontend_file_is_a_loud_skip(self):
         diff = _diff("README.md", "@@ -1 +1,2 @@\n hello\n+world\n")

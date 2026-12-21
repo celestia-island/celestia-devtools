@@ -56,8 +56,8 @@ import re
 import subprocess
 from dataclasses import dataclass
 
-# py-style-ok: private-import: the invisible-character set is the body gate's
-# contract verbatim; one home, not two drift-prone copies.
+# The invisible-character set is the body gate's contract verbatim; one
+# home, not two drift-prone copies (a module-level import needs no waiver).
 from celestia_devtools.lint.body_gate import _INVISIBLE as _INVISIBLE_CHARS
 
 #: A directive reason needs at least one alphabetic or CJK character: dots,
@@ -370,8 +370,7 @@ def vue_needs_text(diff: str) -> bool:
     parser would not call a comment makes this True and fetches text — the
     safe side.
     """
-    # py-style-ok: no-block-imports: forwarded lazily, the same contract as
-    # the gate wiring's own imports.
+    # py-style-ok: no-block-imports: lazy, same contract as the gate wiring's own imports.
     from celestia_devtools.lint.comment_gate import iter_diff_files, split_diff_sections
 
     sections = split_diff_sections(diff)
@@ -399,8 +398,7 @@ def check_diff(diff: str, *, root: str | None = None, rev: str | None = None, co
     added `//` line is unknowable without the file, and guessing is the
     defect class this gate exists to close.
     """
-    # py-style-ok: no-block-imports: forwarded lazily so the merge gate keeps
-    # its import time down; the same contract as the comment gate's wiring.
+    # py-style-ok: no-block-imports: lazy, same contract as the comment gate's wiring.
     from celestia_devtools.lint.comment_gate import iter_diff_files, split_diff_sections
 
     known = dict(contents or {})
@@ -599,3 +597,4 @@ def _selftest() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(_selftest())
+
