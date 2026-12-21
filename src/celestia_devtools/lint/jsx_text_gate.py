@@ -27,18 +27,24 @@ only:
 *What this gate deliberately does NOT judge* (repo-level AST guards cover the
 deep shapes; chest ships one as of #3237): a note whose nearest code line is
 plain JSX text or a closed `{…}` expression container — several rows deep
-inside a children block, invisible to a one-line-of-context heuristic — and
+inside a children block, invisible to a one-line-of-context heuristic — a note
+whose nearest FOLLOWING hunk line opens a closing parenthesis (TypeScript
+trivia between the expression and its `)`, suppressed by the tail guard), and
 multi-line opening tags whose last line carries no `<`.
 
 *Known false-positive shapes, stated here rather than hidden* (each takes the
 directive exit below, exactly like the body gate's un-enumerable remainder —
 the gate prints the directive in the run that merges):
 
-- a comment INSIDE a `{…}` container whose nearest code line is a tag inside
-  that same container (`{items.map(item => (` / `<li>{item}</li>` / `// TODO`)—
-  real TypeScript, but the heuristic cannot see the container;
+- a comment inside a `{…}` container whose nearest code line is a tag of that
+  container AND whose tail does not close the container within the three-line
+  window (`{items.map(item => (` / `<li>{item}</li>` / `// TODO` /
+  `{item.name}`) — real TypeScript, but the heuristic cannot see the
+  container. With the container's own closing line in the window
+  (`… / `// TODO` / `))}`) the tail guard suppresses it instead;
 - a template literal that lays out `<tag>` lines, where the heuristic fires on
-  text.
+  text (pinned by no test — the shape needs a template-literal corpus entry;
+  stated per the same round-1 S3 finding).
 
 *Escape hatch:* `jsx-text-gate-ok: <reason>` on the comment line itself (or
 the hunk line either side), with a reason of at least
@@ -55,11 +61,11 @@ from __future__ import annotations
 import re
 import subprocess
 from dataclasses import dataclass
-
-# The invisible-character set is the body gate's contract verbatim; one
-# home, not two drift-prone copies (a module-level import needs no waiver).
 from celestia_devtools.lint.body_gate import _INVISIBLE as _INVISIBLE_CHARS
 
+#: The invisible-character set above is the body gate's contract verbatim; one
+#: home, not two drift-prone copies (a module-level import needs no waiver).
+#:
 #: A directive reason needs at least one alphabetic or CJK character: dots,
 #: underscores or zero-width padding are decoration, not a rationale.
 _DIRECTIVE_SUBSTANCE = re.compile("[A-Za-z\u4e00-\u9fff]")
@@ -444,8 +450,15 @@ def check_diff(diff: str, *, root: str | None = None, rev: str | None = None, co
             file_lines = known.get(new)
             template_numbers = None if file_lines is None else _vue_template_line_numbers(file_lines)
             prefixed = [text for _no, text in hunk]
+            # The directive window must be indexed over the HUNK's lines (the
+            # ±1 neighbours live there), not over the `added` sub-list — the
+            # two indices diverge as soon as a context line precedes the
+            # comment (adv delta S2: false green when an unrelated directive
+            # sat two hunk lines up, false red for a directive two lines
+            # above the note).
+            positions = [position for position, (_no, text) in enumerate(hunk) if text.startswith("+")]
 
-            for index, (no, text) in enumerate(added):
+            for added_index, (no, text) in enumerate(added):
                 if not _is_comment_open(text[1:]):
                     continue
 
@@ -456,6 +469,7 @@ def check_diff(diff: str, *, root: str | None = None, rev: str | None = None, co
                 if no not in template_numbers:
                     continue
 
+                index = positions[added_index]
                 reason = _directive_reason(prefixed, index)
 
                 if reason is not None:
@@ -597,4 +611,3 @@ def _selftest() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(_selftest())
-

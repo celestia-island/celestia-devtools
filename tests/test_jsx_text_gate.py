@@ -311,6 +311,68 @@ class test_the_vue_pair:
         assert result.ok
 
 
+class test_the_vue_file_reader:
+    """`_git_show_lines` must refuse, never crash (adv delta S2: an
+    undecodable .vue and a NUL-in-path both used to propagate)."""
+
+    def test_undecodable_bytes_decode_with_replacement(self, tmp_path):
+        import subprocess
+
+        from celestia_devtools.lint.jsx_text_gate import _git_show_lines
+
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        subprocess.run(["git", "-C", str(repo), "init", "-q"], check = True)
+        subprocess.run(["git", "-C", str(repo), "config", "core.hooksPath", "/dev/null"], check = True)
+        subprocess.run(["git", "-C", str(repo), "config", "user.email", "g@example.invalid"], check = True)
+        subprocess.run(["git", "-C", str(repo), "config", "user.name", "g"], check = True)
+        (repo / "bad.vue").write_bytes(b"<template>\n  <div>\xff\xfe</div>\n</template>\n")
+        subprocess.run(["git", "-C", str(repo), "add", "-A"], check = True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-qm", "x"], check = True)
+        head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output = True, encoding = "utf-8").stdout.strip()
+        lines = _git_show_lines(str(repo), head, "bad.vue")
+        assert lines is not None, "undecodable bytes must decode with replacement, not return None"
+        assert any("\ufffd" in line for line in lines)
+
+    def test_a_nul_in_the_path_returns_none_without_raising(self, tmp_path):
+        from celestia_devtools.lint.jsx_text_gate import _git_show_lines
+
+        assert _git_show_lines(str(tmp_path), "head", "bad\0path.vue") is None
+
+
+class test_the_vue_directive_window:
+    """(adv delta S2): the ±1 directive window for `.vue` notes was indexed
+    over the ADDED sub-list while the lines came from the whole hunk — the
+    two indices diverge as soon as a context line precedes the note. The
+    unaligned form silenced a real note with an UNRELATED directive two
+    context lines up (false green) and missed a directive riding the note's
+    own line after two context lines (false red). Both are pinned here."""
+
+    FIXTURE = "<template>\n  <div>\n    <span />\n  </div>\n</template>\n"
+    DIFF = (
+        "diff --git a/src/P.vue b/src/P.vue\n"
+        "--- a/src/P.vue\n"
+        "+++ b/src/P.vue\n"
+        "@@ -1,4 +1,5 @@\n"
+        "   <template>\n"
+        "   // jsx-text-gate-ok: an unrelated exemption far above the note\n"
+        "     <div>\n"
+        "+      // THIS RENDERS and must be reported\n"
+        "     <span />\n"
+    )
+
+    def test_an_unrelated_directive_two_lines_up_does_not_silence_the_note(self):
+        # (MUT:vue-window-alignment — reverting to the added-sub-list index
+        # reds this: the misaligned window lands on the directive line and
+        # silences the note.)
+        result = jsx_text_gate.check_diff(self.DIFF, contents = {"src/P.vue": self.FIXTURE.split(chr(10))})
+        assert [f.line for f in result.findings] == [4]
+
+    def test_the_note_is_not_exempt_by_a_far_directive(self):
+        result = jsx_text_gate.check_diff(self.DIFF, contents = {"src/P.vue": self.FIXTURE.split(chr(10))})
+        assert result.directives == ()
+
+
 class test_the_vue_checkout_pretest:
     """`vue_needs_text` is the checkout-demand pre-test (adv S2 -> D4): True
     only when a .vue section ADDS a comment-shaped line."""

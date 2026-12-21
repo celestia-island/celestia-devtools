@@ -1712,11 +1712,20 @@ def jsx_text_gate_problems(repo: str, pr: int, head: str, *, branch: str = "", r
 
     if root_problems:
         # A resolver refusal is final. The resolver is the comment gate's, so
-        # its strings carry that category — relabel them, or a `.vue` refusal
-        # would read as `comment-gate:` in the merge log and a waiver for THIS
-        # gate would be counted as suppressing a refusal it never made (adv
-        # round 1, S2).
-        return [problem.replace(COMMENT_GATE_CATEGORY + ":", JSX_TEXT_GATE_CATEGORY + ":", 1) for problem in root_problems]
+        # its strings carry that category AND its wording (`docstring state`,
+        # an advice to use the `comment-gate-waiver` channel) — relabel both,
+        # or a `.vue` refusal would read as `comment-gate:` in the merge log
+        # and point the author at a waiver channel that cannot suppress it
+        # (adv rounds 1 and delta, S2).
+        relabelled = []
+
+        for problem in root_problems:
+            text = problem.replace(COMMENT_GATE_CATEGORY + ":", JSX_TEXT_GATE_CATEGORY + ":", 1)
+            text = text.replace("the docstring state behind this diff is unknowable", "the template/script block state behind this diff is unknowable")
+            text = text.replace("the comment-gate waiver entry in the body", "the `jsx-text-gate-waiver:` entry in the body")
+            relabelled.append(text)
+
+        return relabelled
 
     if (root is None) and needs_file_text:
         return [f"{JSX_TEXT_GATE_CATEGORY}: cannot read the .vue file text this diff needs (no git checkout here, or the PR head {head!r} is empty/unusable) — refusing rather than guessing the template block state"]
