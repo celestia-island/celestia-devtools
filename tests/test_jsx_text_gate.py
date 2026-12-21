@@ -427,10 +427,30 @@ class test_the_merge_chain_seam:
         assert not problems[0].startswith("comment-gate:")
 
     def test_the_category_is_never_waivable(self):
-        # (mut round 1, M6 SURVIVED(uncovered) -- this test closes it.)
         from celestia_devtools.vcs import pr_gate as pr_gate_module
 
+        # The direct clause is belt-and-braces: split_waivable's generic else
+        # arm blocks unknown prefixes too, so REMOVING the clause is invisible
+        # here by construction. What the test pins is that the clause (and the
+        # gate's intent) exists in the callee at all.
         assert pr_gate_module.split_waivable([pr_gate_module.JSX_TEXT_GATE_CATEGORY + ": x"])[1] == []
+
+    def test_the_gated_list_never_enters_the_waiver_split(self):
+        # The STRUCTURAL pin (the comment-gate test's own shape): the real
+        # defence is that the gate's refusals ride `gated`, which the split
+        # never sees. A refactor wiring `gated` into the split would defeat
+        # every category clause at once — this is what bites on that.
+        import inspect
+
+        from celestia_devtools.vcs import pr_gate as pr_gate_module
+
+        payload = inspect.getsource(pr_gate_module._gate)
+        assert "split_waivable(problems)" in payload
+        assert "split_waivable(gated)" not in payload
+        assert "gated.extend(jsx_problems_found)" in payload
+        assert "jsx_text_gate_problems(repo, pr, payload_head" in payload
+        # MUT:chain-wiring -- deleting either the gated.extend line or the
+        # problems-function call above reds this test.
 
     def test_a_malformed_waiver_entry_is_explained_at_record_time(self):
         # (seam round 1, S1: the waiver parser returned the explanation, but
