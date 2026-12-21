@@ -518,12 +518,16 @@ class test_the_merge_chain_seam:
         # (seam round 1, S1: the waiver parser returned the explanation, but
         # body_problems never ran it for this gate -- the author stared at the
         # raw refusal with no mention of the entry they did write.)
+        # Routed through body_problems (seam delta S2): the parser passing a
+        # direct call proves nothing about the registration — reverting the
+        # grant_fn tuple addition kept this green until the test went through
+        # the record-time path.
         from celestia_devtools.vcs import pr_gate as pr_gate_module
 
-        _grant, problems = pr_gate_module.jsx_text_waiver("jsx-text-gate-waiver: because")
-        assert _grant is None
-        assert len(problems) == 1
-        assert "jsx-text-gate-waiver" in problems[0]
+        problems = pr_gate_module.body_problems(
+            "verify: rounds=1 clean=1 S0=0 S1=0 S2=0 S3=0 gates=1 c3=1\njsx-text-gate-waiver: because\n"
+        )
+        assert any("jsx-text-gate-waiver" in problem for problem in problems), problems
 
     def test_the_chain_refuses_then_the_waiver_suppresses(self, capsys):
         # Full _gate: the bug diff with a bare body must refuse with the jsx
