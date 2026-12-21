@@ -213,7 +213,7 @@ class test_real_corpus:
     """Control against the ACTUAL components, not a fixture.
 
     The JS bindings are generated-not-committed (packages/wasm/build.py),
-    so a component whose bindings were never built on this machine yields
+    so a component whose bindings are absent on this machine (not built yet) yields
     a bindings-absent finding that is an ENVIRONMENT precondition, not a
     gate defect — such components skip with the build command named.
     """
