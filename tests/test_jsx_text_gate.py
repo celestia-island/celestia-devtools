@@ -12,7 +12,7 @@ Controls, each with the mutation that proves it bites:
   placements of the same defect (MUT:tag-line-removed — gutting
   :func:`jsx_text_gate.is_jsx_tag_line` makes every one of them pass);
 * :func:`test_the_code_shapes_stay_green` — generics and arrow tails are not
-  tags (MUT:arrow-exclusion-removed — dropping the `=>` arm reds it);
+  tags (MUT:arrow-arm — dropping the `=>` arm reds it);
 * :func:`test_an_expression_container_comment_stays_green` — `{…}` comments
   are real TypeScript comments;
 * :func:`test_the_directive_is_not_a_mute_button` — the hatch needs a real
@@ -72,18 +72,32 @@ class test_the_tag_line_shapes:
         result = jsx_text_gate.check_diff(diff)
         assert [f.line for f in result.findings] == [6]
 
-    def test_a_note_after_a_closer_reds(self):
-        # A `</div>` puts the next line in the PARENT's children — same class.
+    def test_a_note_after_a_closer_reds_when_it_renders(self):
+        # A `</div>` followed by a REAL sibling puts the note in the PARENT's
+        # children — same class as the opener.
         diff = _diff("src/Y.tsx", (
             "@@ -1,3 +1,4 @@\n",
             "     </div>\n",
             "+    // trailing note in the parent\n",
-            "   );\n",
+            "     <span />\n",
         ))
         result = jsx_text_gate.check_diff(diff)
         # The note is the FIRST added line: @@ starts at 1, the closer is
         # context, so the addition itself is new-side line 2.
         assert [f.line for f in result.findings] == [2]
+
+    def test_a_note_before_a_closing_paren_is_trivia_not_text(self):
+        # (adv round 1, S2): a comment between a JSX expression and its closing
+        # paren is TypeScript trivia OUTSIDE any element — it renders nothing.
+        diff = _diff("src/Y.tsx", (
+            "@@ -1,4 +1,5 @@\n",
+            "     </main>\n",
+            "+    // TODO: move layout into a component\n",
+            "   );\n",
+        ))
+        result = jsx_text_gate.check_diff(diff)
+        assert result.findings == ()
+        assert result.ok
 
     def test_a_block_comment_opener_reds_too(self):
         diff = _diff("src/Z.tsx", (
@@ -117,7 +131,6 @@ class test_the_code_shapes_stay_green:
         # The folded generic-arrow line is the shape the `=>` arm exists for:
         # it CONTAINS a `<` AND ends with `=>`, so without that arm the tag
         # walk would fire on it (MUT:arrow-arm — dropping the arm reds this).
-        # (MUT:arrow-exclusion-removed — dropping the `=>` arm reds this.)
         # .tsx on purpose: the gate judges only .tsx/.jsx/.vue, and a .ts file
         # holds no JSX at all — naming this fixture .ts would skip the whole
         # section and make every negative here pass vacuously.
@@ -159,6 +172,22 @@ class test_the_code_shapes_stay_green:
         result = jsx_text_gate.check_diff(diff)
         assert result.findings == ()
 
+    def test_a_tag_in_one_hunk_never_judges_a_later_hunk(self):
+        # (adv round 1, S2): `last_code` must reset at the `@@` sentinel, or a
+        # tag in an unrelated earlier hunk fires on a later note.
+        diff = _diff("src/A.tsx", (
+            "@@ -8,4 +8,4 @@\n",
+            "     <div>\n",
+            "       <X />\n",
+            "     </div>\n",
+            "@@ -50,4 +50,5 @@\n",
+            "\n",
+            "+    // a genuine TypeScript comment in a later, unrelated function\n",
+            "     other();\n",
+        ))
+        result = jsx_text_gate.check_diff(diff)
+        assert result.findings == ()
+
 
 class test_the_directive_is_not_a_mute_button:
     """`jsx-text-gate-ok:` needs a reason of the documented floor."""
@@ -184,6 +213,30 @@ class test_the_directive_is_not_a_mute_button:
         ))
         result = jsx_text_gate.check_diff(diff)
         assert not result.ok
+
+    def test_the_floor_is_visible_characters_with_substance(self):
+        # (adv round 1, S1): twenty dots and twenty zero-width characters all
+        # passed the bare-length form — the exemption printed nothing visible.
+        for reason in ["." * 20, "_" * 20, "\u200b" * 20, "\ufeff" * 20]:
+            diff = _diff("src/Q.tsx", (
+                "@@ -1,3 +1,4 @@\n",
+                "     <div>\n",
+                f"+    // note jsx-text-gate-ok: {reason}\n",
+                "     </div>\n",
+            ))
+            result = jsx_text_gate.check_diff(diff)
+            assert not result.ok, f"a substance-free reason must not pass: {reason!r}"
+
+    def test_a_padded_but_substantive_reason_passes(self):
+        diff = _diff("src/P.tsx", (
+            "@@ -1,3 +1,4 @@\n",
+            "     <div>\n",
+            "+    // note jsx-text-gate-ok: template literal sample, kept verbatim\n",
+            "     </div>\n",
+        ))
+        result = jsx_text_gate.check_diff(diff)
+        assert result.ok
+        assert len(result.directives) == 1
 
     def test_the_reason_window_is_the_line_itself_or_either_neighbour(self):
         diff = _diff("src/R.tsx", (

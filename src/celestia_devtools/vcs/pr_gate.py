@@ -1023,7 +1023,7 @@ def body_problems(body: str) -> list[str]:
     # snapshot gate joins the list for exactly that reason: its entry is the
     # newest way to ask for an exception, so a thin one must say so rather than
     # leave the author staring at a refusal that quotes the fix they did write.
-    for grant_fn in (comment_waiver, artifact_waiver, body_waiver, lockfile_waiver, snapshot_waiver):
+    for grant_fn in (comment_waiver, artifact_waiver, body_waiver, lockfile_waiver, snapshot_waiver, jsx_text_waiver):
         _grant, waiver_problems = grant_fn(body)
         problems.extend(waiver_problems)
 
@@ -1701,12 +1701,22 @@ def jsx_text_gate_problems(repo: str, pr: int, head: str, *, branch: str = "", r
     # judgement is hunk-local (one line of context), so a TS-only PR must not
     # be blocked by a missing checkout — the same asymmetry as the comment
     # gate's `.py`/JS split.
-    needs_file_text = any(path.lower().endswith(".vue") for path in paths)
+    # The checkout is REQUIRED only when a `.vue` section actually adds a
+    # comment-shaped line: whole-file block state is what judging that line
+    # needs, and demanding it for a `.vue` edit that adds no comment line
+    # refused legitimate PRs in checkout-less runs (adv round 1, S2). The
+    # pre-test lives on the scanner (cheap diff walk), same module as the
+    # judgement it feeds.
+    needs_file_text = jsx_text_gate.vue_needs_text(diff_text)
     root, root_problems = _comment_gate_root(head, required = needs_file_text, branch = branch, repo_hint = repo)
 
     if root_problems:
-        # A resolver refusal is final, and it is already category-prefixed.
-        return root_problems
+        # A resolver refusal is final. The resolver is the comment gate's, so
+        # its strings carry that category — relabel them, or a `.vue` refusal
+        # would read as `comment-gate:` in the merge log and a waiver for THIS
+        # gate would be counted as suppressing a refusal it never made (adv
+        # round 1, S2).
+        return [problem.replace(COMMENT_GATE_CATEGORY + ":", JSX_TEXT_GATE_CATEGORY + ":", 1) for problem in root_problems]
 
     if (root is None) and needs_file_text:
         return [f"{JSX_TEXT_GATE_CATEGORY}: cannot read the .vue file text this diff needs (no git checkout here, or the PR head {head!r} is empty/unusable) — refusing rather than guessing the template block state"]

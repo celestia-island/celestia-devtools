@@ -25,22 +25,26 @@ only:
   rendered text or a mistake.
 
 *What this gate deliberately does NOT judge* (repo-level AST guards cover the
-deep shapes; chest ships one as of #3237): comment lines whose nearest code
-line is plain JSX text (a note several rows deep inside a children block),
-`//`-opening lines inside `{…}` expression containers (real TypeScript
-comments there), and multi-line opening tags whose last line carries no `<` —
-the tag heuristic is one line of context, not a parser.
+deep shapes; chest ships one as of #3237): a note whose nearest code line is
+plain JSX text or a closed `{…}` expression container — several rows deep
+inside a children block, invisible to a one-line-of-context heuristic — and
+multi-line opening tags whose last line carries no `<`.
 
-*Known false-positive shape, stated here rather than hidden:* a template
-literal that lays out `<tag>` lines can make the tag heuristic fire on text.
-That case takes the directive exit below, exactly like the body gate's
-un-enumerable remainder — the gate prints the directive in the run that
-merges, so the exception stays visible where it is used.
+*Known false-positive shapes, stated here rather than hidden* (each takes the
+directive exit below, exactly like the body gate's un-enumerable remainder —
+the gate prints the directive in the run that merges):
+
+- a comment INSIDE a `{…}` container whose nearest code line is a tag inside
+  that same container (`{items.map(item => (` / `<li>{item}</li>` / `// TODO`)—
+  real TypeScript, but the heuristic cannot see the container;
+- a template literal that lays out `<tag>` lines, where the heuristic fires on
+  text.
 
 *Escape hatch:* `jsx-text-gate-ok: <reason>` on the comment line itself (or
 the hunk line either side), with a reason of at least
-:data:`DIRECTIVE_REASON_MIN` visible characters — the body-gate's directive
-contract, held to the same floor.
+:data:`DIRECTIVE_REASON_MIN` visible characters carrying alphabetic or CJK
+substance — the body-gate's directive contract, held to the same floor
+(dots, underscores and zero-width padding do not pass).
 
 *Selftest:* :func:`_selftest` walks a synthetic corpus covering both
 detectors, the two exits and the empty diff; the justfile's `lint` recipe
@@ -51,6 +55,14 @@ from __future__ import annotations
 import re
 import subprocess
 from dataclasses import dataclass
+
+# py-style-ok: private-import: the invisible-character set is the body gate's
+# contract verbatim; one home, not two drift-prone copies.
+from celestia_devtools.lint.body_gate import _INVISIBLE as _INVISIBLE_CHARS
+
+#: A directive reason needs at least one alphabetic or CJK character: dots,
+#: underscores or zero-width padding are decoration, not a rationale.
+_DIRECTIVE_SUBSTANCE = re.compile("[A-Za-z\u4e00-\u9fff]")
 
 #: The two detectors share the comment-opening test: a line whose first
 #: non-blank characters open a line or block comment. Anything else — a URL
@@ -166,6 +178,13 @@ def _hunk_lines(section: list[str]) -> list[tuple[int, str]]:
     in_hunk = False
 
     for line in section:
+        if line.startswith("@@") and in_hunk:
+            # Sentinel at every hunk boundary AFTER the first: per-hunk
+            # state (the nearest preceding code line) resets here, or a tag
+            # in hunk 1 judges a note added in an unrelated later hunk (adv
+            # round 1, S2).
+            out.append((-1, "@@"))
+
         if line.startswith("@@"):
             match = _HUNK_NEW_RE.match(line)
 
@@ -196,8 +215,11 @@ def _directive_reason(lines: list[str], index: int) -> str | None:
     """The directive reason reachable from ``lines[index]``, or `None`.
 
     The comment's own line and the hunk line either side are searched, the
-    body-gate's ±1 window. A reason under :data:`DIRECTIVE_REASON_MIN` does
-    not count — the hatch is a rationale, not a password.
+    body-gate's ±1 window. A reason under :data:`DIRECTIVE_REASON_MIN` VISIBLE
+    characters, or one without alphabetic/CJK substance (dots, underscores,
+    zero-width padding), does not count — the hatch is a rationale, not a
+    password (adv round 1 S1: twenty dots and twenty U+200B all passed the
+    bare-length form).
     """
     low = max(0, index - 1)
     high = min(len(lines) - 1, index + 1)
@@ -208,9 +230,9 @@ def _directive_reason(lines: list[str], index: int) -> str | None:
         if match is None:
             continue
 
-        reason = match.group(1).strip()
+        reason = match.group(1).translate(_INVISIBLE_CHARS).strip()
 
-        if len(reason) >= DIRECTIVE_REASON_MIN:
+        if (len(reason) >= DIRECTIVE_REASON_MIN) and (_DIRECTIVE_SUBSTANCE.search(reason) is not None):
             return reason
 
     return None
@@ -219,11 +241,15 @@ def _directive_reason(lines: list[str], index: int) -> str | None:
 def _scan_tsx_section(path: str, lines: list[tuple[int, str]]) -> tuple[list[finding], list[tuple[str, int, str]]]:
     """Findings + directives for one `.tsx`/`.jsx` section (hunk-local).
 
-    The nearest preceding code line is tracked per hunk: blank lines and
+    The nearest preceding code line is tracked PER HUNK: blank lines and
     comment lines (openers, `*` continuations, closers) do not update it, so a
     note directly under a tag — with blank lines or sibling comments between —
-    still sees the tag. A `-` line never updates it: removed code is not the
-    context the new side renders.
+    still sees the tag; the `@@` sentinel resets it at every later hunk
+    boundary, so a tag in hunk 1 cannot judge a note in an unrelated hunk 2
+    (adv round 1, S2). A `-` line never updates it: removed code is not the
+    context the new side renders. A note whose nearest FOLLOWING line opens a
+    closing parenthesis is TypeScript trivia outside any element (`</main>` /
+    `// note` / `);`) and does not fire either.
     """
     findings: list[finding] = []
     directives: list[tuple[str, int, str]] = []
@@ -234,12 +260,17 @@ def _scan_tsx_section(path: str, lines: list[tuple[int, str]]) -> tuple[list[fin
         stripped = text[1:].strip() if text[:1] in "+- " else text.strip()
         is_added = text.startswith("+")
 
+        if no < 0:
+            # The `@@` sentinel: per-hunk state ends here.
+            last_code = None
+            continue
+
         if is_added and _is_comment_open(text[1:]):
             reason = _directive_reason(prefixed, index)
 
             if reason is not None:
                 directives.append((path, no, reason))
-            elif is_jsx_tag_line(last_code or ""):
+            elif (not _expression_tail(prefixed, index)) and is_jsx_tag_line(last_code or ""):
                 findings.append(finding(path = path, line = no, text = text[1:], shape = "tag-line"))
 
         if (not stripped) or _is_comment_open(stripped) or _is_comment_body(stripped):
@@ -248,6 +279,27 @@ def _scan_tsx_section(path: str, lines: list[tuple[int, str]]) -> tuple[list[fin
         last_code = stripped
 
     return findings, directives
+
+
+def _expression_tail(lines: list[str], index: int) -> bool:
+    """True when the nearest NON-blank line AFTER ``lines[index]`` opens with a
+    closing parenthesis.
+
+    That is the shape of a TypeScript comment sitting between a JSX expression
+    and its closing paren — `</main>` / `// note` / `);` — where the note is
+    trivia outside any element and renders nothing. The window is three hunk
+    lines; beyond it the walk stays silent either way.
+    """
+    for position in range(index + 1, min(len(lines), index + 4)):
+        text = lines[position][1:] if lines[position][:1] in "+- " else lines[position]
+        stripped = text.strip()
+
+        if not stripped:
+            continue
+
+        return stripped.startswith(")")
+
+    return False
 
 
 def _vue_template_line_numbers(text_lines: list[str]) -> set[int]:
@@ -288,14 +340,52 @@ def _git_show_lines(root: str, rev: str, path: str) -> list[str] | None:
 
     A missing entry is the caller's refusal signal, never a silent empty file:
     an empty list would read as "the template is gone" and wave the hunk
-    through.
+    through. Bytes are decoded with ``errors='replace'`` and every failure —
+    OSError, ValueError (a NUL in the path), a non-zero exit — becomes `None`,
+    the same safe contract as the comment gate's contents reader (adv round 1,
+    S2: an undecodable `.vue` used to crash the merge gate instead of refusing
+    it).
     """
-    probe = subprocess.run(["git", "-C", root, "show", f"{rev}:{path}"], capture_output = True, text = True)
+    try:
+        probe = subprocess.run(["git", "-C", root, "show", f"{rev}:{path}"], capture_output = True)
+    except (OSError, ValueError):
+        return None
 
     if probe.returncode != 0:
         return None
 
-    return [line[:-1] if line.endswith(chr(13)) else line for line in probe.stdout.split(chr(10))]
+    text = probe.stdout.decode("utf-8", errors = "replace")
+    return [line[:-1] if line.endswith(chr(13)) else line for line in text.split(chr(10))]
+
+
+
+def vue_needs_text(diff: str) -> bool:
+    """True when a `.vue` section of ``diff`` ADDS a comment-shaped line.
+
+    This is the cheap pre-test for the checkout requirement: whole-file block
+    state is only needed to JUDGE an added `//` line, so a `.vue` edit that
+    adds no such line must not demand a checkout (adv round 1, S2 — the old
+    any-`.vue`-in-diff test refused legitimate `.vue` PRs in checkout-less
+    runs). Direction of error: an added `/*` opener whose line a stricter
+    parser would not call a comment makes this True and fetches text — the
+    safe side.
+    """
+    # py-style-ok: no-block-imports: forwarded lazily, the same contract as
+    # the gate wiring's own imports.
+    from celestia_devtools.lint.comment_gate import iter_diff_files, split_diff_sections
+
+    sections = split_diff_sections(diff)
+    paths = list(iter_diff_files(diff))
+
+    for section, (_old, new) in zip(sections, paths, strict = True):
+        if (not new) or (not new.lower().endswith(".vue")):
+            continue
+
+        for no, text in _hunk_lines(section):
+            if (no >= 0) and text.startswith("+") and _is_comment_open(text[1:]):
+                return True
+
+    return False
 
 
 def check_diff(diff: str, *, root: str | None = None, rev: str | None = None, contents: dict[str, list[str]] | None = None) -> report:
