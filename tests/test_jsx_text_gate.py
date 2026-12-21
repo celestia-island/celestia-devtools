@@ -367,3 +367,107 @@ class test_the_tag_line_predicate:
     @pytest.mark.parametrize("line", ["const render = (x) =>", "new Map<string, number>", "return (", "value", "<", "a > b", ""])
     def test_non_tag_lines(self, line: str):
         assert not jsx_text_gate.is_jsx_tag_line(line)
+
+
+class test_the_merge_chain_seam:
+    """The wiring, not the scanner: what the merge chain actually calls.
+
+    (seam round 1, S1: the scanner had 30 tests and the CHAIN had zero — a
+    mutation dropping gated.extend or mis-spelling the flag left the whole
+    suite green. These go through pr_gate._gate, pr_gate.jsx_text_gate_problems
+    and pr_gate.split_waivable, the functions the merge gate actually runs.)
+    """
+
+    # The bug shape as a diff body: a // note directly under an opener.
+    BUG_PATCH = (
+        "@@ -10,6 +10,7 @@ export default defineComponent({\n",
+        "   return (\n",
+        "   <div class=\"row\">\n",
+        "+    // shrink-0: once the column is bounded the avatar renders\n",
+        "     <Avatar />\n",
+        "   </div>\n",
+        "   );\n",
+    )
+
+    def test_the_problems_function_reports_with_the_own_category(self):
+        from celestia_devtools.vcs import pr_gate as pr_gate_module
+        from test_pr_gate import _comment_pr, diff_runner
+
+        pr, diff = _comment_pr("".join(self.BUG_PATCH), filename = "src/Roster.tsx")
+        problems = pr_gate_module.jsx_text_gate_problems("o/r", 1, "a" * 40, runner = diff_runner(pr, diff))
+        assert len(problems) == 1
+        assert problems[0].startswith("jsx-text-gate: ")
+        assert "src/Roster.tsx:12" in problems[0]
+
+    def test_a_diff_without_frontend_files_is_a_loud_skip(self, capsys):
+        from celestia_devtools.vcs import pr_gate as pr_gate_module
+        from test_pr_gate import _comment_pr, diff_runner
+
+        pr, diff = _comment_pr("@@ -1 +1,2 @@\n hello\n+world\n", filename = "README.md")
+        problems = pr_gate_module.jsx_text_gate_problems("o/r", 1, "a" * 40, runner = diff_runner(pr, diff))
+        assert problems == []
+        assert "nothing to judge" in capsys.readouterr().out
+
+    def test_resolver_refusals_are_relabelled_to_the_own_category(self, monkeypatch):
+        # (adv round 1, S2): the resolver is the comment gate's and speaks its
+        # category; forwarding verbatim would read a .vue refusal as
+        # comment-gate: and count a THIS-gate waiver as suppressing it.
+        from celestia_devtools.vcs import pr_gate as pr_gate_module
+        from test_pr_gate import _comment_pr, diff_runner
+
+        pr, diff = _comment_pr("@@ -2,4 +2,5 @@\n   <div>\n+      // x\n     <span />\n", filename = "src/Page.vue")
+
+        def fake_resolver(head, *, required, branch, repo_hint):
+            return None, [pr_gate_module.COMMENT_GATE_CATEGORY + ": cannot read the file text -- refusing rather than guessing"]
+
+        monkeypatch.setattr(pr_gate_module, "_comment_gate_root", fake_resolver)
+        problems = pr_gate_module.jsx_text_gate_problems("o/r", 1, "a" * 40, runner = diff_runner(pr, diff))
+        assert len(problems) == 1
+        assert problems[0].startswith("jsx-text-gate: ")
+        assert not problems[0].startswith("comment-gate:")
+
+    def test_the_category_is_never_waivable(self):
+        # (mut round 1, M6 SURVIVED(uncovered) -- this test closes it.)
+        from celestia_devtools.vcs import pr_gate as pr_gate_module
+
+        assert pr_gate_module.split_waivable([pr_gate_module.JSX_TEXT_GATE_CATEGORY + ": x"])[1] == []
+
+    def test_a_malformed_waiver_entry_is_explained_at_record_time(self):
+        # (seam round 1, S1: the waiver parser returned the explanation, but
+        # body_problems never ran it for this gate -- the author stared at the
+        # raw refusal with no mention of the entry they did write.)
+        from celestia_devtools.vcs import pr_gate as pr_gate_module
+
+        _grant, problems = pr_gate_module.jsx_text_waiver("jsx-text-gate-waiver: because")
+        assert _grant is None
+        assert len(problems) == 1
+        assert "jsx-text-gate-waiver" in problems[0]
+
+    def test_the_chain_refuses_then_the_waiver_suppresses(self, capsys):
+        # Full _gate: the bug diff with a bare body must refuse with the jsx
+        # category; the SAME body plus a real waiver entry must pass check
+        # mode with the exemption printed (mut M6 / seam S1 close-outs).
+        from celestia_devtools.vcs import pr_gate as pr_gate_module
+        from test_pr_gate import GOOD_BODY, GOOD_RECORD, _comment_pr, diff_runner
+
+        waiver_line = "\njsx-text-gate-waiver: template-literal prose sample, kept verbatim on purpose\n"
+        pr, diff = _comment_pr("".join(self.BUG_PATCH), filename = "src/Roster.tsx")
+        code = pr_gate_module._gate("o/r", 1, "a" * 40, allow_cjk = False, do_merge = False, runner = diff_runner(pr, diff))
+        assert code == 1
+        first = capsys.readouterr()
+        assert "jsx-text-gate: " in first.err
+
+        pr2, diff2 = _comment_pr("".join(self.BUG_PATCH), filename = "src/Roster.tsx", body = GOOD_BODY + GOOD_RECORD + waiver_line)
+        code = pr_gate_module._gate("o/r", 1, "a" * 40, allow_cjk = False, do_merge = False, runner = diff_runner(pr2, diff2))
+        assert code == 0
+        second = capsys.readouterr()
+        assert "jsx-text-gate-waiver (PR body)" in second.out
+
+    def test_the_break_glass_flag_skips_loudly(self, capsys):
+        from celestia_devtools.vcs import pr_gate as pr_gate_module
+        from test_pr_gate import _comment_pr, diff_runner
+
+        pr, diff = _comment_pr("".join(self.BUG_PATCH), filename = "src/Roster.tsx")
+        code = pr_gate_module._gate("o/r", 1, "a" * 40, allow_cjk = False, do_merge = False, runner = diff_runner(pr, diff), jsx_text_gate = False)
+        assert code == 0
+        assert "SKIPPED by --no-jsx-text-gate" in capsys.readouterr().out
