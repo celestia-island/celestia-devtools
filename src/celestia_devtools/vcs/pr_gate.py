@@ -689,6 +689,15 @@ SNAPSHOT_GATE_CATEGORY = "snapshot-gate"
 #: comment gate's, its exception token is its own, and its refusals are
 #: announced rather than folded into the record check.
 BODY_GATE_CATEGORY = "body-gate"
+#: The SIXTH member of the family: a `//` line inside JSX children or a Vue
+#: template is RENDERED TEXT, not a comment (chest #3237 — a five-line layout
+#: note shipped as every roster row's opening text). Its refusals ride the
+#: same ``gated`` list as its five older siblings, its category is held out of
+#: the waiver split here so `--waiver` cannot reach it (see
+#: :func:`split_waivable`), and its one exception is the PR-body
+#: ``jsx-text-gate-waiver: <reason>`` entry. The scanner is
+#: :mod:`celestia_devtools.lint.jsx_text_gate`.
+JSX_TEXT_GATE_CATEGORY = "jsx-text-gate"
 #: An indented markdown code block. The verify record refuses the same shape for
 #: the same reason: it is a template someone copied, not a decision. The rule is
 #: the RECORD's own: any tab in the lead, or a lead of four or more characters
@@ -868,7 +877,7 @@ def split_waivable(problems: list[str]) -> tuple[list[str], list[str]]:
     for problem in problems:
         # The lockfile gate joins the family R2: its refusals are as structural
         # as the comment gate's, so the signed --waiver file cannot reach them.
-        if (problem.startswith(COMMENT_GATE_CATEGORY) or problem.startswith(BODY_GATE_CATEGORY) or problem.startswith(LOCKFILE_GATE_CATEGORY) or problem.startswith(SNAPSHOT_GATE_CATEGORY)):
+        if (problem.startswith(COMMENT_GATE_CATEGORY) or problem.startswith(BODY_GATE_CATEGORY) or problem.startswith(LOCKFILE_GATE_CATEGORY) or problem.startswith(SNAPSHOT_GATE_CATEGORY) or problem.startswith(JSX_TEXT_GATE_CATEGORY)):
             blocking.append(problem)
         elif _WAIVABLE_C3_RE.match(problem):
             waivable.append(problem)
@@ -1647,6 +1656,70 @@ def body_gate_problems(body: str, *, runner = None) -> list[str]:
         print(f"⏭️  {BODY_GATE_CATEGORY}: {result.skipped}")
 
     return [f"{BODY_GATE_CATEGORY}: {stmt.render()}" for stmt in result.findings] + [f"{BODY_GATE_CATEGORY}: {problem}" for problem in result.problems]
+
+def jsx_text_gate_problems(repo: str, pr: int, head: str, *, branch: str = "", runner = None) -> list[str]:
+    """Rendered-comment lines (``//`` inside JSX children / Vue templates) this
+    PR would add.
+
+    The scan lives in :mod:`celestia_devtools.lint.jsx_text_gate`; this function
+    owns the merge-chain contract — the category prefix that keeps the refusals
+    out of the waiver split, the LOUD skip for a diff with no frontend file, and
+    the checkout hand-off for `.vue` block state (the same lazy root/rev
+    contract the comment gate runs for `.py` text).
+
+    The evidence is the PR's unified diff (``Accept: application/vnd.github.diff``
+    on ``/pulls/<n>``), NOT the per-file patches from ``/files``: a patch list
+    is paginated per FILE and a PR over 300 files is truncated with no marker,
+    which would silently exempt the tail — the same trap the comment gate
+    documents, so the same refusal applies here.
+    """
+    # py-style-ok: no-block-imports: lazy, the same contract as the comment gate.
+    from celestia_devtools.lint import jsx_text_gate
+
+    status, payload, stderr = gh_api(f"repos/{repo}/pulls/{pr}", runner = runner, accept = "application/vnd.github.diff", raw = True)
+
+    if status != 200:
+        return [f"{JSX_TEXT_GATE_CATEGORY}: cannot read the PR diff ({_failure_detail(status, payload, stderr)}) — refusing blind"]
+
+    diff_text = payload.get("_raw") if isinstance(payload, dict) else payload
+
+    if not isinstance(diff_text, str) or not diff_text.strip():
+        return [f"{JSX_TEXT_GATE_CATEGORY}: the PR diff is empty or unreadable — refusing blind"]
+
+    if _DIFF_TRUNCATED_RE.search(diff_text):
+        return [f"{JSX_TEXT_GATE_CATEGORY}: GitHub truncated the PR diff for a large PR — refusing to certify a diff the API cut short; split the PR"]
+
+    paths = _diff_paths(diff_text)
+
+    if not any(path.lower().endswith((".tsx", ".jsx", ".vue")) for path in paths):
+        print(f"⏭️  {JSX_TEXT_GATE_CATEGORY}: no .tsx/.jsx/.vue changes in #{pr} — nothing to judge")
+        return []
+
+    # A `.vue` block state is a WHOLE-FILE fact: without the new-side text an
+    # added `//` line cannot be told from a script's real comment, so the
+    # checkout is REQUIRED when a .vue file is in the diff. A `.tsx`/`.jsx`
+    # judgement is hunk-local (one line of context), so a TS-only PR must not
+    # be blocked by a missing checkout — the same asymmetry as the comment
+    # gate's `.py`/JS split.
+    needs_file_text = any(path.lower().endswith(".vue") for path in paths)
+    root, root_problems = _comment_gate_root(head, required = needs_file_text, branch = branch, repo_hint = repo)
+
+    if root_problems:
+        # A resolver refusal is final, and it is already category-prefixed.
+        return root_problems
+
+    if (root is None) and needs_file_text:
+        return [f"{JSX_TEXT_GATE_CATEGORY}: cannot read the .vue file text this diff needs (no git checkout here, or the PR head {head!r} is empty/unusable) — refusing rather than guessing the template block state"]
+
+    result = jsx_text_gate.check_diff(diff_text, root = root, rev = head)
+
+    if result.skipped:
+        print(f"⏭️  {JSX_TEXT_GATE_CATEGORY}: {result.skipped}")
+
+    for path, line, reason in result.directives:
+        print(f"🔓 {JSX_TEXT_GATE_CATEGORY}-ok ({path}:{line}): {reason}")
+
+    return [f"{JSX_TEXT_GATE_CATEGORY}: {item.render()}" for item in result.findings] + [f"{JSX_TEXT_GATE_CATEGORY}: {problem}" for problem in result.problems]
 
 def _needs_file_text(path: str) -> bool:
     """True when judging ``path`` requires the file's text, not just the hunk.
@@ -2429,6 +2502,15 @@ def snapshot_waiver(body: str) -> tuple[comment_grant | None, list[str]]:
     """
     return _gate_waiver(body, "snapshot-gate-waiver")
 
+def jsx_text_waiver(body: str) -> tuple[comment_grant | None, list[str]]:
+    """Read the PR-body jsx-text-gate exception; ``(grant, problems)``.
+
+    Same contract as :func:`artifact_waiver` — one entry, a real reason, prose
+    only — under a token of its own, so waiving one gate is never a side effect
+    of waiving another.
+    """
+    return _gate_waiver(body, "jsx-text-gate-waiver")
+
 def artifact_waiver(body: str) -> tuple[comment_grant | None, list[str]]:
     """Read the PR-body artifact-gate exception; ``(grant, problems)``.
 
@@ -2450,7 +2532,7 @@ def lockfile_waiver(body: str) -> tuple[comment_grant | None, list[str]]:
     """
     return _gate_waiver(body, "lockfile-gate-waiver")
 
-def _gate(repo: str, pr: int, expect_head: str | None, *, allow_cjk: bool, do_merge: bool, base: str = DEFAULT_BASE, runner = None, waiver: str | Path | None = None, comment_gate: bool = True, artifact_drift: bool = True, body_gate: bool = True, lockfile_gate: bool = True, snapshot_gate: bool = True) -> int:
+def _gate(repo: str, pr: int, expect_head: str | None, *, allow_cjk: bool, do_merge: bool, base: str = DEFAULT_BASE, runner = None, waiver: str | Path | None = None, comment_gate: bool = True, artifact_drift: bool = True, body_gate: bool = True, lockfile_gate: bool = True, snapshot_gate: bool = True, jsx_text_gate: bool = True) -> int:
     status, data, stderr = gh_api(f"repos/{repo}/pulls/{pr}", runner = runner)
 
     if status != 200:
@@ -2619,6 +2701,30 @@ def _gate(repo: str, pr: int, expect_head: str | None, *, allow_cjk: bool, do_me
             print(f"🔓 {SNAPSHOT_GATE_CATEGORY}-waiver declared but the gate was skipped (--no-snapshot-gate)")
         else:
             print(f"⏭️  {SNAPSHOT_GATE_CATEGORY}: SKIPPED by --no-snapshot-gate on #{pr} — no stale-snapshot comparison ran")
+
+    # The JSX/Vue comment-text gate is the SIXTH member of the family, and it
+    # rides the same channel for the same structural reason: `gated` is the
+    # list `split_waivable` never sees, so the signed `--waiver` file cannot
+    # reach a rendered-comment regression either. Its category has its own
+    # clause in `split_waivable` (the callee-side guard), and its one exception
+    # is the PR-body `jsx-text-gate-waiver:` entry.
+    jsx_grant, _jsx_waiver_problems = jsx_text_waiver(data.get("body") or "")
+
+    if jsx_text_gate:
+        payload_head = (data.get("head") or {}).get("sha") or ""
+        payload_branch = (data.get("head") or {}).get("ref") or ""
+        jsx_problems_found = jsx_text_gate_problems(repo, pr, payload_head, branch = payload_branch, runner = runner)
+
+        if jsx_problems_found and (jsx_grant is not None):
+            print(f"🔓 {JSX_TEXT_GATE_CATEGORY}-waiver (PR body): {jsx_grant.entry!r} — reason: {jsx_grant.reason}")
+            print(f"   suppressed {len(jsx_problems_found)} {JSX_TEXT_GATE_CATEGORY} refusal(s); the signed --waiver file never covers this gate")
+        else:
+            gated.extend(jsx_problems_found)
+    else:
+        if jsx_grant is not None:
+            print(f"🔓 {JSX_TEXT_GATE_CATEGORY}-waiver declared but the gate was skipped (--no-jsx-text-gate)")
+        else:
+            print(f"⏭️  {JSX_TEXT_GATE_CATEGORY}: SKIPPED by --no-jsx-text-gate on #{pr} — no JSX/Vue rendered-text scan ran")
 
     problems = [*problems, *gated]
 
@@ -2806,9 +2912,10 @@ def main(argv: list[str] | None = None) -> int:
         sp.add_argument("--no-body-gate", dest = "body_gate", action = "store_false", help = "skip the PR-body prose gate (break-glass: the ONLY supported exception is the PR-body `body-gate-waiver: <reason>` entry, which needs no flag)")
         sp.add_argument("--no-lockfile-gate", dest = "lockfile_gate", action = "store_false", help = "skip the same-day-pin lockfile gate (break-glass: the ONLY supported exception is the PR-body `lockfile-gate-waiver: <reason>` entry, which needs no flag)")
         sp.add_argument("--no-snapshot-gate", dest = "snapshot_gate", action = "store_false", help = "skip the stale-committed-snapshot gate (break-glass: the ONLY supported exception is the PR-body `snapshot-gate-waiver: <reason>` entry, which needs no flag)")
+        sp.add_argument("--no-jsx-text-gate", dest = "jsx_text_gate", action = "store_false", help = "skip the JSX/Vue rendered-comment-text gate (break-glass: the ONLY supported exception is the PR-body `jsx-text-gate-waiver: <reason>` entry, which needs no flag)")
 
     args = parser.parse_args(argv)
-    return _gate(args.repo, args.pr, args.expect_head, allow_cjk = args.allow_cjk, do_merge = args.cmd == "merge", base = args.base, waiver = args.waiver, comment_gate = args.comment_gate, artifact_drift = args.artifact_drift, body_gate = args.body_gate, lockfile_gate = args.lockfile_gate, snapshot_gate = args.snapshot_gate)
+    return _gate(args.repo, args.pr, args.expect_head, allow_cjk = args.allow_cjk, do_merge = args.cmd == "merge", base = args.base, waiver = args.waiver, comment_gate = args.comment_gate, artifact_drift = args.artifact_drift, body_gate = args.body_gate, lockfile_gate = args.lockfile_gate, snapshot_gate = args.snapshot_gate, jsx_text_gate = args.jsx_text_gate)
 
 if __name__ == "__main__":
     raise SystemExit(main())
