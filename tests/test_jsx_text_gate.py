@@ -59,7 +59,7 @@ class test_the_tag_line_shapes:
         assert result.findings[0].shape == "tag-line"
 
     def test_a_note_after_a_blank_line_still_reds(self):
-        # The blank line does not leave the children: the nearest CODE line is
+        # The blank line stays inside the children: the nearest CODE line is
         # still the tag.
         diff = _diff("src/X.tsx", (
             "@@ -4,5 +4,7 @@\n",
@@ -312,7 +312,7 @@ class test_the_vue_pair:
 
 
 class test_the_vue_file_reader:
-    """`_git_show_lines` must refuse, never crash (adv delta S2: an
+    """`_git_show_lines` refuses instead of raising (adv delta S2: an
     undecodable .vue and a NUL-in-path both used to propagate)."""
 
     def test_undecodable_bytes_decode_with_replacement(self, tmp_path):
@@ -500,7 +500,7 @@ class test_the_merge_chain_seam:
     def test_the_gated_list_never_enters_the_waiver_split(self):
         # The STRUCTURAL pin (the comment-gate test's own shape): the real
         # defence is that the gate's refusals ride `gated`, which the split
-        # never sees. A refactor wiring `gated` into the split would defeat
+        # stays outside the split. A refactor wiring `gated` into the split
         # every category clause at once — this is what bites on that.
         import inspect
 
