@@ -46,8 +46,11 @@ def repo_env(tmp_path: Path) -> Path:
     (repo / "src").mkdir()
     (repo / "src" / "main.rs").write_text("fn main() {}\n", encoding = "utf-8")
     subprocess.run(["git", "-C", str(repo), "add", "."], check = True, capture_output = True)
-    # --no-verify: 种子提交绕开全局 commit-msg 钩子（钩子只对被测路径有意义；
-    # apply() 的真实提交**不**绕开——那是对 G6 的集成验证）
+    # --no-verify on the seed commit, and core.hooksPath=/dev/null on the repo:
+    # this fixture detaches the workspace global hooks entirely. The drop
+    # pipeline commits/pushes without --no-verify (engine_drop.py), so the
+    # detachment is what keeps them off the global chain; G6 itself is
+    # verified mechanically by check_description, not by a hook.
     subprocess.run(["git", "-C", str(repo), "commit", "--no-verify", "-m", "✨ Seed the base."], check = True, capture_output = True)
     subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", str(bare)], check = True, capture_output = True)
     subprocess.run(["git", "-C", str(repo), "push", "-u", "origin", "master"], check = True, capture_output = True)

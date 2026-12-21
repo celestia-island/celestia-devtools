@@ -91,7 +91,7 @@ dedicated page are marked 🔗.
 | `string-lit-gate` 🔗 | Fail a Rust source whose runtime string carries a newline the source never wrote (a real newline in a plain string literal, or a trailing space/tab at end of line) |
 | `py-style` 🔗 | Check Python sources against the org's custom layout rules (`check` \| `fix` \| `list-rules`) |
 | `cpp-style` 🔗 | Check C and C++ sources against the org's custom layout rules (`check` \| `list-rules`) |
-| `tool-audit` 🔗 | Report tracked `.sh`/`.ps1` scripts, tracked `.mjs`/`.cjs` files, and tracked non-build `.js` files that have no registered reason in `_ledger/tool-exemptions.md` |
+| `tool-audit` 🔗 | Report tracked `.sh`/`.ps1` scripts, tracked `.mjs`/`.cjs`/`.jsx` files, and tracked non-build `.js` files that have no registered reason in `_ledger/tool-exemptions.md` |
 | `nav-lint` | Gate navigation call sites against poisoned/off-origin targets |
 
 ## TypeScript

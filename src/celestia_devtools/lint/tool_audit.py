@@ -148,9 +148,9 @@ END_MARKER = "<!-- tool-audit:end -->"
 SCRIPT_SUFFIXES = (".sh", ".ps1")
 MODULE_SUFFIXES = (".mjs", ".cjs", ".jsx", ".js")
 # `.jsx` joins the banned set (2026-12-22 ruling): JSX source files are
-# banned outright — family frontends are TypeScript only (`browser frontends
+# banned outright — family frontends are TypeScript only (browser frontends
 # are Vue via `.tsx`; no React), so a tracked `.jsx` is always a violation,
-# never a build output and never registrable.
+# never a build output, and registrable only as `source-pending`.
 BANNED_MODULE_SUFFIXES = (".mjs", ".cjs", ".jsx")
 BASELINE_CLASSIFICATIONS = ("artifact", "source-pending")
 RULE_SCRIPT = "script-source"
@@ -307,7 +307,7 @@ def _validate_table(data: dict, key: str) -> dict:
             raise tool_audit_error("ledger [%s] entry %r has no reason" % (key, entry_key))
 
         if (key == "exempt") and entry_key.lower().endswith(MODULE_SUFFIXES):
-            raise tool_audit_error("ledger [exempt] entry %r names a module file; .mjs/.cjs/.js files are registered in [module_baseline] with a classification, never in [exempt]" % entry_key)
+            raise tool_audit_error("ledger [exempt] entry %r names a module file; .mjs/.cjs/.jsx/.js files are registered in [module_baseline] with a classification, never in [exempt]" % entry_key)
 
     return table
 
@@ -544,7 +544,7 @@ def _record_module(result: report, book: ledger_book, relative: str, repo_name: 
     result.module_files += 1
 
     # NO [exempt_repos] branch here on purpose: a frozen repository keeps its
-    # shell scripts (a maintenance-wave debt) but must not keep .mjs/.cjs, and
+    # shell scripts (a maintenance-wave debt) but must not keep .mjs/.cjs/.jsx, and
     # a blanket per-repository exemption would hide those files from the one
     # list the ruling says must shrink to empty. The baseline is the only way
     # a module file stays tracked, which is what makes its remainder complete.
@@ -594,7 +594,7 @@ def render_baseline(result: report) -> List[str]:
         for entry in banned:
             lines.append("    %s" % entry.path)
     elif not mjs_findings:
-        # An unregistered .mjs/.cjs finding also contradicts the all-clear line.
+        # An unregistered .mjs/.cjs/.jsx finding also contradicts the all-clear line.
         lines.append("  mjs-source 0 — no .mjs/.cjs/.jsx entry remains: the ban is fully enforced")
 
     lines.append("  js-source %d — %d source-pending, %d artifact" % (len(modules), len(pending), len(artifacts)))
@@ -623,7 +623,7 @@ def _render_text(result: report) -> str:
     return "\n".join(lines)
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog = "celestia-devtools tool-audit", description = "Report tracked .sh/.ps1 scripts and tracked .mjs/.cjs/.js module files that have no registered reason in the tool-exemption ledger.")
+    parser = argparse.ArgumentParser(prog = "celestia-devtools tool-audit", description = "Report tracked .sh/.ps1 scripts and tracked .mjs/.cjs/.jsx/.js module files that have no registered reason in the tool-exemption ledger.")
     parser.add_argument("workspace", nargs = "?", default = ".", help = "workspace root holding _ledger/tool-exemptions.md (default: current directory)")
     parser.add_argument("--ledger", default = None, help = "override the ledger path, relative to the current directory (default: <workspace>/_ledger/tool-exemptions.md)")
     parser.add_argument("--json", action = "store_true", help = "emit the machine-readable report on stdout")
@@ -766,7 +766,7 @@ def _selftest_controls(root: Path, failures: List[str], log: selftest_log) -> No
     log.positives.append(".mjs under dist/ red")
 
     if by_path.get("app/dist/m0d.mjs") is None:
-        failures.append("positive control: a .mjs under dist/ was pruned; .mjs/.cjs is never build output")
+        failures.append("positive control: a .mjs under dist/ was pruned; .mjs/.cjs/.jsx is never build output")
 
     log.positives.append("distro/ judged")
 
