@@ -6,7 +6,7 @@ regeneration left 571 files / 6769 tests and ``vue-tsc`` green — the old
 bindings could ship beside a contract that no longer matched them. The design
 fixes three negative controls, and all three are pinned here:
 
-1. **a known positive must pass** — the four real hikari components match;
+1. **a known positive must pass** — the real hikari components match;
 2. **a known negative must red** — a version bump without regeneration is
    reported BY COMPONENT with both versions;
 3. **zero production must fail** — no contract, or a contract with no bindings,
@@ -221,7 +221,7 @@ class test_real_corpus:
     def _bindings_absent_components(self, report) -> list[str]:
         return sorted(f.component for f in report.findings if "bindings absent" in f.render())
 
-    def test_the_four_components_match(self):
+    def test_the_real_components_match(self):
         report = artifact_drift.check_repo(HIKARI)
         missing = self._bindings_absent_components(report)
 
@@ -244,10 +244,27 @@ class test_real_corpus:
         assert {parsed.component: parsed.version for parsed in report.contracts} == {"formula": "0.1.0", "highlight": "0.1.0", "mermaid": "0.1.0", "qr": "0.1.0", "scene3d": "0.1.0"}
 
     def test_a_bumped_contract_reds_against_the_real_bindings(self, tmp_path):
-        """Control two against the real corpus: copy, bump one WIT, expect a named red."""
+        """Control two against the real corpus: copy, bump one WIT, expect a named red.
+
+        The bindings directory is generated-not-committed, so on a fresh
+        checkout it is ABSENT — copying it raises FileNotFoundError, and an
+        empty copy yields no findings ([] != ["qr"]). Control two therefore
+        skips with the build command named, like control one (adv round 1, S1).
+        """
+        bindings = HIKARI / "packages" / "vue" / "src" / "wasm"
+
+        # Match the gate's OWN definition of "bindings absent" — no `*.d.ts`
+        # under the component dir (artifact_drift._absent), not merely a
+        # missing directory. A failed or interrupted jco build leaves the
+        # directory in place but empty, and an is_dir() guard would run this
+        # control into the very [] != ["qr"] symptom it removes (mut round 1,
+        # F1).
+        if not any((bindings / "qr").rglob("*.d.ts")):
+            pytest.skip("hikari wasm bindings not built locally (run packages/wasm/build.py): qr")
+
         copied = tmp_path / "hikari"
         shutil.copytree(HIKARI / "packages" / "wasm", copied / "packages" / "wasm")
-        shutil.copytree(HIKARI / "packages" / "vue" / "src" / "wasm", copied / "packages" / "vue" / "src" / "wasm")
+        shutil.copytree(bindings, copied / "packages" / "vue" / "src" / "wasm")
         wit = copied / "packages" / "wasm" / "qr" / "wit" / "qr.wit"
         wit.write_text(wit.read_text(encoding = "utf-8").replace("@0.1.0;", "@0.2.0;", 1), encoding = "utf-8")
         # Components without locally built bindings report a bindings-absent
