@@ -253,7 +253,13 @@ class test_real_corpus:
         """
         bindings = HIKARI / "packages" / "vue" / "src" / "wasm"
 
-        if not (bindings / "qr").is_dir():
+        # Match the gate's OWN definition of "bindings absent" — no `*.d.ts`
+        # under the component dir (artifact_drift._absent), not merely a
+        # missing directory. A failed or interrupted jco build leaves the
+        # directory in place but empty, and an is_dir() guard would run this
+        # control into the very [] != ["qr"] symptom it removes (mut round 1,
+        # F1).
+        if not any((bindings / "qr").rglob("*.d.ts")):
             pytest.skip("hikari wasm bindings not built locally (run packages/wasm/build.py): qr")
 
         copied = tmp_path / "hikari"
