@@ -56,11 +56,11 @@ def test_all_legal_forms_green(tmp_path: Path) -> None:
          "inner": "workspace:*", "local": "file:../x", "cat": "catalog:"},
         {"typescript": "^*", "sass": "^*", "vite": "^*"}))
     _write(tmp_path, "Cargo.toml", _cargo({
-        "serde": "1", "serde_json": "^1", "axum": "0.8", "kube": "^2",
-        "anyhow": "1", "rsa": "=0.10.0-rc.18", "inner": {"path": "../x"},
-        "gitdep": {"git": "https://example.com/x", "version": "0.1"},
+        "serde": "^1", "serde_json": "^1", "axum": "^0.8", "kube": "^2",
+        "anyhow": "^1", "rsa": "=0.10.0-rc.18", "inner": {"path": "../x"},
+        "gitdep": {"git": "https://example.com/x", "version": "^0.1"},
     }))
-    _write(tmp_path, "packages/web/Cargo.toml", _cargo({"uuid": "1"}))
+    _write(tmp_path, "packages/web/Cargo.toml", _cargo({"uuid": "^1"})),
     _write(tmp_path, "pyproject.toml",
            '[project]\nname = "f"\ndependencies = ["celestia-devtools~=0.14.0", "requests>=2.32.3"]\n')
     rep = depspec.scan(tmp_path)
@@ -113,12 +113,22 @@ def test_cargo_zero_axis_red(tmp_path: Path) -> None:
     assert _codes(rep) == {"cargo_zero_axis"}
 
 
-def test_cargo_two_segment_major_tolerated(tmp_path: Path) -> None:
-    # the wave's S3-cosmetic class: legacy two-segment carets on >=1 lines
+def test_cargo_two_segment_major_red(tmp_path: Path) -> None:
+    # MUT:caret-2seg-red -- 2026-12-21 ruling: two-segment >=1 lines retire;
+    # declare bare major; the gate never lets them through
+    # MUT:caret-2seg-red -- removing the retirement makes this green (the old tolerated form)
     _write(tmp_path, "Cargo.toml", _cargo({"bitflags": "^2.5", "syn": "^3.0"}))
     rep = depspec.scan(tmp_path)
-    assert _codes(rep) == set()
+    assert _codes(rep) == {"cargo_two_segment_major"}
 
+
+def test_cargo_bare_forms_red(tmp_path: Path) -> None:
+    """2026-12-21 ruling: bare synonyms retire; the caret is mandatory.
+    The gate rejects bare forms; only ^ prefixed declarations pass."""
+    _write(tmp_path, "Cargo.toml", _cargo({"serde": "1", "anyhow": "0.55"}))
+    rep = depspec.scan(tmp_path)
+    codes = _codes(rep)
+    assert codes == {"cargo_bare_major", "cargo_bare_zero_minor"}, codes
 
 def test_python_violations_red(tmp_path: Path) -> None:
     _write(tmp_path, "pyproject.toml",
@@ -199,7 +209,12 @@ def test_real_tree_scans_clean(tmp_path: Path) -> None:
     # known residual: packages/components Cargo face missed by the wave
     # inventory — tracked as follow-up until fixed.
     cargo_residuals = [f for f in rep.findings if not f.path.endswith("package.json")]
-    assert all(f.code == "cargo_three_segment_zero" for f in cargo_residuals)
+    # 2026-12-21 ruling: residuals can be bare, two-segment, or three-segment
+    assert all(
+
+        f.code in ("cargo_three_segment_zero", "cargo_two_segment_major", "cargo_bare_major", "cargo_bare_zero_minor")
+        for f in cargo_residuals
+    )
 
 
 def test_npm_zero_zero_wildcards_red(tmp_path: Path) -> None:
@@ -264,7 +279,7 @@ def test_chrono_advisory_rides_along(tmp_path: Path, capsys) -> None:
     while the warning text lands on stderr and, under ``--json``, inside the
     report so a machine consumer can surface it too.
     """
-    _write(tmp_path, "Cargo.toml", _cargo({"chrono": "^0.4", "serde": "1"}))
+    _write(tmp_path, "Cargo.toml", _cargo({"chrono": "^0.4", "serde": "^1"}))
     _write(tmp_path, "src/lib.rs", "use chrono::Utc;\n")
     rep = depspec.scan(tmp_path)
     assert _codes(rep) == set()
