@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """artifact-drift - a WIT contract and its generated bindings must agree.
 
-*Why this exists:* hikari #1485 gave the four wasm components versioned WIT
+*Why this exists:* hikari #1485 gave the four original wasm components versioned WIT
 contracts (``package celestia:hikari-<c>@<major>.<minor>;``). The generated
 bindings under ``packages/vue/src/wasm/<c>/`` carry that version in every
 interface module header. Nothing, however, forces them to move together: the
@@ -104,8 +104,9 @@ _LINE_COMMENT = re.compile(r"//[^\n]*")
 _MODULE_HEADER = re.compile(r"^\s*/\*\*\s*@module\s+Interface\s+.*?\*\*/", re.MULTILINE)
 
 #: jco's import appendix. It is a TRAILING comment on a `export type * as …`
-#: line, not a whole-line comment — measured on all four components of the real
-#: corpus, where this appendix is the barrel's ONLY package-version token
+#: line, not a whole-line comment — measured on every component of the real
+#: corpus (four at the time, five since formula), where this appendix is the
+#: barrel's ONLY package-version token
 #: (`export type * as X from './interfaces/x.js'; // import celestia:hikari-qr/
 #: types@0.1.0`). Matching only whole-line `// import` made the appendix dead
 #: code and let a stale barrel pass (round 4 of this PR).
@@ -304,8 +305,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if not result.ok:
         # Name what was scanned as well as what failed: a run that examined zero
-        # components must not read like a run that examined four and found
-        # something. `--component` narrows the scan, so the count is not always 4.
+        # components must not read like a run that examined the whole corpus and
+        # found something. `--component` narrows the scan, so the count is
+        # whatever the caller asked for.
         print(f"ARTIFACT-DRIFT REFUSED — {len(result.findings)} finding(s), {len(result.problems)} problem(s) across {len(result.contracts)} component(s)", file = sys.stderr)
         return EXIT_FINDINGS
 
