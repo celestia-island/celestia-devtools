@@ -263,7 +263,7 @@ def classify_cargo(name: str, spec: str, registered: bool) -> tuple[str | None, 
     if registered and _is_exact_pin(s, "cargo"):
         return None, ""
     if s in ("*", "", "^*"):
-        return ("cargo_bare_star", "bare/'^*' has no axis; declare a real line")
+        return ("cargo_bare_star", "bare/^* has no axis; declare a real line")
     if s == "^0.*":
         return ("cargo_caret_star_zero", "^0.* is banned; declare '0.<minor>'")
     if s.startswith("~"):
@@ -272,31 +272,34 @@ def classify_cargo(name: str, spec: str, registered: bool) -> tuple[str | None, 
     # exactly N.0.0. All banned unless prerelease-tagged or registered.
     if s.startswith("=") and not _is_prerelease(s):
         return ("cargo_exact_pin", "non-prerelease exact pins are banned; declare a single-segment line")
-    m = re.match(r"^(?:\^)?(\d+)(?:\.(\d+))?(?:\.(\d+))?$", s)
+    # 2026-12-21 ruling: the caret is MANDATORY on Cargo reqs and the form is
+    # two-segment ("^<major>" / "^0.<minor>"). Bare synonyms ("1", "0.55"),
+    # three-segment lines and >=1 two-segment floors are all retired.
+    m = re.match(r"^(\^)?(\d+)(?:\.(\d+))?(?:\.(\d+))?$", s)
     if m:
-        major = int(m.group(1))
-        minor = m.group(2)
-        patch = m.group(3)
+        caret = m.group(1) is not None
+        major = int(m.group(2))
+        minor = m.group(3)
+        patch = m.group(4)
         if major == 0:
             if minor is None:
-                # "=0" or "0" — degenerate, floats the whole 0.x axis
                 return ("cargo_zero_axis", "single '0' floats the whole 0.x axis; declare '0.<minor>'")
             if patch is not None:
                 return ("cargo_three_segment_zero", "0.x.y is three-segment; declare '0.<minor>'")
+            if not caret:
+                return ("cargo_bare_zero_minor", "bare '0.<minor>' is retired; declare '^0.<minor>'")
             return None, ""
-        if minor is None:
-            return None, ""  # "N" / "^N": the canonical form ("=N" is an exact pin, banned above)
-        # two-segment on a ≥1 line: legal-but-noncanonical was normalized in
-        # the wave; the ruling's ban list does not name it. Tolerate (the
-        # family ships plenty of these), per the wave's S3-cosmetic class.
         if patch is not None:
             return ("cargo_three_segment", "x.y.z is three-segment; declare a single-segment line")
+        if minor is not None:
+            return ("cargo_two_segment_major", "two-segment is retired; declare '^<major>'")
+        if not caret:
+            return ("cargo_bare_major", "bare '<major>' is retired; declare '^<major>'")
         return None, ""
     # reqs starting with >= / > etc: not named by the ban list
     if s.startswith((">=", ">", "<", "<=")):
         return None, ""  # owner-registered floor class (integration#107 precedent)
     return ("cargo_unrecognized", "specifier outside the two-form grammar")
-
 
 def classify_python(name: str, spec: str) -> tuple[str | None, str]:
     s = spec.strip()
