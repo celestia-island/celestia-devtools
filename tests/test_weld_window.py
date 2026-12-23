@@ -167,7 +167,7 @@ def test_the_shipped_table_welds_the_ruling_and_laggard_repos():
     # window. fuuka's dated row left with its migration (fuuka#36) and was
     # re-added for the 2026-12-23 plana 0.16 wave: its plana-infra-services
     # declaration cannot resolve to the published 0.15 line, so without the
-    # row that finding is a violation, never an info line.
+    # row that finding is a violation, never an info line (MUT:weld-row-dropped).
     assert set(fv.WELD_WINDOW) == {
         "celestia-island/arona",
         "celestia-island/shittim-chest",
@@ -176,8 +176,9 @@ def test_the_shipped_table_welds_the_ruling_and_laggard_repos():
         "celestia-island/entelecheia",
         # 2026-12-15 kirino 0.14 wave, second tier: e.celestia.world has no plana
         # debt, only an older kirino line, so it never welds plana (the assertion
-        # below catches a smuggled plana token); 0721/ayane gained plana on
-        # 2026-12-23 and are judged by the plana_welded branch.
+        # below catches a smuggled plana token, MUT:weld-token-smuggled);
+        # 0721/ayane gained plana on 2026-12-23 and are judged by the
+        # plana_welded branch.
         "langyo/0721",
         "celestia-island/ayane",
         "celestia-island/e.celestia.world",
