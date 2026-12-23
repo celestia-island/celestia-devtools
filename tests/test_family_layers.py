@@ -29,7 +29,7 @@ def test_bundled_table_is_pinned():
         "celestia-island/e.celestia.world": {**weld, "reason": "kirino 0.14 wave second tier (declares ^0.9)", "lines": ("kirino",)},
         # 2026-12-23 plana 0.16 wave second tier: older plana lines welded.
         "langyo/0721": {**weld, "reason": "kirino 0.14 wave second tier (declares ^0.12); plana 0.16 wave second tier (declares ^0.11 / ^0.3)", "lines": ("kirino", "plana")},
-        "celestia-island/ayane": {**weld, "reason": "kirino 0.14 wave second tier (declares ^0.12); plana 0.16 wave second tier (declares ^0.11 / ^0.3)", "lines": ("kirino", "plana")},
+        "celestia-island/ayane": {**weld, "reason": "kirino 0.14 wave second tier (declares ^0.12); plana 0.16 wave second tier (declares ^0.11 / ^0.3 / ^0.8)", "lines": ("kirino", "plana")},
         "celestia-island/fuuka": {**weld, "reason": "plana 0.16 wave second tier (declares ^0.10)", "lines": ("plana",)},
         "celestia-island/malkuth": {**weld, "reason": "plana 0.16 wave second tier (declares ^0.11)", "lines": ("plana",)},
         "langyo/easy-hydro-erp": {**weld, "reason": "plana 0.16 wave second tier (declares ^0.3)", "lines": ("plana",)},

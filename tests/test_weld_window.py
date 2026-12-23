@@ -164,7 +164,8 @@ def test_the_shipped_table_welds_the_ruling_and_laggard_repos():
     # Three repos carry the 2026-11-07 ruling; evernight was added by the
     # 2026-11-17 0.7-wave sweep; entelecheia was added when the table moved
     # to kirino 0.13 / plana 0.10 and its four plana declarations needed the
-    # window. fuuka's dated row left with its migration (fuuka#36).
+    # window. fuuka's dated row left with its migration (fuuka#36) and was
+    # re-added for the 2026-12-23 plana 0.16 wave (older plana lines).
     assert set(fv.WELD_WINDOW) == {
         "celestia-island/arona",
         "celestia-island/shittim-chest",
@@ -172,7 +173,8 @@ def test_the_shipped_table_welds_the_ruling_and_laggard_repos():
         "celestia-island/evernight",
         "celestia-island/entelecheia",
         # 2026-12-15 kirino 0.14 wave, second tier: e.celestia.world has no plana
-        # debt, only an older kirino line, so they weld kirino alone.
+        # debt, only an older kirino line, so it welds kirino alone (0721/ayane
+        # also gain plana on 2026-12-23).
         "langyo/0721",
         "celestia-island/ayane",
         "celestia-island/e.celestia.world",
