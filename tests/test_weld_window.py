@@ -165,7 +165,9 @@ def test_the_shipped_table_welds_the_ruling_and_laggard_repos():
     # 2026-11-17 0.7-wave sweep; entelecheia was added when the table moved
     # to kirino 0.13 / plana 0.10 and its four plana declarations needed the
     # window. fuuka's dated row left with its migration (fuuka#36) and was
-    # re-added for the 2026-12-23 plana 0.16 wave (older plana lines).
+    # re-added for the 2026-12-23 plana 0.16 wave: its plana-infra-services
+    # declaration cannot resolve to the published 0.15 line, so without the
+    # row that finding is a violation, never an info line.
     assert set(fv.WELD_WINDOW) == {
         "celestia-island/arona",
         "celestia-island/shittim-chest",
@@ -173,8 +175,9 @@ def test_the_shipped_table_welds_the_ruling_and_laggard_repos():
         "celestia-island/evernight",
         "celestia-island/entelecheia",
         # 2026-12-15 kirino 0.14 wave, second tier: e.celestia.world has no plana
-        # debt, only an older kirino line, so it welds kirino alone (0721/ayane
-        # also gain plana on 2026-12-23).
+        # debt, only an older kirino line, so it never welds plana (the assertion
+        # below catches a smuggled plana token); 0721/ayane gained plana on
+        # 2026-12-23 and are judged by the plana_welded branch.
         "langyo/0721",
         "celestia-island/ayane",
         "celestia-island/e.celestia.world",
