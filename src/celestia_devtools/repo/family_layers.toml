@@ -15,8 +15,8 @@
 # `[rust_layers.<family>]` table): a member deliberately parked on the previous
 # line must be listed there, otherwise the family's `line` is applied to it and
 # the gate reports a "different primitive" that does not exist.
-updated_at = "2026-12-17"
-source = "plana/.github/workflows/publish.yml + crates.io sparse index (index.crates.io); npm dist-tags from registry.npmjs.org (all rows re-read 2026-12-17)"
+updated_at = "2026-12-23"
+source = "plana/.github/workflows/publish.yml + crates.io sparse index (index.crates.io); npm dist-tags from registry.npmjs.org (all rows re-read 2026-12-23)"
 
 [plana_published]
 # member = published minor line (crates.io). A member that is not listed here
@@ -47,36 +47,44 @@ source = "plana/.github/workflows/publish.yml + crates.io sparse index (index.cr
 # bootloader 0.8 → 0.9, infra-services 0.9 → 0.10. plana-config stays on its
 # own 0.9 line (0.9.3). Each row below is the crate's crates.io max non-yanked
 # stable minor, re-read from index.crates.io.
-plana = "0.11"
-plana-rpc-client = "0.3"
-plana-rpc-server = "0.3"
-plana-celestia-types = "0.7"
-plana-tauri = "0.2"
+# 2026-12-23 full re-sweep (the 0.16 wave, released 2026-12-23): the umbrella
+# and the platform line moved 0.11 → 0.16 (0.16.0); plana-bootloader 0.9 →
+# 0.14, plana-infra-services 0.10 → 0.15, plana-state-sync 0.10 → 0.15,
+# plana-celestia-types 0.7 → 0.12, plana-rpc-client / plana-rpc-server 0.3 →
+# 0.7, plana-tauri 0.2 → 0.6, plana-dispatch-client 0.4 → 0.8.
+# plana-config stays on its own 0.9 line (0.9.3) and plana-identity-relay on
+# 0.11 (0.11.0). Each row below is the crate's crates.io max non-yanked
+# stable minor, re-read from index.crates.io.
+plana = "0.16"
+plana-rpc-client = "0.7"
+plana-rpc-server = "0.7"
+plana-celestia-types = "0.12"
+plana-tauri = "0.6"
 plana-config = "0.9"
-plana-build-info = "0.11"
-plana-infra-utils = "0.11"
-plana-llm-provider = "0.11"
-plana-billing = "0.11"
-plana-dispatch-client = "0.4"
-plana-core = "0.11"
-plana-text = "0.11"
-plana-macros = "0.11"
-plana-domain-agent = "0.11"
-plana-state-sync = "0.10"
-plana-domain-skills-permissions = "0.11"
-plana-prompt = "0.11"
-plana-domain-skills = "0.11"
-plana-bootloader = "0.9"
-plana-infra-services = "0.10"
-plana-custom-agent = "0.11"
-plana-timeline = "0.11"
-plana-dev-server = "0.11"
-plana-sibling = "0.11"
+plana-build-info = "0.16"
+plana-infra-utils = "0.16"
+plana-llm-provider = "0.16"
+plana-billing = "0.16"
+plana-dispatch-client = "0.8"
+plana-core = "0.16"
+plana-text = "0.16"
+plana-macros = "0.16"
+plana-domain-agent = "0.16"
+plana-state-sync = "0.15"
+plana-domain-skills-permissions = "0.16"
+plana-prompt = "0.16"
+plana-domain-skills = "0.16"
+plana-bootloader = "0.14"
+plana-infra-services = "0.15"
+plana-custom-agent = "0.16"
+plana-timeline = "0.16"
+plana-dev-server = "0.16"
+plana-sibling = "0.16"
 plana-identity-relay = "0.11"
-plana-error-landing = "0.11"
-plana-i18n = "0.11"
-plana-content-loader = "0.11"
-plana-provider-catalog = "0.11"
+plana-error-landing = "0.16"
+plana-i18n = "0.16"
+plana-content-loader = "0.16"
+plana-provider-catalog = "0.16"
 # Dead coordinates are not rows: plana_res / plana-jsonrpc / plana-protocol-core
 # / plana-archive no longer exist as packages.
 
@@ -101,8 +109,8 @@ why = "auth primitives: JWT/RBAC/sessions (Layer 0)"
 crates = { kirino-session = "0.11", kirino-config = "0.10", kirino-envelope = "0.10", kirino-crypto = "0.4" }
 
 [rust_layers.plana]
-# Umbrella line: 0.10 → 0.11 with the 2026-12-16 wave (see [plana_published]).
-line = "0.11"
+# Umbrella line: 0.11 → 0.16 with the 2026-12-23 wave (see [plana_published]).
+line = "0.16"
 why = "platform: JSON-RPC, RPC server/client, shared types (Layer 1)"
 
 [rust_layers.hikari]
@@ -111,19 +119,19 @@ why = "UI components, Rust track (Layer 2); the whole hikari crates workspace (u
 
 [npm_layers."@celestia-island/hikari"]
 line = "0.55"
-why = "UI component library (Layer 2); npm dist-tag 0.55.564 (re-read 2026-12-17)"
+why = "UI component library (Layer 2); npm dist-tag 0.55.603 (re-read 2026-12-23)"
 
 [npm_layers."@celestia-island/kirino"]
 line = "0.14"
-why = "auth bindings (Layer 0, npm track); npm dist-tag 0.14.0 (re-read 2026-12-17; moved with the kirino 0.14 wave)"
+why = "auth bindings (Layer 0, npm track); npm dist-tag 0.14.0 (re-read 2026-12-23; moved with the kirino 0.14 wave)"
 
 [npm_layers."@celestia-island/plana-types"]
-line = "0.1"
-why = "shared protocol types (Layer 1, npm track); npm dist-tag 0.1.21 (re-read 2026-12-17)"
+line = "0.3"
+why = "shared protocol types (Layer 1, npm track); npm dist-tag 0.3.0 (re-read 2026-12-23)"
 
 [npm_layers."@celestia-island/plana-rpc-client"]
 line = "0.2"
-why = "RPC client (Layer 1, npm track); npm dist-tag 0.2.0 (re-read 2026-12-17)"
+why = "RPC client (Layer 1, npm track); npm dist-tag 0.2.0 (re-read 2026-12-23)"
 
 [weld_window]
 # Dated exemptions for the family gate (2026-11-07 ruling: "weld" the known
@@ -165,6 +173,12 @@ why = "RPC client (Layer 1, npm track); npm dist-tag 0.2.0 (re-read 2026-12-17)"
 # tracked as the W4 consumer-baseline item.
 "celestia-island/evernight" = { until = "external-beta", reason = "evernight#513 moved root/celestia-types/build_info to 0.7; gateway plana03 ^0.3 remains until plana-rpc-server publishes on that line", lines = ["plana", "kirino-config", "kirino-session"] }
 # kirino 0.14 wave second tier — no prior weld, kirino only:
-"langyo/0721" = { until = "external-beta", reason = "kirino 0.14 wave second tier (declares ^0.12)", lines = ["kirino"] }
-"celestia-island/ayane" = { until = "external-beta", reason = "kirino 0.14 wave second tier (declares ^0.12)", lines = ["kirino"] }
 "celestia-island/e.celestia.world" = { until = "external-beta", reason = "kirino 0.14 wave second tier (declares ^0.9)", lines = ["kirino"] }
+# 2026-12-23 (plana 0.16 wave): the baseline moved to 0.16 and these repos
+# still declare older plana lines; welding keeps the gate pointed at the
+# repos that can move now (the same shape the plana 0.10 welds use above).
+"langyo/0721" = { until = "external-beta", reason = "kirino 0.14 wave second tier (declares ^0.12); plana 0.16 wave second tier (declares ^0.11 / ^0.3)", lines = ["kirino", "plana"] }
+"celestia-island/ayane" = { until = "external-beta", reason = "kirino 0.14 wave second tier (declares ^0.12); plana 0.16 wave second tier (declares ^0.11 / ^0.3 / ^0.8)", lines = ["kirino", "plana"] }
+"celestia-island/fuuka" = { until = "external-beta", reason = "plana 0.16 wave second tier (declares ^0.10)", lines = ["plana"] }
+"celestia-island/malkuth" = { until = "external-beta", reason = "plana 0.16 wave second tier (declares ^0.11)", lines = ["plana"] }
+"langyo/easy-hydro-erp" = { until = "external-beta", reason = "plana 0.16 wave second tier (declares ^0.3)", lines = ["plana"] }
