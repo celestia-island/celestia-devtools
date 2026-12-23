@@ -164,18 +164,28 @@ def test_the_shipped_table_welds_the_ruling_and_laggard_repos():
     # Three repos carry the 2026-11-07 ruling; evernight was added by the
     # 2026-11-17 0.7-wave sweep; entelecheia was added when the table moved
     # to kirino 0.13 / plana 0.10 and its four plana declarations needed the
-    # window. fuuka's dated row left with its migration (fuuka#36).
+    # window. fuuka's dated row left with its migration (fuuka#36) and was
+    # re-added for the 2026-12-23 plana 0.16 wave: its plana-infra-services
+    # declaration cannot resolve to the published 0.15 line, so without the
+    # row that finding is a violation, never an info line (MUT:weld-row-dropped).
     assert set(fv.WELD_WINDOW) == {
         "celestia-island/arona",
         "celestia-island/shittim-chest",
         "celestia-island/celestia-erp",
         "celestia-island/evernight",
         "celestia-island/entelecheia",
-        # 2026-12-15 kirino 0.14 wave, second tier: these three have no plana
-        # debt, only an older kirino line, so they weld kirino alone.
+        # 2026-12-15 kirino 0.14 wave, second tier: e.celestia.world has no plana
+        # debt, only an older kirino line, so it never welds plana (the assertion
+        # below catches a smuggled plana token, MUT:weld-token-smuggled);
+        # 0721/ayane gained plana on 2026-12-23 and are judged by the
+        # plana_welded branch.
         "langyo/0721",
         "celestia-island/ayane",
         "celestia-island/e.celestia.world",
+        # 2026-12-23 plana 0.16 wave, second tier: older plana lines.
+        "celestia-island/fuuka",
+        "celestia-island/malkuth",
+        "langyo/easy-hydro-erp",
     }
 
     plana_welded = {
@@ -184,6 +194,12 @@ def test_the_shipped_table_welds_the_ruling_and_laggard_repos():
         "celestia-island/celestia-erp",
         "celestia-island/evernight",
         "celestia-island/entelecheia",
+        # 2026-12-23 plana 0.16 wave second tier.
+        "langyo/0721",
+        "celestia-island/ayane",
+        "celestia-island/fuuka",
+        "celestia-island/malkuth",
+        "langyo/easy-hydro-erp",
     }
     kirino_only = set(fv.WELD_WINDOW) - plana_welded
 
@@ -212,8 +228,6 @@ def test_the_shipped_table_welds_the_ruling_and_laggard_repos():
         assert "kirino" not in fv.WELD_WINDOW[repo]["lines"], repo
 
     assert kirino_only == {
-        "langyo/0721",
-        "celestia-island/ayane",
         "celestia-island/e.celestia.world",
     }
     for repo in kirino_only:
