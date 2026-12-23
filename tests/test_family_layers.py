@@ -16,7 +16,7 @@ def test_bundled_table_is_pinned():
     assert dict((name, line) for name, line, _why in layers["rust_layers"]) == {"kirino": (0, 14, 0), "plana": (0, 16, 0), "hikari": (0, 6, 0)}
     assert layers["rust_overrides"] == {"kirino_config": ("kirino", (0, 10, 0), layers["rust_overrides"]["kirino_config"][2]), "kirino_crypto": ("kirino", (0, 4, 0), layers["rust_overrides"]["kirino_crypto"][2]), "kirino_envelope": ("kirino", (0, 10, 0), layers["rust_overrides"]["kirino_envelope"][2]), "kirino_session": ("kirino", (0, 11, 0), layers["rust_overrides"]["kirino_session"][2])}
     assert load_family_layers()["rust_overrides"]["kirino_session"][:2] == ("kirino", (0, 11, 0))
-    assert dict((name, line) for name, line, _why in layers["npm_layers"]) == {"@celestia-island/hikari": (0, 55, 0), "@celestia-island/kirino": (0, 14, 0), "@celestia-island/plana-types": (0, 1, 0), "@celestia-island/plana-rpc-client": (0, 2, 0)}
+    assert dict((name, line) for name, line, _why in layers["npm_layers"]) == {"@celestia-island/hikari": (0, 55, 0), "@celestia-island/kirino": (0, 14, 0), "@celestia-island/plana-types": (0, 3, 0), "@celestia-island/plana-rpc-client": (0, 2, 0)}
     weld = {"until": "external-beta", "reason": "plana 0.1 weld ruling 2026-11-07", "lines": ("plana", "kirino_session")}
     assert layers["weld_window"] == {
         "celestia-island/arona": weld,
@@ -26,9 +26,13 @@ def test_bundled_table_is_pinned():
         "celestia-island/evernight": {**weld, "reason": "evernight#513 moved root/celestia-types/build_info to 0.7; gateway plana03 ^0.3 remains until plana-rpc-server publishes on that line", "lines": ("plana", "kirino_config", "kirino_session")},
         "celestia-island/entelecheia": {**weld, "reason": "plana 0.10 weld: four declarations still on the 0.8/0.9 wave; kirino 0.14 wave second tier (declares ^0.13)", "lines": ("plana", "kirino")},
         # Third tier: no plana debt, only an older kirino line.
-        "langyo/0721": {**weld, "reason": "kirino 0.14 wave second tier (declares ^0.12)", "lines": ("kirino",)},
-        "celestia-island/ayane": {**weld, "reason": "kirino 0.14 wave second tier (declares ^0.12)", "lines": ("kirino",)},
         "celestia-island/e.celestia.world": {**weld, "reason": "kirino 0.14 wave second tier (declares ^0.9)", "lines": ("kirino",)},
+        # 2026-12-23 plana 0.16 wave second tier: older plana lines welded.
+        "langyo/0721": {**weld, "reason": "kirino 0.14 wave second tier (declares ^0.12); plana 0.16 wave second tier (declares ^0.11 / ^0.3)", "lines": ("kirino", "plana")},
+        "celestia-island/ayane": {**weld, "reason": "kirino 0.14 wave second tier (declares ^0.12); plana 0.16 wave second tier (declares ^0.11 / ^0.3)", "lines": ("kirino", "plana")},
+        "celestia-island/fuuka": {**weld, "reason": "plana 0.16 wave second tier (declares ^0.10)", "lines": ("plana",)},
+        "celestia-island/malkuth": {**weld, "reason": "plana 0.16 wave second tier (declares ^0.11)", "lines": ("plana",)},
+        "langyo/easy-hydro-erp": {**weld, "reason": "plana 0.16 wave second tier (declares ^0.3)", "lines": ("plana",)},
     }
 
 def test_module_constants_come_from_the_data_file():
