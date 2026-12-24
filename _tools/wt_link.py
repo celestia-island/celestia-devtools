@@ -64,10 +64,15 @@ Modes
                       warns (DANGLING-DEP-LINK; ``--strict`` refuses), and a
                       link that really resolves under a worktree root is
                       WRITTEN-THROUGH-LINK, likewise a warning that
-                      ``--strict`` upgrades. Only ``verify`` reports these:
+                      ``--strict`` upgrades. A raw-target scan of every MAIN
+                      package-level node_modules link (farm_check's depth /
+                      prune walk) catches the live write-through whose
+                      realpath folds through the worktree's node_modules link
+                      back into the main store: WRITTEN-THROUGH-DEEP, likewise
+                      a warning that ``--strict`` upgrades. Only ``verify`` reports these:
                       wt_new's creation step and a manual call; ``sweep`` and
                       the post-checkout hook link caches and never verify.
-  selftest            offline assertions on a throwaway fixture (346; the
+  selftest            offline assertions on a throwaway fixture (352; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
@@ -1058,6 +1063,142 @@ def _dep_link_entries(source: str) -> list[str]:
     return entries
 
 
+# ------------------------------------------- deep farm scan (L14665, 2026-12-24)
+#: Walk bounds copied from celestia-devtools `lint/farm_check.py` (the authority
+#: for the main-checkout farm scan): a node_modules four levels below the repo
+#: root is judged, one at five is not; these directories are repository
+#: structure or build output, never a workspace farm source.
+DEEP_MAX_TREE_DEPTH = 4
+DEEP_PRUNE_DIRS = {
+    ".git", "_worktree", "target", "dist", "build", "vendor", ".venv",
+    "__pycache__", ".pnpm-store", ".turbo", ".next", "coverage",
+}
+
+
+def _deep_node_modules_dirs(main: str) -> list[str]:
+    """The node_modules directories of MAIN within farm_check's walk bounds.
+
+    Never follows a symlink and never descends into a node_modules (the farm
+    is not repository structure); ``DEEP_PRUNE_DIRS`` drops the build and
+    vendor trees that can hold a node_modules no tool in the farm reads.
+    """
+    found: list[str] = []
+
+    def walk(directory: str, depth: int) -> None:
+        try:
+            names = sorted(os.listdir(directory))
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            print(f"[wt-link] WARN cannot list {directory}: {exc}", file=sys.stderr)
+            return
+        for name in names:
+            path = os.path.join(directory, name)
+            if os.path.islink(path) or not os.path.isdir(path):
+                continue
+            if name == "node_modules":
+                found.append(path)
+                continue
+            if name in DEEP_PRUNE_DIRS or depth >= DEEP_MAX_TREE_DEPTH:
+                continue
+            walk(path, depth + 1)
+
+    if not os.path.isdir(main):
+        return found
+    walk(main, 0)
+    return sorted(found)
+
+
+def _deep_package_links(node_modules: str) -> list[str]:
+    """Symlinks in the package-level slots of one node_modules (farm_check's
+    ``_package_links``): top level, ``@scope/*`` one level, and ``.bin/*``.
+    The ``.pnpm`` store is never descended (it is the farm, not a source)."""
+    links: list[str] = []
+
+    def links_in(directory: str) -> None:
+        try:
+            names = sorted(os.listdir(directory))
+        except (FileNotFoundError, NotADirectoryError):
+            return
+        except OSError as exc:
+            print(f"[wt-link] WARN cannot list {directory}: {exc}", file=sys.stderr)
+            return
+        for name in names:
+            full = os.path.join(directory, name)
+            if os.path.islink(full):
+                links.append(full)
+
+    try:
+        names = sorted(os.listdir(node_modules))
+    except FileNotFoundError:
+        return links
+    except OSError as exc:
+        print(f"[wt-link] WARN cannot list {node_modules}: {exc}", file=sys.stderr)
+        return links
+    for name in names:
+        full = os.path.join(node_modules, name)
+        if os.path.islink(full):
+            links.append(full)
+        elif name.startswith("@") and os.path.isdir(full):
+            links_in(full)
+    links_in(os.path.join(node_modules, ".bin"))
+    return links
+
+
+def _mentions_worktree_component(path: str, main: str) -> bool:
+    """True when ``path`` has a ``_worktree`` component below the workspace root.
+
+    The workspace root is MAIN's parent (``.../_worktree/<repo>/<slug>`` is
+    the layout the check exists for). Judging the path relative to it keeps a
+    sandbox that itself lives under a ``_worktree`` directory (the selftest
+    fixture) from painting MAIN's own store as a worktree target.
+    """
+    workspace = os.path.dirname(os.path.normpath(main))
+    try:
+        rel = os.path.relpath(os.path.normpath(path), workspace)
+    except (TypeError, ValueError):
+        rel = os.path.normpath(path)
+    return "_worktree" in rel.split(os.sep)
+
+
+def check_main_deep_links(main: str) -> list[str]:
+    """The MAIN checkout's package-level links whose target names a
+    ``_worktree`` path (2026-12-24, L14665).
+
+    ``check_main_dep_links`` judges the same slots by the link's realpath, and a
+    live write-through resolves THROUGH the worktree's own ``node_modules``
+    symlink back into the main store: realpath contains no ``_worktree``
+    component, so the shallow check is silent until the worktree is removed
+    and the link is a dead farm. Here the symlink's RAW target decides: a
+    relative target is folded against the link's directory and a target (or
+    its resolved path) with a ``_worktree`` component is a hit. This reports
+    the accident while the worktree still exists, and the culprit path
+    travels in the line. A warning by default (``--strict`` refuses), like
+    CROSS-TREE-LINK and WRITTEN-THROUGH-LINK: a registered sibling-link
+    session may point the farm at a worktree on purpose.
+
+    The walk is farm_check's (depth <= 4, prune dirs, no symlink follow, no
+    descent into node_modules / ``.pnpm``); its hoisted
+    ``.pnpm/node_modules`` residue is deliberately not read (farm_check
+    records it as advisory residue only: on healthy farms it holds hundreds of
+    dangling orphans).
+    """
+    found: list[str] = []
+    for node_modules in _deep_node_modules_dirs(main):
+        for link in _deep_package_links(node_modules):
+            try:
+                target = os.readlink(link)
+            except OSError:
+                continue
+            raw = os.path.normpath(os.path.join(os.path.dirname(link), target))
+            real = os.path.realpath(link)
+            if not (_mentions_worktree_component(raw, main)
+                    or _mentions_worktree_component(real, main)):
+                continue
+            found.append(f"{os.path.relpath(link, main)} -> {target}")
+    return found
+
+
 def check_main_dep_links(main: str) -> tuple[list[tuple[str, str]], list[str], list[str]]:
     """The MAIN checkout's own dependency links (2026-12-12).
 
@@ -1102,6 +1243,10 @@ def check_main_dep_links(main: str) -> tuple[list[tuple[str, str]], list[str], l
       invisible here.
     - Under ``@scope/*`` exactly one level is read (the packages), not
       deeper directories a scope may hold.
+    - A LIVE write-through whose realpath folds through the worktree's own
+      ``node_modules`` link back into the main store is invisible here;
+      ``check_main_deep_links`` reads the raw target and reports it while the
+      worktree still exists (WRITTEN-THROUGH-DEEP).
     """
     dead: list[tuple[str, str]] = []
     partial: list[str] = []
@@ -1741,9 +1886,10 @@ def check_installed_versions(worktree: str) -> list[str]:
 def cmd_verify(path: str, strict: bool = False) -> int:
     """Strict entrypoint for wt_new.py / doctors: never pretends success.
 
-    ``strict`` upgrades four warnings to refusals: VERSION-DRIFT,
-    CROSS-TREE-LINK, a live farm's stale DANGLING-DEP-LINK lines and
-    WRITTEN-THROUGH-LINK, SHIM-INTEGRITY. The default is a warning on purpose: a branch that
+    ``strict`` upgrades the warning classes to refusals: VERSION-DRIFT,
+    CROSS-TREE-LINK, a live farm's stale DANGLING-DEP-LINK lines,
+    WRITTEN-THROUGH-LINK, WRITTEN-THROUGH-DEEP, SHIM-INTEGRITY. The default
+    is a warning on purpose: a branch that
     bumps a family package and has not been re-installed yet is a LEGITIMATE
     intermediate state, and refusing it would make every bump PR fail its own
     worktree check. The warning still exists because the same state, left
@@ -1781,6 +1927,7 @@ def cmd_verify(path: str, strict: bool = False) -> int:
               f"farm was re-installed since this worktree was linked; "
               f"node_modules may not match the recorded lockfiles", file=sys.stderr)
     dead, partial, written_through = check_main_dep_links(main)
+    deep_written = check_main_deep_links(main)
     shims = shim_integrity(main)
     for _source, d in dead:
         # a refusal for every worktree that links to this farm
@@ -1817,6 +1964,16 @@ def cmd_verify(path: str, strict: bool = False) -> int:
               f"removing that worktree leaves this link dangling. Repair in "
               f"the MAIN checkout, by whoever holds this repo's claim: "
               f"CI=true pnpm install --frozen-lockfile", file=sys.stderr)
+    for d in deep_written:
+        # warning by default; ``--strict`` upgrades it to a refusal
+        print(f"[wt-link] WRITTEN-THROUGH-DEEP {main}: {d} — a node_modules "
+              f"link in the MAIN checkout names a _worktree path in its raw "
+              f"target: the farm was written through from a worktree, and its "
+              f"own node_modules link can make realpath fold back to the main "
+              f"store, so only the raw target reveals it; removing that "
+              f"worktree leaves this link dangling. Repair in the MAIN "
+              f"checkout, by whoever holds this repo's claim: CI=true pnpm "
+              f"install --frozen-lockfile", file=sys.stderr)
     # A worktree is refused for a dead farm only when it actually LINKS to
     # the dead directory. Where its own copy is a real install it does not
     # run on that farm, so the dead farm is reported for it and nothing
@@ -1858,7 +2015,8 @@ def cmd_verify(path: str, strict: bool = False) -> int:
         print(f"[wt-link] CROSS-TREE-LINK {path}: {c} — pnpm "
               f"verify-deps-before-run rewrote it; the worktree's gates run on "
               f"the main checkout's farm", file=sys.stderr)
-    if problems or (strict and (drifts or crosses or partial or written_through or shims)):
+    if problems or (strict and (drifts or crosses or partial or written_through
+                                or deep_written or shims)):
         for p in problems:
             print(f"[wt-link] VERIFY-FAIL {path}: {p}", file=sys.stderr)
         if strict and drifts:
@@ -1873,6 +2031,9 @@ def cmd_verify(path: str, strict: bool = False) -> int:
         if strict and written_through:
             print(f"[wt-link] VERIFY-FAIL {path}: {len(written_through)} "
                   f"WRITTEN-THROUGH-LINK line(s) under --strict", file=sys.stderr)
+        if strict and deep_written:
+            print(f"[wt-link] VERIFY-FAIL {path}: {len(deep_written)} "
+                  f"WRITTEN-THROUGH-DEEP line(s) under --strict", file=sys.stderr)
         if strict and shims:
             print(f"[wt-link] VERIFY-FAIL {path}: {len(shims)} "
                   f"SHIM-INTEGRITY line(s) under --strict", file=sys.stderr)
@@ -3152,6 +3313,66 @@ def cmd_selftest() -> int:
               and "VERIFY-FAIL" in se.getvalue(),
               f"--strict must refuse a worktree-pointing link: rc={rc} err={se.getvalue()!r}")
         os.remove(through)
+
+        # 16: the deep scan (L14665, 2026-12-24). A LIVE write-through names
+        # _worktree in the target while realpath folds through the worktree's
+        # own node_modules symlink back into the main store, so the shallow
+        # realpath check is blind until the worktree is removed; the raw
+        # target is the only evidence while it lives.
+        deep_store = os.path.join(root_nm, ".pnpm", "deep-pkg")
+        os.makedirs(deep_store, exist_ok=True)
+        deep_wt = os.path.join(run, "base", "_worktree", "mainrepo", "slug-deep")
+        os.makedirs(deep_wt, exist_ok=True)
+        os.symlink(root_nm, os.path.join(deep_wt, "node_modules"))
+        deep_link = os.path.join(main, "packages", "webui", "node_modules", "deep-through")
+        deep_target = os.path.relpath(
+            os.path.join(deep_wt, "node_modules", ".pnpm", "deep-pkg"),
+            os.path.dirname(deep_link))
+        os.symlink(deep_target, deep_link)
+        shallow = check_main_dep_links(main)
+        check(not shallow[2],
+              f"a live folded write-through must stay invisible to the shallow realpath scan: {shallow[2]}")
+        deep_lines = check_main_deep_links(main)
+        deep_rel = os.path.join("packages", "webui", "node_modules", "deep-through")
+        check(len(deep_lines) == 1
+              and deep_lines[0].startswith(deep_rel + " -> "),
+              f"the deep scan must report the raw _worktree target: {deep_lines}")
+        with redirect_stdout(io.StringIO()) as _so, redirect_stderr(io.StringIO()) as se:
+            rc = cmd_verify(wt)
+        err = se.getvalue()
+        check(rc == 0 and "WRITTEN-THROUGH-DEEP" in err and "deep-through" in err
+              and "WRITTEN-THROUGH-LINK" not in err,
+              f"a live folded write-through warns under the deep label and keeps rc 0: rc={rc} err={err!r}")
+        with redirect_stdout(io.StringIO()) as _so, redirect_stderr(io.StringIO()) as se:
+            rc = cmd_verify(wt, strict=True)
+        check(rc == 1 and "WRITTEN-THROUGH-DEEP" in se.getvalue()
+              and "VERIFY-FAIL" in se.getvalue(),
+              f"--strict must refuse a WRITTEN-THROUGH-DEEP link: rc={rc} err={se.getvalue()!r}")
+        os.remove(deep_link)
+
+        # negative controls for the walk: a substring is not a path component,
+        # and the depth cap / prune list / .pnpm skip are farm_check's bounds.
+        sub_link = os.path.join(main, "packages", "webui", "node_modules", "my_worktree_pkg")
+        os.symlink(deep_store, sub_link)
+        check(check_main_deep_links(main) == [],
+              f"a substring-only target must not report: {check_main_deep_links(main)}")
+        os.remove(sub_link)
+        walk_repo = os.path.join(run, "deep-walk")
+        deep_path = os.path.join(walk_repo, "_worktree", "mainrepo", "slug", "node_modules", "pkg")
+
+        def _deep_walk_link(rel_dir: str, name: str) -> None:
+            nm = os.path.join(walk_repo, rel_dir)
+            os.makedirs(nm, exist_ok=True)
+            os.symlink(deep_path, os.path.join(nm, name))
+
+        _deep_walk_link(os.path.join("a", "b", "c", "d", "node_modules"), "at-cap")
+        _deep_walk_link(os.path.join("a", "b", "c", "d", "e", "node_modules"), "too-deep")
+        _deep_walk_link(os.path.join("dist", "node_modules"), "pruned")
+        _deep_walk_link(os.path.join("node_modules", ".pnpm", "node_modules"), "hoisted")
+        deep_walk = check_main_deep_links(walk_repo)
+        at_cap_rel = os.path.join("a", "b", "c", "d", "node_modules", "at-cap")
+        check(len(deep_walk) == 1 and deep_walk[0].startswith(at_cap_rel + " -> "),
+              f"the deep walk must honour farm_check's depth cap, prune list and .pnpm skip: {deep_walk}")
     finally:
         PREFIX, MAIN_ROOT, WORKTREE_SEPS, LOCK_DIR, WORKTREE_PREFIXES = saved
         assert run.startswith(os.path.join(saved[0], "zz-selftest-wtlink")), run
