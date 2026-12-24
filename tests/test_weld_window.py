@@ -224,7 +224,8 @@ def test_the_shipped_table_welds_the_ruling_and_laggard_repos():
             assert "plana" not in entry["lines"], repo
         assert ("kirino" in entry["lines"]) == (repo in kirino_welded), repo
 
-    # The three repos that moved to 0.14 keep a clean kirino verdict.
+    # The two rows that moved to 0.14 (arona left the table) keep a clean
+    # kirino verdict.
     for repo in ("celestia-island/shittim-chest", "celestia-island/evernight"):
         assert "kirino" not in fv.WELD_WINDOW[repo]["lines"], repo
 
