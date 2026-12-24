@@ -9,7 +9,7 @@ from celestia_devtools.repo.family_versions import _FAMILY_LAYERS_PATH
 
 def test_bundled_table_is_pinned():
     layers = load_family_layers()
-    assert layers["updated_at"] == "2026-12-23"
+    assert layers["updated_at"] == "2026-12-26"
     assert layers["source"].startswith("plana/.github/workflows/publish.yml")
     assert layers["plana_published"] == {"plana": (0, 16, 0), "plana-billing": (0, 16, 0), "plana-bootloader": (0, 14, 0), "plana-build-info": (0, 16, 0), "plana-celestia-types": (0, 12, 0), "plana-config": (0, 9, 0), "plana-content-loader": (0, 16, 0), "plana-core": (0, 16, 0), "plana-custom-agent": (0, 16, 0), "plana-dev-server": (0, 16, 0), "plana-dispatch-client": (0, 8, 0), "plana-domain-agent": (0, 16, 0), "plana-domain-skills": (0, 16, 0), "plana-domain-skills-permissions": (0, 16, 0), "plana-error-landing": (0, 16, 0), "plana-i18n": (0, 16, 0), "plana-identity-relay": (0, 11, 0), "plana-infra-services": (0, 15, 0), "plana-infra-utils": (0, 16, 0), "plana-llm-provider": (0, 16, 0), "plana-macros": (0, 16, 0), "plana-prompt": (0, 16, 0), "plana-provider-catalog": (0, 16, 0), "plana-rpc-client": (0, 7, 0), "plana-rpc-server": (0, 7, 0), "plana-sibling": (0, 16, 0), "plana-state-sync": (0, 15, 0), "plana-tauri": (0, 6, 0), "plana-text": (0, 16, 0), "plana-timeline": (0, 16, 0)}
     assert [entry[0] for entry in layers["rust_layers"]] == ["kirino", "plana", "hikari"]
@@ -19,7 +19,6 @@ def test_bundled_table_is_pinned():
     assert dict((name, line) for name, line, _why in layers["npm_layers"]) == {"@celestia-island/hikari": (0, 55, 0), "@celestia-island/kirino": (0, 14, 0), "@celestia-island/plana-types": (0, 3, 0), "@celestia-island/plana-rpc-client": (0, 2, 0)}
     weld = {"until": "external-beta", "reason": "plana 0.1 weld ruling 2026-11-07", "lines": ("plana", "kirino_session")}
     assert layers["weld_window"] == {
-        "celestia-island/arona": weld,
         "celestia-island/shittim-chest": {**weld, "lines": ("plana",)},
         # 2026-12-15 kirino 0.14 wave: erp and entelecheia gain the kirino line.
         "celestia-island/celestia-erp": {**weld, "reason": "plana 0.1 weld ruling 2026-11-07; kirino 0.14 wave second tier (declares ^0.12)", "lines": ("plana", "kirino_session", "kirino")},

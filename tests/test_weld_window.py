@@ -168,8 +168,10 @@ def test_the_shipped_table_welds_the_ruling_and_laggard_repos():
     # re-added for the 2026-12-23 plana 0.16 wave: its plana-infra-services
     # declaration cannot resolve to the published 0.15 line, so without the
     # row that finding is a violation, never an info line (MUT:weld-row-dropped).
+    # arona's row left with its migration (arona#705 rode the plana 0.16
+    # wave and retired the plana_v13 alias; family-versions reports zero
+    # findings for it), so a dropped-and-still-debt-free repo needs no row.
     assert set(fv.WELD_WINDOW) == {
-        "celestia-island/arona",
         "celestia-island/shittim-chest",
         "celestia-island/celestia-erp",
         "celestia-island/evernight",
@@ -189,7 +191,6 @@ def test_the_shipped_table_welds_the_ruling_and_laggard_repos():
     }
 
     plana_welded = {
-        "celestia-island/arona",
         "celestia-island/shittim-chest",
         "celestia-island/celestia-erp",
         "celestia-island/evernight",
@@ -224,7 +225,7 @@ def test_the_shipped_table_welds_the_ruling_and_laggard_repos():
         assert ("kirino" in entry["lines"]) == (repo in kirino_welded), repo
 
     # The three repos that moved to 0.14 keep a clean kirino verdict.
-    for repo in ("celestia-island/arona", "celestia-island/shittim-chest", "celestia-island/evernight"):
+    for repo in ("celestia-island/shittim-chest", "celestia-island/evernight"):
         assert "kirino" not in fv.WELD_WINDOW[repo]["lines"], repo
 
     assert kirino_only == {
@@ -236,7 +237,9 @@ def test_the_shipped_table_welds_the_ruling_and_laggard_repos():
     assert "kirino_session" not in fv.WELD_WINDOW["celestia-island/shittim-chest"]["lines"], (
         "chest migrated kirino-session to 0.8 for real (chest#2230); its weld is plana-only"
     )
-    assert "kirino_session" in fv.WELD_WINDOW["celestia-island/arona"]["lines"]
+    # arona's kirino-session weld left with the row: arona#705 rode plana 0.16
+    # and family-versions reports zero findings for it (MUT:arona-row-resurrected).
+    assert "celestia-island/arona" not in fv.WELD_WINDOW
     assert "kirino_session" in fv.WELD_WINDOW["celestia-island/celestia-erp"]["lines"]
 
 # ── S2 hardening (R2 2026-11-07): no silent permanent exemption ─────────────
