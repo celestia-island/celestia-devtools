@@ -239,7 +239,9 @@ def test_the_shipped_table_welds_the_ruling_and_laggard_repos():
         "chest migrated kirino-session to 0.8 for real (chest#2230); its weld is plana-only"
     )
     # arona's kirino-session weld left with the row: arona#705 rode plana 0.16
-    # and family-versions reports zero findings for it (MUT:arona-row-resurrected).
+    # and family-versions reports zero findings for it. Re-adding the row with
+    # every other pin dutifully updated reddens only the assertion below
+    # (MUT:arona-row-resurrected).
     assert "celestia-island/arona" not in fv.WELD_WINDOW
     assert "kirino_session" in fv.WELD_WINDOW["celestia-island/celestia-erp"]["lines"]
 
