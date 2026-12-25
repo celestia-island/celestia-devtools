@@ -16,7 +16,7 @@ def test_bundled_table_is_pinned():
     assert dict((name, line) for name, line, _why in layers["rust_layers"]) == {"kirino": (0, 14, 0), "plana": (0, 16, 0), "hikari": (0, 6, 0)}
     assert layers["rust_overrides"] == {"kirino_config": ("kirino", (0, 10, 0), layers["rust_overrides"]["kirino_config"][2]), "kirino_crypto": ("kirino", (0, 4, 0), layers["rust_overrides"]["kirino_crypto"][2]), "kirino_envelope": ("kirino", (0, 10, 0), layers["rust_overrides"]["kirino_envelope"][2]), "kirino_session": ("kirino", (0, 11, 0), layers["rust_overrides"]["kirino_session"][2])}
     assert load_family_layers()["rust_overrides"]["kirino_session"][:2] == ("kirino", (0, 11, 0))
-    assert dict((name, line) for name, line, _why in layers["npm_layers"]) == {"@celestia-island/hikari": (0, 55, 0), "@celestia-island/kirino": (0, 14, 0), "@celestia-island/plana-types": (0, 3, 0), "@celestia-island/plana-rpc-client": (0, 2, 0)}
+    assert dict((name, line) for name, line, _why in layers["npm_layers"]) == {"@celestia-island/hikari": (0, 55, 0), "@celestia-island/kirino": (0, 14, 0), "@celestia-island/plana-types": (0, 4, 0), "@celestia-island/plana-rpc-client": (0, 2, 0)}
     weld = {"until": "external-beta", "reason": "plana 0.1 weld ruling 2026-11-07", "lines": ("plana", "kirino_session")}
     assert layers["weld_window"] == {
         "celestia-island/shittim-chest": {**weld, "lines": ("plana",)},
