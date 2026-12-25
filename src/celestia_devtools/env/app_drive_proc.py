@@ -14,6 +14,7 @@ import subprocess
 import time
 from pathlib import Path
 from typing import Sequence
+from celestia_devtools.env import app_drive_state
 from celestia_devtools.env import cdp
 from celestia_devtools.env import ports
 from celestia_devtools.env.app_drive_state import (CDP_ENV_VAR, CDP_PORT_ENV, DEFAULT_CLOSE_GRACE, RESERVED_ENV_KEYS, state_cdp_port)
@@ -196,17 +197,19 @@ def verify_process_identity(state: dict, pid: int) -> dict:
     return current
 
 def taskkill_path() -> str:
-    global _TASKKILL_PATH
-
-    if _TASKKILL_PATH is None:
+    # The cache lives in app_drive_state (the split's canonical home): a bare
+    # `global _TASKKILL_PATH` here would reference THIS module's namespace,
+    # which never initializes the name — NameError on the first call (the
+    # state module owns the module-level init).
+    if app_drive_state._TASKKILL_PATH is None:
         candidate = Path(os.environ.get("SystemRoot", "C:/Windows")) / "System32" / "taskkill.exe"
 
         if candidate.is_file():
-            _TASKKILL_PATH = str(candidate)
+            app_drive_state._TASKKILL_PATH = str(candidate)
         else:
-            _TASKKILL_PATH = shutil.which("taskkill") or "taskkill"
+            app_drive_state._TASKKILL_PATH = shutil.which("taskkill") or "taskkill"
 
-    return _TASKKILL_PATH
+    return app_drive_state._TASKKILL_PATH
 
 def _taskkill(pid: int, force: bool) -> int:
     command = [taskkill_path(), "/PID", str(int(pid)), "/T"]
