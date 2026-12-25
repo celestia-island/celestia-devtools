@@ -16,7 +16,7 @@
 # line must be listed there, otherwise the family's `line` is applied to it and
 # the gate reports a "different primitive" that does not exist.
 updated_at = "2026-12-28"
-source = "plana/.github/workflows/publish.yml + crates.io sparse index (index.crates.io); npm dist-tags from registry.npmjs.org (all rows re-read 2026-12-23)"
+source = "plana/.github/workflows/publish.yml + crates.io sparse index (index.crates.io); npm dist-tags from registry.npmjs.org (all rows re-read 2026-12-23; plana-celestia-types re-read 2026-12-28)"
 
 [plana_published]
 # member = published minor line (crates.io). A member that is not listed here
