@@ -231,7 +231,7 @@ def main() -> int:
 #: writes the floating form (break-glass consumption of an unmerged fix); the
 #: audit reports every ``@master`` caller as a warning while the migration
 #: runs.
-PINNED_DEVTOOLS_REF = "2e48179968f0791900353dead533a7299810faa8"
+PINNED_DEVTOOLS_REF = "d306573024bdd43dd371896b6c8bca5d783b59de"
 
 #: Rolling baseline tag shape (historical scheme). Used to order a caller's ref against the
 #: baseline when both are CalVer tags; anything else (a SHA included) takes
