@@ -72,7 +72,7 @@ Modes
                       a warning that ``--strict`` upgrades. Only ``verify`` reports these:
                       wt_new's creation step and a manual call; ``sweep`` and
                       the post-checkout hook link caches and never verify.
-  selftest            offline assertions on a throwaway fixture (352; the
+  selftest            offline assertions on a throwaway fixture (353; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
@@ -3352,10 +3352,18 @@ def cmd_selftest() -> int:
 
         # negative controls for the walk: a substring is not a path component,
         # and the depth cap / prune list / .pnpm skip are farm_check's bounds.
+        # The substring lives in a TARGET path component (and the link name):
+        # "_worktree" only appears inside "my_worktree_pkg", never as a whole
+        # component, so a substring-check mutation makes this report.
+        sub_store = os.path.join(root_nm, ".pnpm", "my_worktree_pkg")
+        os.makedirs(sub_store, exist_ok=True)
         sub_link = os.path.join(main, "packages", "webui", "node_modules", "my_worktree_pkg")
-        os.symlink(deep_store, sub_link)
+        os.symlink(sub_store, sub_link)
+        sub_nm = os.path.join(main, "packages", "webui", "node_modules")
+        check(sub_link in _deep_package_links(sub_nm),
+              f"the substring negative link must be in the scanned package links: {sub_link}")
         check(check_main_deep_links(main) == [],
-              f"a substring-only target must not report: {check_main_deep_links(main)}")
+              f"a target whose only _worktree is inside my_worktree_pkg must not report: {check_main_deep_links(main)}")
         os.remove(sub_link)
         walk_repo = os.path.join(run, "deep-walk")
         deep_path = os.path.join(walk_repo, "_worktree", "mainrepo", "slug", "node_modules", "pkg")
