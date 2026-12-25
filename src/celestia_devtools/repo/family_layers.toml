@@ -15,8 +15,8 @@
 # `[rust_layers.<family>]` table): a member deliberately parked on the previous
 # line must be listed there, otherwise the family's `line` is applied to it and
 # the gate reports a "different primitive" that does not exist.
-updated_at = "2026-12-28"
-source = "plana/.github/workflows/publish.yml + crates.io sparse index (index.crates.io); npm dist-tags from registry.npmjs.org (all rows re-read 2026-12-23; plana-celestia-types re-read 2026-12-28)"
+updated_at = "2026-12-25"
+source = "plana/.github/workflows/publish.yml + crates.io sparse index (index.crates.io); npm dist-tags from registry.npmjs.org (all rows re-read 2026-12-23; plana-celestia-types re-read 2026-12-25)"
 
 [plana_published]
 # member = published minor line (crates.io). A member that is not listed here
@@ -56,7 +56,7 @@ source = "plana/.github/workflows/publish.yml + crates.io sparse index (index.cr
 # 0.11 (0.11.0). Each row below is the crate's crates.io max non-yanked
 # stable minor, re-read from index.crates.io.
 #
-# 2026-12-28: plana-celestia-types 0.12 -> 0.13 (0.13.0 published 2026-12-24
+# 2026-12-25: plana-celestia-types 0.12 -> 0.13 (0.13.0 published 2026-12-24
 # 13:05Z by plana #692, after the 12-23 sweep; additive only -- the
 # Topology.NodeOwnershipChanged error path).
 plana = "0.16"
