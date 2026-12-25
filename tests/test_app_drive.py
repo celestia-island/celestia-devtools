@@ -25,6 +25,19 @@ from celestia_devtools.env import cdp
 from celestia_devtools.env import ports
 from fake_cdp import fake_cdp_server, page_target
 
+def test_taskkill_path_resolves_and_caches_into_the_state_module(monkeypatch):
+    # 2026-12-24 regression: taskkill_path used `global _TASKKILL_PATH` in
+    # app_drive_proc's OWN namespace — the name was never initialized there
+    # after the split (the module-level init lives in app_drive_state) — so
+    # the first call raised NameError and every `close` of a LIVE process
+    # failed at the kill step.
+    monkeypatch.setattr(app_drive_state, "_TASKKILL_PATH", None)
+    resolved = app_drive_proc.taskkill_path()
+    assert isinstance(resolved, str) and resolved
+    assert app_drive_state._TASKKILL_PATH == resolved, "the resolution must land in the state module's cache"
+    # The second call is served from that cache.
+    assert app_drive_proc.taskkill_path() == resolved
+
 def _patch_everywhere(monkeypatch, name, value):
     """Set *name* on every split-module namespace that holds it.
 
