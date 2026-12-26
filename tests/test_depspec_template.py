@@ -232,8 +232,8 @@ def test_the_canonical_renders_are_pinned_by_hash():
     # purpose means updating this hash in the same PR and saying why.
     import hashlib
     expected = {
-        "strict": "05f255257af8ef6615437e62e799275b041516ec0ef13018778708a1d262511c",
-        "advisory": "e0cabbaba07fa1f32856afffdb3b96e6122281069446d0e1d840a91a491cde5e",
+        "strict": "d0515d55e60633873a2831c96cc5b0e393ac6004b391117d49217877ceb3ac10",
+        "advisory": "a38c73318eb1426e5f4b607a20e991254daba63420512f9d449ecc0133f675c4",
     }
     for name, template in (("strict", _T_DEPSPEC_LINT), ("advisory", _T_DEPSPEC_LINT_ADVISORY)):
         digest = hashlib.sha256(render_caller(template, REF).encode("utf-8")).hexdigest()

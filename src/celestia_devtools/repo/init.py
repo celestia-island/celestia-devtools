@@ -812,8 +812,8 @@ jobs:
 #: no manifests (`family-versions` treats an empty scan as an error) or no tags.
 #: Depspec two-form gate caller (2026-12-26). The 36 hand-written callers in the
 #: fleet came in two shapes: the full form below (both layers pinned, runner and
-#: lane routed through the org variables so a private repo's lint runs on the
-#: self-hosted fleet) and a bare ``uses:``-only form registered in
+#: lane routed through the org variables so this gate runs on the self-hosted
+#: fleet) and a bare ``uses:``-only form registered in
 #: :data:`LEGACY_TEMPLATE_VARIANTS` as a superseded variant so it classifies as
 #: generator-owned ``stale`` rather than hand-edited ``drifted``.
 _T_DEPSPEC_LINT = """\
@@ -831,10 +831,10 @@ jobs:
       # Pin both layers (devtools docs/en/ci/workflows.md): the YAML ref above
       # freezes the workflow file, this freezes the CLI the bootstrap installs.
 __DEVTOOLS_REF_INPUT__
-      # This repository is private: a hosted job is billed per minute, so the
-      # lint runs on the self-hosted fleet the org variables name (the same
-      # switch commit-msg-lint.yml uses); the hosted fallback only applies
-      # where the variables are unset.
+      # Private repositories are billed per hosted minute, so the lint runs on
+      # the self-hosted fleet the org variables name (the same switch
+      # commit-msg-lint.yml uses); where the variables are unset, or the lane is
+      # down, the hosted runner applies.
       runner: ${{ vars.LINT_RUNNER || '["ubuntu-latest"]' }}
       lane: ${{ vars.LINT_LANE || 'hosted' }}
 """
