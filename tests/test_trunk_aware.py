@@ -3,7 +3,8 @@
 The caller family was rendered with `branches: [master]` baked into every
 template, so the one `main`-trunk repository (celestia-island.github.io) could
 only be fixed by hand — its `ci-cache.yml` sat drifted, and regenerating it
-would have wired the gate to a branch that never receives the push.
+would have wired the gate to a branch that receives no push (the historical
+defect; pinned below by `test_main_render_differs_only_in_the_trigger_branch`).
 
 Pinned here:
 
@@ -164,6 +165,7 @@ def test_an_auto_detected_unrenderable_trunk_is_refused(tmp_path):
     # trigger) — and the drift check compared against the same bad render and
     # read it clean. render_caller is the single place a trunk lands in bytes,
     # so it refuses what cannot be rendered, flag or detection alike.
+    # MUT:drop-render-validation (render_caller skips check_trunk) reds this.
     import pytest
     repo = tmp_path / "repo"
     repo.mkdir()  # no workflows dir: the up-front check must not even create it
