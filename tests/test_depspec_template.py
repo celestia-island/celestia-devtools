@@ -221,3 +221,18 @@ def test_the_legacy_registry_keeps_every_fleet_shape():
     assert any("strict: false" in r and "runner" not in r for r in rendered), "BARE_ADVISORY (plana)"
     assert any("strict: false" in r and "runner" in r for r in rendered), "WOWSP"
     assert len(shapes) == 8  # BARE, RLR, OLDJOB, OLDJOB_LOWER, OLDJOB_REF, MAIN, BARE_ADVISORY, WOWSP
+
+
+def test_the_canonical_renders_are_pinned_by_hash():
+    # MUT:swap-runner-lane — reordering the with-block (or any byte of the two
+    # canonical templates) changes what every regenerated repository carries, so
+    # the rendered bytes at the current pin are pinned. Changing a template on
+    # purpose means updating this hash in the same PR and saying why.
+    import hashlib
+    expected = {
+        "strict": "05f255257af8ef6615437e62e799275b041516ec0ef13018778708a1d262511c",
+        "advisory": "e0cabbaba07fa1f32856afffdb3b96e6122281069446d0e1d840a91a491cde5e",
+    }
+    for name, template in (("strict", _T_DEPSPEC_LINT), ("advisory", _T_DEPSPEC_LINT_ADVISORY)):
+        digest = hashlib.sha256(render_caller(template, REF).encode("utf-8")).hexdigest()
+        assert digest == expected[name], (name, digest)
