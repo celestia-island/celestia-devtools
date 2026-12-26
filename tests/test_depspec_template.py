@@ -32,6 +32,8 @@ from celestia_devtools.repo.init import (
     _T_DEPSPEC_LINT,
     _T_DEPSPEC_LINT_ADVISORY,
     _T_DEPSPEC_LINT_BARE,
+    _T_DEPSPEC_LINT_PRE_VIS,
+    _T_DEPSPEC_LINT_ADVISORY_PRE_VIS,
     caller_render_state,
     render_caller,
 )
@@ -222,7 +224,7 @@ def test_the_legacy_registry_keeps_every_fleet_shape():
     assert any("      - main" in r for r in rendered), "MAIN (github.io)"
     assert any("strict: false" in r and "runner" not in r for r in rendered), "BARE_ADVISORY (plana)"
     assert any("strict: false" in r and "runner" in r for r in rendered), "WOWSP"
-    assert len(shapes) == 8  # BARE, RLR, OLDJOB, OLDJOB_LOWER, OLDJOB_REF, MAIN, BARE_ADVISORY, WOWSP
+    assert len(shapes) == 10  # BARE, RLR, OLDJOB, OLDJOB_LOWER, OLDJOB_REF, PRE_VIS, ADVISORY_PRE_VIS, MAIN, BARE_ADVISORY, WOWSP
 
 
 def test_the_canonical_renders_are_pinned_by_hash():
@@ -232,9 +234,34 @@ def test_the_canonical_renders_are_pinned_by_hash():
     # purpose means updating this hash in the same PR and saying why.
     import hashlib
     expected = {
-        "strict": "05f255257af8ef6615437e62e799275b041516ec0ef13018778708a1d262511c",
-        "advisory": "e0cabbaba07fa1f32856afffdb3b96e6122281069446d0e1d840a91a491cde5e",
+        "strict": "9b4b35273ce250c9d953ab6a19eef734650e406b82d77004b3ad888de6568d96",
+        "advisory": "7de9274801d02732b435000de5e5c76df54ef011f2a10620daf576385d8140bc",
     }
     for name, template in (("strict", _T_DEPSPEC_LINT), ("advisory", _T_DEPSPEC_LINT_ADVISORY)):
         digest = hashlib.sha256(render_caller(template, REF).encode("utf-8")).hexdigest()
         assert digest == expected[name], (name, digest)
+
+
+def test_the_pre_visibility_canonical_bytes_read_as_stale_not_drifted():
+    # MUT:drop-pre-vis-legacy — the first regeneration wave was in flight when the
+    # comment became visibility-neutral, so seven open PRs carry these bytes. They
+    # must read generator-owned `stale` (advance by regenerating), not `drifted`
+    # (a hand-edit accusation the PR bodies would then have to answer).
+    old = render_caller(_T_DEPSPEC_LINT_PRE_VIS, REF)
+    # Pin the BYTES, not just the verdict: a self-consistent fabricated variant
+    # would satisfy every other assertion while the seven open PRs (which carry
+    # the real superseded render) still classified drifted.
+    import hashlib
+    assert hashlib.sha256(old.encode()).hexdigest() == "05f255257af8ef6615437e62e799275b041516ec0ef13018778708a1d262511c"
+    # The advisory twin too: the wave had no advisory PR, but the same template
+    # edit changed that render, so those bytes must advance, not accuse. Both
+    # hash pins are what make a fabricated registration red: the mechanism test
+    # alone passes on any self-consistent variant, which is measured below.
+    # MUT:fabricated-pre-vis-hash (edit either literal) reddens this test.
+    adv_old = render_caller(_T_DEPSPEC_LINT_ADVISORY_PRE_VIS, REF)
+    assert hashlib.sha256(adv_old.encode()).hexdigest() == "e0cabbaba07fa1f32856afffdb3b96e6122281069446d0e1d840a91a491cde5e"
+    assert caller_render_state(adv_old, _T_DEPSPEC_LINT_ADVISORY)[0] == "stale"
+    assert _T_DEPSPEC_LINT_ADVISORY_PRE_VIS in LEGACY_TEMPLATE_VARIANTS[_T_DEPSPEC_LINT_ADVISORY]
+    assert old != render_caller(_T_DEPSPEC_LINT, REF)
+    assert caller_render_state(old, _T_DEPSPEC_LINT)[0] == "stale"
+    assert _T_DEPSPEC_LINT_PRE_VIS in LEGACY_TEMPLATE_VARIANTS[_T_DEPSPEC_LINT]
