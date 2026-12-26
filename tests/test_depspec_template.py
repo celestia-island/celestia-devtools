@@ -254,7 +254,10 @@ def test_the_pre_visibility_canonical_bytes_read_as_stale_not_drifted():
     import hashlib
     assert hashlib.sha256(old.encode()).hexdigest() == "05f255257af8ef6615437e62e799275b041516ec0ef13018778708a1d262511c"
     # The advisory twin too: the wave had no advisory PR, but the same template
-    # edit changed that render, so those bytes must advance, not accuse.
+    # edit changed that render, so those bytes must advance, not accuse. Both
+    # hash pins are what make a fabricated registration red: the mechanism test
+    # alone passes on any self-consistent variant, which is measured below.
+    # MUT:fabricated-pre-vis-hash (edit either literal) reddens this test.
     adv_old = render_caller(_T_DEPSPEC_LINT_ADVISORY_PRE_VIS, REF)
     assert hashlib.sha256(adv_old.encode()).hexdigest() == "e0cabbaba07fa1f32856afffdb3b96e6122281069446d0e1d840a91a491cde5e"
     assert caller_render_state(adv_old, _T_DEPSPEC_LINT_ADVISORY)[0] == "stale"
