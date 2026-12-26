@@ -52,6 +52,11 @@ on:
         required: false
         type: string
         default: semver-checks
+      timeout-minutes:
+        description: "Job timeout in minutes, 1-240; omitted or 0 = 60 (0 cannot shorten the gate — it falls back to the default). A caller whose baseline graph is large (plana: ~1000 crates) and whose registry mirror is slow raises it: a 60-minute cut-off cancels a gate that was still compiling, and a cancelled reusable-call job leaves no log. Keep it within a working shift — the self-hosted lane is shared."
+        required: false
+        type: number
+        default: 60
 
 permissions:
   contents: read
@@ -60,7 +65,8 @@ jobs:
   semver:
     name: Semver API diff (published crates)
     runs-on: ${{ fromJSON(inputs.runs-on-json) }}
-    timeout-minutes: 60
+    # `type: number` reaches the expression as a number; no fromJSON needed.
+    timeout-minutes: ${{ inputs.timeout-minutes || 60 }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
