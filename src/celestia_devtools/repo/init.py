@@ -817,6 +817,18 @@ OPT_IN_GATES: dict[str, tuple[str, str, str]] = {"p0": ("p0-gate.yml", WORKFLOW_
 #: different texts.
 TEMPLATE_SOURCES: dict[str, str] = {"commit-msg-lint.yml": _T_COMMIT_LINT, "ci-cache.yml": _T_CI_CACHE, "pr-title-check.yml": _T_PR_TITLE_CHECK, "p0-gate.yml": _T_P0_GATE, "family-versions.yml": _T_FAMILY_VERSIONS, "verify-versions.yml": _T_VERIFY_VERSIONS, "rules-lint.yml": _T_RULES_LINT, "release-notes.yml": _T_RELEASE_NOTES, "cnb-overflow-lane.yml": _T_CNB_OVERFLOW, "depspec-lint.yml": _T_DEPSPEC_LINT}
 
+#: Gate name → the TEMPLATE it renders (not the shared filename's default). Two
+#: gates share ``depspec-lint.yml``; rendering must follow the gate asked for,
+#: or ``--gate depspec-advisory`` would write the strict bytes under an
+#: advisory label (the 2026-12-26 review catch).
+GATE_TEMPLATE_SOURCES: dict[str, str] = {name: TEMPLATE_SOURCES[filename] for name, (filename, _c, _l) in OPT_IN_GATES.items()}
+GATE_TEMPLATE_SOURCES["depspec-advisory"] = _T_DEPSPEC_LINT_ADVISORY
+#: Every gate that renders to a given caller filename — the audit tries each
+#: and keeps the best state, so a sibling gate's file is never mis-reported.
+GATES_BY_FILENAME: dict[str, tuple[str, ...]] = {}
+for _name, (_filename, _c, _l) in OPT_IN_GATES.items():
+    GATES_BY_FILENAME[_filename] = GATES_BY_FILENAME.get(_filename, ()) + (_name,)
+
 #: Superseded renderings of :data:`TEMPLATE_SOURCES` entries, keyed by the
 #: CURRENT template string. A fleet file byte-equal to a variant rendered at
 #: its own ref classifies as generator-owned ``stale`` ("advance by
@@ -985,12 +997,14 @@ def caller_render_state(text: str, template: str) -> tuple[str, str]:
         # Superseded generator bytes (e.g. pre-L183 dead PR halves): still
         # generator-owned, just one regeneration behind — warn, don't error.
         for sibling in ALT_TEMPLATE_VARIANTS.get(template, ()):
-            if text == render_caller(sibling, candidate):
+            if text.rstrip() == render_caller(sibling, candidate).rstrip():
                 # A sibling canonical shape at the same ref is this repo's
                 # own choice (strict vs advisory): in place, not stale.
                 return "clean", candidate
         for legacy in LEGACY_TEMPLATE_VARIANTS.get(template, ()):
-            if text == render_caller(legacy, candidate):
+            # Trailing blank lines are not a hand edit: three fleet files differ
+            # from their shape only by EOF whitespace.
+            if text.rstrip() == render_caller(legacy, candidate).rstrip():
                 return "stale", candidate
 
     return "drifted", (refs[0] if refs else "?")
@@ -1043,6 +1057,20 @@ def _pin_warning(rel: str, state: str, ref: str, regenerate: str) -> str:
 
     return f"{rel} is pinned to @{ref} (current pin @{PINNED_DEVTOOLS_REF}) — regenerate with: {regenerate} to advance"
 
+#: The gate a stale caller should regenerate with: the file\'s own mode wins.
+#: A caller carrying ``strict: false`` is an advisory repository; hinting the
+#: strict gate would write the strict bytes and let the carry-over re-append
+#: ``strict: false`` after ``lane:`` — a shape that classifies as drifted
+#: forever (the 2026-12-26 review catch). Any sibling gate whose rendered
+#: template carries the same mode is the one that converges.
+def _hint_gate(names: tuple[str, ...], text: str) -> str:
+    advisory = "strict: false" in text
+    for name in names:
+        rendered = GATE_TEMPLATE_SOURCES[name]
+        if ("strict: false" in rendered) == advisory:
+            return name
+    return names[0]
+
 def unpinned_caller_warnings(workflows_dir: Path) -> list[str]:
     """Callers of devtools reusable workflows not at the current pin.
 
@@ -1056,10 +1084,14 @@ def unpinned_caller_warnings(workflows_dir: Path) -> list[str]:
     table: dict[str, tuple[str, str, str]] = {}
 
     for filename, _rendered, _label in REQUIRED_WORKFLOWS:
-        table[filename] = (TEMPLATE_SOURCES[filename], "celestia-devtools init --with-workflows --force")
+        table[filename] = (TEMPLATE_SOURCES[filename], "celestia-devtools init --with-workflows --force", ())
 
-    for name, (filename, _rendered, _label) in OPT_IN_GATES.items():
-        table[filename] = (TEMPLATE_SOURCES[filename], f"celestia-devtools init --with-workflows --gate {name} --force")
+    for filename, names in GATES_BY_FILENAME.items():
+        # The first gate registered for a filename is its primary (depspec, not
+        # depspec-advisory): the hint names it, and the state is the best across
+        # every gate that owns the file (see opt_in_drift_warnings).
+        primary = names[0]
+        table[filename] = (GATE_TEMPLATE_SOURCES[primary], f"celestia-devtools init --with-workflows --gate {primary} --force", names)
 
     if not workflows_dir.is_dir():
         return warnings
@@ -1076,11 +1108,24 @@ def unpinned_caller_warnings(workflows_dir: Path) -> list[str]:
         entry = table.get(path.name)
 
         if entry is not None:
-            state, ref = caller_render_state(text, entry[0])
+            _RANK = {"clean": 0, "master": 1, "stale": 2, "drifted": 3}
+            if entry[2]:
+                state, ref = min(
+                    (caller_render_state(text, GATE_TEMPLATE_SOURCES[n]) for n in entry[2]),
+                    key=lambda t: _RANK[t[0]],
+                )
+            else:
+                state, ref = caller_render_state(text, entry[0])
             rel = f".github/workflows/{path.name}"
 
             if state in ("master", "stale"):
-                warnings.append(_pin_warning(rel, state, ref, entry[1]))
+                hint_gate = _hint_gate(entry[2], text) if entry[2] else None
+                hint = (
+                    f"celestia-devtools init --with-workflows --gate {hint_gate} --force"
+                    if hint_gate
+                    else entry[1]
+                )
+                warnings.append(_pin_warning(rel, state, ref, hint))
 
             continue
 
@@ -1213,7 +1258,8 @@ def opt_in_drift_warnings(workflows_dir: Path) -> list[str]:
     """
     warnings: list[str] = []
 
-    for name, (filename, _rendered, label) in OPT_IN_GATES.items():
+    _RANK = {"clean": 0, "master": 1, "stale": 2, "drifted": 3}
+    for filename, names in GATES_BY_FILENAME.items():
         path = workflows_dir / filename
         rel = f".github/workflows/{filename}"
 
@@ -1225,7 +1271,16 @@ def opt_in_drift_warnings(workflows_dir: Path) -> list[str]:
         if _is_callee_definition(text):
             continue
 
-        state, ref = caller_render_state(text, TEMPLATE_SOURCES[filename])
+        # Try every gate that owns this filename and keep the best verdict, so a
+        # sibling gate's canonical file (advisory) is never mis-reported as stale
+        # under the other gate's name.
+        best = min(
+            (caller_render_state(text, GATE_TEMPLATE_SOURCES[n]) + (n,) for n in names),
+            key=lambda t: (_RANK[t[0]], t[2]),
+        )
+        state, ref, _best = best
+        name = _hint_gate(names, text)
+        label = OPT_IN_GATES[name][2]
 
         if state in ("master", "stale"):
             warnings.append(_pin_warning(rel, state, ref, f"celestia-devtools init --with-workflows --gate {name} --force"))
@@ -1389,14 +1444,16 @@ def _ensure_workflows(repo_root: Path, *, force: bool = False, gates: tuple[str,
     workflows_dir = repo_root / ".github" / "workflows"
     workflows_dir.mkdir(parents = True, exist_ok = True)
 
-    wanted = list(REQUIRED_WORKFLOWS)
+    wanted = [(filename, _canonical, label, None) for filename, _canonical, label in REQUIRED_WORKFLOWS]
 
     for gate in gates:
-        wanted.append(OPT_IN_GATES[gate])
+        filename, _canonical, label = OPT_IN_GATES[gate]
+        wanted.append((filename, _canonical, label, gate))
 
-    for filename, _canonical, label in wanted:
+    for filename, _canonical, label, gate in wanted:
         target = workflows_dir / filename
-        template = render_caller(TEMPLATE_SOURCES[filename], ref)
+        source = GATE_TEMPLATE_SOURCES[gate] if gate is not None else TEMPLATE_SOURCES[filename]
+        template = render_caller(source, ref)
 
         if target.exists() and not force:
             logger.info(f"{filename} already exists — skipping (use --force to regenerate)")

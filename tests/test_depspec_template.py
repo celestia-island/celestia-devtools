@@ -21,6 +21,7 @@ Pinned here:
 
 from __future__ import annotations
 
+from celestia_devtools.repo import init as init_mod
 from celestia_devtools.repo.init import (
     LEGACY_TEMPLATE_VARIANTS,
     OPT_IN_GATES,
@@ -110,3 +111,67 @@ def test_bare_with_ref_marker_renders_like_the_at_marker():
     rendered = render_caller(rlr, REF)
     assert f"devtools-ref: {REF}" in rendered
     assert "__DEVTOOLS_REF__" not in rendered
+
+
+def test_each_gate_writes_its_own_bytes(tmp_path):
+    # MUT:gate-template-source — if _ensure_workflows rendered from the shared
+    # filename's default instead of the gate's template, --gate depspec-advisory
+    # would write the strict bytes under an advisory label (the review catch).
+    for gate, template, marker in (
+        ("depspec", _T_DEPSPEC_LINT, "strict: false"),
+        ("depspec-advisory", _T_DEPSPEC_LINT_ADVISORY, "strict: false"),
+    ):
+        root = tmp_path / gate
+        (root / ".github" / "workflows").mkdir(parents=True)
+        init_mod._ensure_workflows(root, force=True, gates=(gate,))
+        written = (root / ".github" / "workflows" / "depspec-lint.yml").read_text(encoding="utf-8")
+        assert written == render_caller(template, REF), gate
+        assert (marker in written) == (gate == "depspec-advisory"), gate
+
+
+def test_legacy_match_ignores_trailing_whitespace():
+    # Three fleet files (ayane, kotama, malkuth) differ from their shape only
+    # by EOF whitespace; that is not a hand edit.
+    legacy = LEGACY_TEMPLATE_VARIANTS[_T_DEPSPEC_LINT][0]
+    text = render_caller(legacy, REF) + "\n\n"
+    assert caller_render_state(text, _T_DEPSPEC_LINT)[0] == "stale"
+
+
+def test_a_stale_caller_is_reported_once_with_the_strict_gate(tmp_path):
+    # Both warning channels report a stale opt-in caller (pre-existing fleet
+    # behaviour, same for verify-versions); what must NOT happen is two DIFFERENT
+    # gate hints for one file, or an advisory hint on a strict file.
+    workflows = tmp_path / ".github" / "workflows"
+    workflows.mkdir(parents=True)
+    (workflows / "depspec-lint.yml").write_text(render_caller(_T_DEPSPEC_LINT_BARE, REF[:-4] + "0000"), encoding="utf-8")
+    hints = {w for w in init_mod.opt_in_drift_warnings(workflows) if "depspec" in w}
+    assert all("--gate depspec --force" in w for w in hints), hints
+    assert not any("depspec-advisory" in w for w in hints), hints
+
+
+def test_an_advisory_shaped_caller_is_hinted_to_the_advisory_gate(tmp_path):
+    # Following the strict hint would write the strict bytes and let the
+    # carry-over re-append `strict: false` AFTER `lane:` — a drifted shape that
+    # never converges. The hint must name the gate that reaches clean.
+    workflows = tmp_path / ".github" / "workflows"
+    workflows.mkdir(parents=True)
+    bare_advisory = [v for v in LEGACY_TEMPLATE_VARIANTS[_T_DEPSPEC_LINT] if "strict: false" in v and "runner" not in v][0]
+    (workflows / "depspec-lint.yml").write_text(render_caller(bare_advisory, REF[:-4] + "0000"), encoding="utf-8")
+    hints = {w for w in init_mod.opt_in_drift_warnings(workflows) if "depspec" in w}
+    assert all("--gate depspec-advisory --force" in w for w in hints), hints
+    unpinned = {w for w in init_mod.unpinned_caller_warnings(workflows) if "depspec" in w}
+    assert all("--gate depspec-advisory --force" in w for w in unpinned), unpinned
+
+
+def test_following_the_hint_converges_to_clean(tmp_path):
+    # MUT:hint-gate — end to end: the hinted command must leave the file clean.
+    root = tmp_path / "repo"
+    workflows = root / ".github" / "workflows"
+    workflows.mkdir(parents=True)
+    bare_advisory = [v for v in LEGACY_TEMPLATE_VARIANTS[_T_DEPSPEC_LINT] if "strict: false" in v and "runner" not in v][0]
+    (workflows / "depspec-lint.yml").write_text(render_caller(bare_advisory, REF[:-4] + "0000"), encoding="utf-8")
+    hint = [w for w in init_mod.opt_in_drift_warnings(workflows) if "depspec" in w][0]
+    assert "depspec-advisory" in hint
+    init_mod._ensure_workflows(root, force=True, gates=("depspec-advisory",))
+    after = (workflows / "depspec-lint.yml").read_text(encoding="utf-8")
+    assert caller_render_state(after, _T_DEPSPEC_LINT_ADVISORY)[0] == "clean"
