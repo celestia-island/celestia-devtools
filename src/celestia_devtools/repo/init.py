@@ -93,6 +93,13 @@ def main() -> int:
     parser.add_argument("--ref", default = PINNED_DEVTOOLS_REF, metavar = "REF", help = f"devtools git ref (SHA, tag or branch) the generated callers pin (default: {PINNED_DEVTOOLS_REF}; 'master' is the escape hatch for break-glass consumption of an unmerged fix)")
     args = parser.parse_args()
 
+    if args.trunk is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", args.trunk):
+        # The trunk lands inside `branches: [...]` as a YAML scalar: a quote,
+        # a bracket or a newline would either broaden the trigger to a glob or
+        # write a file that does not parse. Same shape as --ref, same refusal.
+        logger.error(f"--trunk {args.trunk!r} is not a valid branch name (letters, digits, '.', '_', '/', '-')")
+        return 2
+
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", args.ref or ""):
         logger.error(f"--ref {args.ref!r} is not a valid git ref (letters, digits, '.', '_', '/', '-')")
         return 2
@@ -999,6 +1006,21 @@ def unparsed_devtools_uses(text: str) -> list[str]:
 
     return leftovers
 
+
+
+def trunk_render(filename: str, trunk: str) -> str:
+    """The canonical bytes of caller *filename* rendered for *trunk*.
+
+    ``REQUIRED_WORKFLOWS`` and ``OPT_IN_GATES`` carry templates ALREADY rendered
+    at the pinned ref with the default trunk, so re-rendering those with another
+    trunk is an identity call — the alias checks would compare a main-trunk
+    repository against master bytes and, finding no alias, report the caller as
+    missing. The one place the un-rendered source lives is
+    :data:`TEMPLATE_SOURCES`; render from it.
+    """
+
+    return render_caller(TEMPLATE_SOURCES[filename], PINNED_DEVTOOLS_REF, trunk)
+
 def caller_render_state(text: str, template: str, trunk: str = "master") -> tuple[str, str]:
     """Classify *text* against a caller *template* by the ref it renders at.
 
@@ -1259,7 +1281,7 @@ def workflow_drift_problems(workflows_dir: Path, trunk: str | None = None) -> li
         rel = f".github/workflows/{filename}"
 
         if not path.is_file():
-            alias = _canonical_alias(workflows_dir, template, filename)
+            alias = _canonical_alias(workflows_dir, trunk_render(filename, trunk), filename)
 
             if alias is not None:
                 continue
@@ -1284,11 +1306,11 @@ def alias_warnings(workflows_dir: Path, trunk: str | None = None) -> list[str]:
     warnings: list[str] = []
     trunk = trunk or trunk_of(workflows_dir)
 
-    for filename, template, _label in REQUIRED_WORKFLOWS:
+    for filename, _rendered, _label in REQUIRED_WORKFLOWS:
         if (workflows_dir / filename).is_file():
             continue
 
-        alias = _canonical_alias(workflows_dir, render_caller(template, PINNED_DEVTOOLS_REF, trunk), filename)
+        alias = _canonical_alias(workflows_dir, trunk_render(filename, trunk), filename)
 
         if alias is not None:
             warnings.append(f".github/workflows/{filename} present only as {alias.name} — rename it to {filename} (regenerating would install a second caller)")

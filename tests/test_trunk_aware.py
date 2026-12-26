@@ -29,6 +29,7 @@ from celestia_devtools.repo.init import (
     caller_render_state,
     render_caller,
     trunk_of,
+    trunk_render,
 )
 
 REF = PINNED_DEVTOOLS_REF
@@ -105,3 +106,52 @@ def test_init_trunk_main_writes_main_callers_and_checks_clean(tmp_path):
     assert "      - main" in depspec
     problems = init_mod.workflow_drift_problems(repo / ".github" / "workflows", "main")
     assert not [p for p in problems if "depspec-lint" in p], problems
+
+
+def test_fleet_audit_reads_a_main_trunk_repository_as_clean(tmp_path):
+    # S1: fleet_audit once handed trunk_of the repo ROOT, whose parent.parent
+    # walked to the workspace parent and read as master for every repository —
+    # so a main-trunk repo with byte-perfect main callers reported drifted.
+    from celestia_devtools.repo import fleet_audit
+    repo = tmp_path / "repo"
+    workflows = repo / ".github" / "workflows"
+    workflows.mkdir(parents=True)
+    for filename in ("commit-msg-lint.yml", "ci-cache.yml", "pr-title-check.yml", "depspec-lint.yml"):
+        (workflows / filename).write_text(trunk_render(filename, "main"), encoding="utf-8")
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+    subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", "https://example.invalid/x.git"], check=True)
+    subprocess.run(["git", "-C", str(repo), "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"], check=True)
+    subprocess.run(["git", "-C", str(repo), "add", ".github"], check=True)
+    # core.hooksPath= disables the family commit hooks for the fixture commit.
+    subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.email=t@invalid", "-c", "user.name=t", "-c", "core.hooksPath=", "commit", "-q", "-m", "init"],
+        check=True,
+    )
+    report = fleet_audit.scan_repository(repo)
+    assert not [p for p in report.problems if "drifted" in p], report.problems
+
+
+def test_a_main_trunk_alias_counts_as_in_place(tmp_path):
+    # S2a: the alias checks once re-rendered an ALREADY-rendered constant, so
+    # the trunk was an identity call: a main repo whose cache-policy.yml carries
+    # the byte-perfect main ci-cache caller was told ci-cache.yml is MISSING —
+    # following that advice installs a second caller for the same check.
+    workflows = tmp_path / ".github" / "workflows"
+    workflows.mkdir(parents=True)
+    (workflows / "cache-policy.yml").write_text(trunk_render("ci-cache.yml", "main"), encoding="utf-8")
+    missing = [p for p in init_mod.workflow_drift_problems(workflows, "main") if "ci-cache.yml" in p]
+    assert not missing, missing  # the main-form alias counts as in place
+    warnings = init_mod.alias_warnings(workflows, "main")
+    assert any("present only as cache-policy.yml" in w for w in warnings), warnings
+    assert not init_mod.alias_warnings(workflows, "master")
+
+
+def test_trunk_flag_rejects_a_yaml_broadening_value(monkeypatch):
+    # S2b: `--trunk 'main, "*"'` would parse as branches: ['main', '*'].
+    import sys as _sys
+    monkeypatch.setattr(_sys, "argv", ["init", "--trunk", 'main, "*"'])
+    assert init_mod.main() == 2
+    monkeypatch.setattr(_sys, "argv", ["init", "--trunk", "release/*"])
+    assert init_mod.main() == 2
+    monkeypatch.setattr(_sys, "argv", ["init", "--trunk", "__TRUNK__"])
+    assert init_mod.main() == 2

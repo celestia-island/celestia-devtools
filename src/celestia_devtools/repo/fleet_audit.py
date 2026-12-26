@@ -380,7 +380,10 @@ def scan_repository(repo: Path) -> repo_report:
         write_texts(texts, Path(scratch) / "workflows")
         # The scratch tree has no .git, so the trunk cannot be detected from it:
         # read it from the repository itself (origin/HEAD), once, and thread it.
-        repo_trunk = init_trunk_of(repo)
+        # trunk_of resolves the repository from the WORKFLOWS dir it is handed
+        # (workflows_dir.parent.parent): the repo root itself would walk up to
+        # the parent of the workspace and read as master for every repository.
+        repo_trunk = init_trunk_of(repo / ".github" / "workflows")
         report.problems = workflow_drift_problems(Path(scratch) / "workflows", repo_trunk)
         report.warnings = (
             alias_warnings(Path(scratch) / "workflows", repo_trunk)
