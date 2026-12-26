@@ -110,7 +110,7 @@ sudo -u lab ./vm-runner-bootstrap.sh --check  # 只报告漂移，有漂移则 e
 
 它修三件事：
 
-1. **`~/.cargo/config.toml` → rsproxy**（`sparse+https://rsproxy.cn/index/`）。
+1. **`~/.cargo/config.toml` → crates.io 直连**（2026-12-26 起；rsproxy 曾 504 抖动一天。镜像改为 opt-in：`CARGO_MIRROR=rsproxy` 才烘 `replace-with`）。
    2026-11-01 起 TUNA 对整个 fleet 返回 403（域名根也 403，是镜像侧拒绝，不是我们的代理），
    旧配置指向 TUNA ⇒ 全农场 Rust 作业死在 `failed to query replaced source registry`。
 1. **`~/.gitconfig` 的 `url.<gh-ci-x>.insteadOf`**——把 github.com 的 org URL 改写到
