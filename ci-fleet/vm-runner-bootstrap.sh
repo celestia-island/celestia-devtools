@@ -8,12 +8,12 @@
 #   every Rust job and every cross-repo checkout, and both have broken in
 #   production:
 #
-#   1. ~/.cargo/config.toml — the crates.io source replacement. It pointed at
-#      TUNA until 2026-11-01, when TUNA began answering 403 to this fleet
-#      (the domain root 403s too, so it is the mirror blocking our egress, not
-#      our proxy). Every Rust job then died at dependency resolution, which
-#      looks exactly like a code failure. `index.crates.io` works directly as a
-#      fallback but rsproxy is the CN-fast default.
+#   1. ~/.cargo/config.toml — the crates.io source. The fleet ran a source
+#      replacement (TUNA, then rsproxy from 2026-11-01 when TUNA began
+#      answering 403) until 2026-12-26, when rsproxy began flapping 504 and
+#      the fleet went back to crates.io direct (crates.io is not blocked from
+#      these nodes). A mirror is now opt-in: CARGO_MIRROR=rsproxy re-enables
+#      the replacement for a session that needs it.
 #
 #   2. ~/.gitconfig url.<alias>.insteadOf — the org's internal linkage (see
 #      celestia-devtools README / `npm/link_siblings.py`): github.com URLs are
@@ -32,7 +32,9 @@
 set -euo pipefail
 
 REPOS=(akivili arona entelecheia evernight kei-wire shittim-chest)
-CARGO_MIRROR_NAME="rsproxy"
+# Empty = crates.io direct (the fleet default since 2026-12-26). Set to a
+# known mirror name to bake a source replacement instead.
+CARGO_MIRROR_NAME="${CARGO_MIRROR:-}"
 CARGO_MIRROR_URL="sparse+https://rsproxy.cn/index/"
 CHECK_ONLY=0
 [ "${1:-}" = "--check" ] && CHECK_ONLY=1
@@ -49,13 +51,20 @@ act()  { printf '  [apply] %s\n' "$*"; changed=$((changed + 1)); }
 want_cargo() {
   cat <<EOF
 # Managed by celestia-devtools ci-fleet/vm-runner-bootstrap.sh — do not hand-edit.
-# TUNA started answering 403 to this fleet on 2026-11-01; rsproxy is the tested
-# replacement (index.crates.io also works directly if rsproxy ever dies).
+# crates.io direct (no source replacement) since 2026-12-26: rsproxy flapped 504
+# and crates.io is not blocked from these nodes. A mirror is opt-in via
+# CARGO_MIRROR=<name>; see the script header.
+EOF
+  if [ -n "$CARGO_MIRROR_NAME" ]; then
+    cat <<EOF
 [source.crates-io]
 replace-with = "$CARGO_MIRROR_NAME"
 
 [source.$CARGO_MIRROR_NAME]
 registry = "$CARGO_MIRROR_URL"
+EOF
+  fi
+  cat <<EOF
 
 [net]
 git-fetch-with-cli = true
@@ -64,11 +73,12 @@ EOF
 
 say "== cargo source replacement =="
 cfg="$HOME/.cargo/config.toml"
-if [ -f "$cfg" ] && grep -qF "$CARGO_MIRROR_URL" "$cfg"; then
-  ok "already on $CARGO_MIRROR_NAME"
+cargo_marker="${CARGO_MIRROR_URL:-crates.io direct (no source replacement)}"
+if [ -f "$cfg" ] && grep -qF "$cargo_marker" "$cfg"; then
+  ok "already on ${CARGO_MIRROR_NAME:-crates.io direct}"
 else
   if [ "$CHECK_ONLY" = 1 ]; then
-    warn "$cfg is not using $CARGO_MIRROR_NAME"
+    warn "$cfg is not on ${CARGO_MIRROR_NAME:-crates.io direct}"
   else
     mkdir -p "$HOME/.cargo"
     [ -f "$cfg" ] && cp -p "$cfg" "$cfg.bak-$(date +%Y%m%d-%H%M%S)"
@@ -114,8 +124,13 @@ done
 # ── 4. live checks (only when we can actually reach out) ────────────────────
 if [ "$CHECK_ONLY" = 0 ]; then
   say "== live checks =="
-  code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 "${CARGO_MIRROR_URL#sparse+}config.json" || echo "000")"
-  if [ "$code" = "200" ]; then ok "$CARGO_MIRROR_NAME index answers 200"; else warn "$CARGO_MIRROR_NAME index answered $code"; fi
+  if [ -n "$CARGO_MIRROR_NAME" ]; then
+    code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 "${CARGO_MIRROR_URL#sparse+}config.json" || echo "000")"
+    if [ "$code" = "200" ]; then ok "$CARGO_MIRROR_NAME index answers 200"; else warn "$CARGO_MIRROR_NAME index answered $code"; fi
+  else
+    code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 https://index.crates.io/config.json || echo "000")"
+    if [ "$code" = "200" ]; then ok "crates.io sparse index answers 200"; else warn "crates.io sparse index answered $code"; fi
+  fi
   if timeout 25 git ls-remote "gh-ci-entelecheia:celestia-island/entelecheia.git" refs/heads/master >/dev/null 2>&1; then
     ok "cross-repo alias resolves (entelecheia)"
   else
