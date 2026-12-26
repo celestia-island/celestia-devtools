@@ -166,14 +166,15 @@ def test_an_auto_detected_unrenderable_trunk_is_refused(tmp_path):
     # so it refuses what cannot be rendered, flag or detection alike.
     import pytest
     repo = tmp_path / "repo"
-    (repo / ".github" / "workflows").mkdir(parents=True)
+    repo.mkdir()  # no workflows dir: the up-front check must not even create it
     subprocess.run(["git", "init", "-q", "-b", "x]y"], cwd=repo, check=True)
     subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", "https://example.invalid/x.git"], check=True)
     subprocess.run(["git", "-C", str(repo), "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/x]y"], check=True)
     assert trunk_of(repo / ".github" / "workflows") == "x]y"
     with pytest.raises(ValueError, match="renderable"):
         init_mod._ensure_workflows(repo, force=True, gates=(), trunk=None)
-    assert not (repo / ".github" / "workflows" / "ci-cache.yml").exists()
+    # Up front, before mkdir: nothing is left behind, not even the directory.
+    assert not (repo / ".github").exists()
     with pytest.raises(ValueError):
         render_caller(TEMPLATE_SOURCES["ci-cache.yml"], REF, "x,y")
 
@@ -195,7 +196,14 @@ def test_a_check_on_an_unrenderable_trunk_reports_the_repo_instead_of_raising(tm
     from celestia_devtools.repo import fleet_audit
     repo = tmp_path / "repo"
     (repo / ".github" / "workflows").mkdir(parents=True)
-    (repo / ".github" / "workflows" / "ci.yml").write_text("name: ci\n", encoding="utf-8")  # git tracks no empty dir
+    # A real devtools caller and a real opt-in gate file, so the unpinned and
+    # opt-in channels actually reach caller_render_state — with only a bare
+    # ci.yml their guards were asserted vacuously (mutation lane: removing
+    # either guard left every test green while a carrying repo raised).
+    workflows = repo / ".github" / "workflows"
+    (workflows / "ci.yml").write_text("name: ci\n", encoding="utf-8")  # git tracks no empty dir
+    (workflows / "commit-msg-lint.yml").write_text(render_caller(TEMPLATE_SOURCES["commit-msg-lint.yml"], REF, "main"), encoding="utf-8")
+    (workflows / "p0-gate.yml").write_text(render_caller(TEMPLATE_SOURCES["p0-gate.yml"], REF, "main"), encoding="utf-8")
     subprocess.run(["git", "init", "-q", "-b", "x]y"], cwd=repo, check=True)
     subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", "https://example.invalid/x.git"], check=True)
     subprocess.run(["git", "-C", str(repo), "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/x]y"], check=True)
