@@ -843,7 +843,7 @@ for _name, (_filename, _c, _l) in OPT_IN_GATES.items():
 #:
 #: * ``_RLR`` — runner / lane / devtools-ref in that order, no comments (19 repos).
 #: * ``_OLDJOB`` — ``name: Depspec-Lint`` and the job keyed ``check`` (the first
-#:   hand-written generation, 4 repos).
+#:   hand-written generation, 5 repos).
 #: * ``_MAIN`` — the full form on a ``main``-trunk repository; the generator
 #:   renders ``master`` (trunk awareness is a separate slice), so until then
 #:   this reading keeps github.io out of ``drifted``.
