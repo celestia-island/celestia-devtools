@@ -937,6 +937,12 @@ _T_DEPSPEC_LINT_PRE_VIS = _T_DEPSPEC_LINT.replace(
     1,
 )
 
+_T_DEPSPEC_LINT_ADVISORY_PRE_VIS = _T_DEPSPEC_LINT_ADVISORY.replace(
+    '      # The lane is chosen by the org variables (the same switch\n      # commit-msg-lint.yml uses): private repositories are billed per hosted\n      # minute, which is why the family routes them to the self-hosted fleet,\n      # and where those variables are unset the hosted runner applies.',
+    '      # This repository is private: a hosted job is billed per minute, so the\n      # lint runs on the self-hosted fleet the org variables name (the same\n      # switch commit-msg-lint.yml uses); the hosted fallback only applies\n      # where the variables are unset.',
+    1,
+)
+
 _T_DEPSPEC_LINT_MAIN = _T_DEPSPEC_LINT_BARE.replace("      - __TRUNK__", "      - main")
 _T_DEPSPEC_LINT_BARE_ADVISORY = _T_DEPSPEC_LINT_BARE.replace("    uses: celestia-island/celestia-devtools/.github/workflows/depspec-lint.yml@__DEVTOOLS_REF__", "    uses: celestia-island/celestia-devtools/.github/workflows/depspec-lint.yml@__DEVTOOLS_REF__" + chr(10) + "    with:" + chr(10) + "      strict: false", 1)
 
@@ -949,6 +955,7 @@ LEGACY_TEMPLATE_VARIANTS: dict[str, tuple[str, ...]] = {
         _T_DEPSPEC_LINT_OLDJOB_LOWER,
         _T_DEPSPEC_LINT_OLDJOB_REF,
         _T_DEPSPEC_LINT_PRE_VIS,
+        _T_DEPSPEC_LINT_ADVISORY_PRE_VIS,
         _T_DEPSPEC_LINT_MAIN,
         _T_DEPSPEC_LINT_BARE_ADVISORY,
         _T_DEPSPEC_LINT_BARE.replace(
@@ -963,6 +970,10 @@ LEGACY_TEMPLATE_VARIANTS: dict[str, tuple[str, ...]] = {
     _T_P0_GATE: (_T_P0_GATE_PRE_L183,),
     _T_CNB_OVERFLOW: (_T_CNB_OVERFLOW_PRE_L183,)
 }
+#: The advisory twin of :data:`_T_DEPSPEC_LINT_PRE_VIS`: the advisory render the
+#: first wave would have carried before the comment changed. Classified when the
+#: advisory gate is the base (``--gate depspec-advisory``).
+LEGACY_TEMPLATE_VARIANTS[_T_DEPSPEC_LINT_ADVISORY] = (_T_DEPSPEC_LINT_ADVISORY_PRE_VIS,)
 
 #: The three callers every repository needs, in generation order. Both the
 #: generator and ``--check`` read this table, so a new required caller cannot be

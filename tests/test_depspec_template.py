@@ -33,6 +33,7 @@ from celestia_devtools.repo.init import (
     _T_DEPSPEC_LINT_ADVISORY,
     _T_DEPSPEC_LINT_BARE,
     _T_DEPSPEC_LINT_PRE_VIS,
+    _T_DEPSPEC_LINT_ADVISORY_PRE_VIS,
     caller_render_state,
     render_caller,
 )
@@ -223,7 +224,7 @@ def test_the_legacy_registry_keeps_every_fleet_shape():
     assert any("      - main" in r for r in rendered), "MAIN (github.io)"
     assert any("strict: false" in r and "runner" not in r for r in rendered), "BARE_ADVISORY (plana)"
     assert any("strict: false" in r and "runner" in r for r in rendered), "WOWSP"
-    assert len(shapes) == 9  # BARE, RLR, OLDJOB, OLDJOB_LOWER, OLDJOB_REF, PRE_VIS, MAIN, BARE_ADVISORY, WOWSP
+    assert len(shapes) == 10  # BARE, RLR, OLDJOB, OLDJOB_LOWER, OLDJOB_REF, PRE_VIS, ADVISORY_PRE_VIS, MAIN, BARE_ADVISORY, WOWSP
 
 
 def test_the_canonical_renders_are_pinned_by_hash():
@@ -252,6 +253,12 @@ def test_the_pre_visibility_canonical_bytes_read_as_stale_not_drifted():
     # the real superseded render) still classified drifted.
     import hashlib
     assert hashlib.sha256(old.encode()).hexdigest() == "05f255257af8ef6615437e62e799275b041516ec0ef13018778708a1d262511c"
+    # The advisory twin too: the wave had no advisory PR, but the same template
+    # edit changed that render, so those bytes must advance, not accuse.
+    adv_old = render_caller(_T_DEPSPEC_LINT_ADVISORY_PRE_VIS, REF)
+    assert hashlib.sha256(adv_old.encode()).hexdigest() == "e0cabbaba07fa1f32856afffdb3b96e6122281069446d0e1d840a91a491cde5e"
+    assert caller_render_state(adv_old, _T_DEPSPEC_LINT_ADVISORY)[0] == "stale"
+    assert _T_DEPSPEC_LINT_ADVISORY_PRE_VIS in LEGACY_TEMPLATE_VARIANTS[_T_DEPSPEC_LINT_ADVISORY]
     assert old != render_caller(_T_DEPSPEC_LINT, REF)
     assert caller_render_state(old, _T_DEPSPEC_LINT)[0] == "stale"
     assert _T_DEPSPEC_LINT_PRE_VIS in LEGACY_TEMPLATE_VARIANTS[_T_DEPSPEC_LINT]
