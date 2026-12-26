@@ -32,6 +32,7 @@ from celestia_devtools.repo.init import (
     _T_DEPSPEC_LINT,
     _T_DEPSPEC_LINT_ADVISORY,
     _T_DEPSPEC_LINT_BARE,
+    _T_DEPSPEC_LINT_PRE_VIS,
     caller_render_state,
     render_caller,
 )
@@ -222,7 +223,7 @@ def test_the_legacy_registry_keeps_every_fleet_shape():
     assert any("      - main" in r for r in rendered), "MAIN (github.io)"
     assert any("strict: false" in r and "runner" not in r for r in rendered), "BARE_ADVISORY (plana)"
     assert any("strict: false" in r and "runner" in r for r in rendered), "WOWSP"
-    assert len(shapes) == 8  # BARE, RLR, OLDJOB, OLDJOB_LOWER, OLDJOB_REF, MAIN, BARE_ADVISORY, WOWSP
+    assert len(shapes) == 9  # BARE, RLR, OLDJOB, OLDJOB_LOWER, OLDJOB_REF, PRE_VIS, MAIN, BARE_ADVISORY, WOWSP
 
 
 def test_the_canonical_renders_are_pinned_by_hash():
@@ -232,9 +233,20 @@ def test_the_canonical_renders_are_pinned_by_hash():
     # purpose means updating this hash in the same PR and saying why.
     import hashlib
     expected = {
-        "strict": "d0515d55e60633873a2831c96cc5b0e393ac6004b391117d49217877ceb3ac10",
-        "advisory": "a38c73318eb1426e5f4b607a20e991254daba63420512f9d449ecc0133f675c4",
+        "strict": "9b4b35273ce250c9d953ab6a19eef734650e406b82d77004b3ad888de6568d96",
+        "advisory": "7de9274801d02732b435000de5e5c76df54ef011f2a10620daf576385d8140bc",
     }
     for name, template in (("strict", _T_DEPSPEC_LINT), ("advisory", _T_DEPSPEC_LINT_ADVISORY)):
         digest = hashlib.sha256(render_caller(template, REF).encode("utf-8")).hexdigest()
         assert digest == expected[name], (name, digest)
+
+
+def test_the_pre_visibility_canonical_bytes_read_as_stale_not_drifted():
+    # MUT:drop-pre-vis-legacy — the first regeneration wave was in flight when the
+    # comment became visibility-neutral, so seven open PRs carry these bytes. They
+    # must read generator-owned `stale` (advance by regenerating), not `drifted`
+    # (a hand-edit accusation the PR bodies would then have to answer).
+    old = render_caller(_T_DEPSPEC_LINT_PRE_VIS, REF)
+    assert old != render_caller(_T_DEPSPEC_LINT, REF)
+    assert caller_render_state(old, _T_DEPSPEC_LINT)[0] == "stale"
+    assert _T_DEPSPEC_LINT_PRE_VIS in LEGACY_TEMPLATE_VARIANTS[_T_DEPSPEC_LINT]

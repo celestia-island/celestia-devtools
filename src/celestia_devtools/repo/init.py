@@ -812,8 +812,8 @@ jobs:
 #: no manifests (`family-versions` treats an empty scan as an error) or no tags.
 #: Depspec two-form gate caller (2026-12-26). The 36 hand-written callers in the
 #: fleet came in two shapes: the full form below (both layers pinned, runner and
-#: lane routed through the org variables so this gate runs on the self-hosted
-#: fleet) and a bare ``uses:``-only form registered in
+#: lane chosen by the org variables, defaulting to the hosted runner) and a
+#: bare ``uses:``-only form registered in
 #: :data:`LEGACY_TEMPLATE_VARIANTS` as a superseded variant so it classifies as
 #: generator-owned ``stale`` rather than hand-edited ``drifted``.
 _T_DEPSPEC_LINT = """\
@@ -831,10 +831,10 @@ jobs:
       # Pin both layers (devtools docs/en/ci/workflows.md): the YAML ref above
       # freezes the workflow file, this freezes the CLI the bootstrap installs.
 __DEVTOOLS_REF_INPUT__
-      # Private repositories are billed per hosted minute, so the lint runs on
-      # the self-hosted fleet the org variables name (the same switch
-      # commit-msg-lint.yml uses); where the variables are unset, or the lane is
-      # down, the hosted runner applies.
+      # The lane is chosen by the org variables (the same switch
+      # commit-msg-lint.yml uses): private repositories are billed per hosted
+      # minute, which is why the family routes them to the self-hosted fleet,
+      # and where those variables are unset the hosted runner applies.
       runner: ${{ vars.LINT_RUNNER || '["ubuntu-latest"]' }}
       lane: ${{ vars.LINT_LANE || 'hosted' }}
 """
@@ -927,6 +927,16 @@ _T_DEPSPEC_LINT_RLR = _T_DEPSPEC_LINT_BARE.replace(
 _T_DEPSPEC_LINT_OLDJOB = _T_DEPSPEC_LINT_BARE.replace("name: Depspec Lint", "name: Depspec-Lint").replace("  depspec:", "  check:")
 _T_DEPSPEC_LINT_OLDJOB_LOWER = _T_DEPSPEC_LINT_OLDJOB.replace("name: Depspec-Lint", "name: depspec-Lint")
 _T_DEPSPEC_LINT_OLDJOB_REF = _T_DEPSPEC_LINT_OLDJOB.replace("    uses: celestia-island/celestia-devtools/.github/workflows/depspec-lint.yml@__DEVTOOLS_REF__", "    uses: celestia-island/celestia-devtools/.github/workflows/depspec-lint.yml@__DEVTOOLS_REF__" + chr(10) + "    with:" + chr(10) + "      devtools-ref: __DEVTOOLS_REF__", 1)
+#: The canonical bytes this template rendered BEFORE its comment was made
+#: visibility-neutral (2026-12-27). The first regeneration wave was already in
+#: flight with these bytes when the wording changed, so they stay a
+#: generator-owned rendering: stale, advance by regenerating.
+_T_DEPSPEC_LINT_PRE_VIS = _T_DEPSPEC_LINT.replace(
+    '      # The lane is chosen by the org variables (the same switch\n      # commit-msg-lint.yml uses): private repositories are billed per hosted\n      # minute, which is why the family routes them to the self-hosted fleet,\n      # and where those variables are unset the hosted runner applies.',
+    '      # Private repositories are billed per hosted minute, so the lint runs on\n      # the self-hosted fleet the org variables name (the same switch\n      # commit-msg-lint.yml uses); where those variables are unset, the hosted\n      # runner applies.',
+    1,
+)
+
 _T_DEPSPEC_LINT_MAIN = _T_DEPSPEC_LINT_BARE.replace("      - __TRUNK__", "      - main")
 _T_DEPSPEC_LINT_BARE_ADVISORY = _T_DEPSPEC_LINT_BARE.replace("    uses: celestia-island/celestia-devtools/.github/workflows/depspec-lint.yml@__DEVTOOLS_REF__", "    uses: celestia-island/celestia-devtools/.github/workflows/depspec-lint.yml@__DEVTOOLS_REF__" + chr(10) + "    with:" + chr(10) + "      strict: false", 1)
 
@@ -938,6 +948,7 @@ LEGACY_TEMPLATE_VARIANTS: dict[str, tuple[str, ...]] = {
         _T_DEPSPEC_LINT_OLDJOB,
         _T_DEPSPEC_LINT_OLDJOB_LOWER,
         _T_DEPSPEC_LINT_OLDJOB_REF,
+        _T_DEPSPEC_LINT_PRE_VIS,
         _T_DEPSPEC_LINT_MAIN,
         _T_DEPSPEC_LINT_BARE_ADVISORY,
         _T_DEPSPEC_LINT_BARE.replace(
