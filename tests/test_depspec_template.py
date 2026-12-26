@@ -185,8 +185,9 @@ def test_following_the_hint_converges_to_clean(tmp_path):
 )
 def test_a_canonical_caller_at_a_non_current_ref_is_still_reported(template):
     # MUT:sibling-clean-at-any-ref — the sibling branch once returned clean for
-    # ANY ref, so arona (canonical strict at an older pin) went silent and the
-    # next pin bump would have advanced every depspec caller without a word.
+    # ANY ref, and the audit keeps the best state across the gates owning a file,
+    # so that clean outranked the strict gate's stale for arona (canonical strict
+    # at an older pin) — it went silent until the mutation lane measured it.
     text = render_caller(template, REF[:-4] + "0000")
     assert caller_render_state(text, _T_DEPSPEC_LINT)[0] == "stale"
     assert caller_render_state(text, _T_DEPSPEC_LINT_ADVISORY)[0] == "stale"
@@ -213,7 +214,7 @@ def test_the_legacy_registry_keeps_every_fleet_shape():
     shapes = LEGACY_TEMPLATE_VARIANTS[_T_DEPSPEC_LINT]
     rendered = [render_caller(s, REF) for s in shapes]
     assert any("runner:" in r and "strict" not in r for r in rendered), "RLR (19 repos)"
-    assert any("  check:" in r and "with:" not in r for r in rendered), "OLDJOB (4 repos)"
+    assert any("  check:" in r and "with:" not in r for r in rendered), "OLDJOB (the old-job family, 5 repos incl. the ±ref variants)"
     assert any("name: depspec-Lint" in r for r in rendered), "OLDJOB_LOWER (himari)"
     assert any("  check:" in r and "devtools-ref" in r for r in rendered), "OLDJOB_REF (0721)"
     assert any("      - main" in r for r in rendered), "MAIN (github.io)"
