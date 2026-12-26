@@ -21,6 +21,8 @@ Pinned here:
 
 from __future__ import annotations
 
+import pytest
+
 from celestia_devtools.repo import init as init_mod
 from celestia_devtools.repo.init import (
     LEGACY_TEMPLATE_VARIANTS,
@@ -175,3 +177,46 @@ def test_following_the_hint_converges_to_clean(tmp_path):
     init_mod._ensure_workflows(root, force=True, gates=("depspec-advisory",))
     after = (workflows / "depspec-lint.yml").read_text(encoding="utf-8")
     assert caller_render_state(after, _T_DEPSPEC_LINT_ADVISORY)[0] == "clean"
+
+
+@pytest.mark.parametrize(
+    "template",
+    [_T_DEPSPEC_LINT, _T_DEPSPEC_LINT_ADVISORY],
+)
+def test_a_canonical_caller_at_a_non_current_ref_is_still_reported(template):
+    # MUT:sibling-clean-at-any-ref — the sibling branch once returned clean for
+    # ANY ref, so arona (canonical strict at an older pin) went silent and the
+    # next pin bump would have advanced every depspec caller without a word.
+    text = render_caller(template, REF[:-4] + "0000")
+    assert caller_render_state(text, _T_DEPSPEC_LINT)[0] == "stale"
+    assert caller_render_state(text, _T_DEPSPEC_LINT_ADVISORY)[0] == "stale"
+    floating = render_caller(template, "master")
+    assert caller_render_state(floating, _T_DEPSPEC_LINT)[0] == "master"
+    assert caller_render_state(floating, _T_DEPSPEC_LINT_ADVISORY)[0] == "master"
+    current = render_caller(template, REF)
+    assert caller_render_state(current, _T_DEPSPEC_LINT)[0] == "clean"
+    assert caller_render_state(current, _T_DEPSPEC_LINT_ADVISORY)[0] == "clean"
+
+
+def test_a_stale_canonical_strict_caller_is_warned_and_hinted_to_its_gate(tmp_path):
+    workflows = tmp_path / ".github" / "workflows"
+    workflows.mkdir(parents=True)
+    (workflows / "depspec-lint.yml").write_text(render_caller(_T_DEPSPEC_LINT, REF[:-4] + "0000"), encoding="utf-8")
+    hints = {w for w in init_mod.opt_in_drift_warnings(workflows) if "depspec" in w}
+    assert hints and all("--gate depspec --force" in w for w in hints), hints
+    assert init_mod.unpinned_caller_warnings(workflows)
+
+
+def test_the_legacy_registry_keeps_every_fleet_shape():
+    # MUT:drop-a-legacy-shape — removing one entry would push that shape's
+    # repositories (19 for RLR) from stale into drifted with no test red.
+    shapes = LEGACY_TEMPLATE_VARIANTS[_T_DEPSPEC_LINT]
+    rendered = [render_caller(s, REF) for s in shapes]
+    assert any("runner:" in r and "strict" not in r for r in rendered), "RLR (19 repos)"
+    assert any("  check:" in r and "with:" not in r for r in rendered), "OLDJOB (4 repos)"
+    assert any("name: depspec-Lint" in r for r in rendered), "OLDJOB_LOWER (himari)"
+    assert any("  check:" in r and "devtools-ref" in r for r in rendered), "OLDJOB_REF (0721)"
+    assert any("      - main" in r for r in rendered), "MAIN (github.io)"
+    assert any("strict: false" in r and "runner" not in r for r in rendered), "BARE_ADVISORY (plana)"
+    assert any("strict: false" in r and "runner" in r for r in rendered), "WOWSP"
+    assert len(shapes) == 8  # BARE, RLR, OLDJOB, OLDJOB_LOWER, OLDJOB_REF, MAIN, BARE_ADVISORY, WOWSP

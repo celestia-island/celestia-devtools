@@ -998,9 +998,13 @@ def caller_render_state(text: str, template: str) -> tuple[str, str]:
         # generator-owned, just one regeneration behind — warn, don't error.
         for sibling in ALT_TEMPLATE_VARIANTS.get(template, ()):
             if text.rstrip() == render_caller(sibling, candidate).rstrip():
-                # A sibling canonical shape at the same ref is this repo's
-                # own choice (strict vs advisory): in place, not stale.
-                return "clean", candidate
+                # A sibling canonical shape (strict vs advisory) is this repo's
+                # own choice, so it is judged exactly like the primary shape: in
+                # place only at the current pin; a floating or older ref is still
+                # reported, or the next pin bump would advance this file silently.
+                if candidate == PINNED_DEVTOOLS_REF:
+                    return "clean", candidate
+                return ("master" if candidate == "master" else "stale"), candidate
         for legacy in LEGACY_TEMPLATE_VARIANTS.get(template, ()):
             # Trailing blank lines are not a hand edit: three fleet files differ
             # from their shape only by EOF whitespace.
