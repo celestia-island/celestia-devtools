@@ -21,3 +21,18 @@ def test_lint_callees_keep_the_lane_fallback():
     for filename in ("commit-msg-lint.yml", "pr-title-check.yml"):
         text = (WORKFLOWS / filename).read_text(encoding = "utf-8")
         assert "vars.LINT_RUNNER || '[\"ubuntu-latest\"]'" in text, filename
+
+def test_semver_callee_reads_its_timeout_from_the_input():
+    # The semver gate is the one callee whose runtime a caller may raise: a
+    # baseline graph of ~1000 crates (plana) outlives the 60-minute literal.
+    # The expression is pinned AS TEXT — a revert to the literal parses to the
+    # same YAML scalar and no audit reads the job line (the mut lane proved
+    # every other gate blind), so this is the only thing that catches it.
+    filename = "semver-checks.yml"
+    text = (WORKFLOWS / filename).read_text(encoding = "utf-8")
+    assert "timeout-minutes: ${{ inputs.timeout-minutes || 60 }}" in text, filename
+    # PyYAML reads the bare `on:` key as the boolean True.
+    inputs = yaml.safe_load(text)[True]["workflow_call"]["inputs"]
+    assert inputs["timeout-minutes"]["type"] == "number", filename
+    assert inputs["timeout-minutes"]["default"] == 60, filename
+    assert inputs["timeout-minutes"]["required"] is False, filename
