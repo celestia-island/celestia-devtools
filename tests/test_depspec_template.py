@@ -101,8 +101,9 @@ def test_advisory_is_not_a_legacy_of_the_strict_gate():
     advisory_text = render_caller(_T_DEPSPEC_LINT_ADVISORY, REF)
     assert caller_render_state(advisory_text, _T_DEPSPEC_LINT_ADVISORY)[0] == "clean"
     # Against the strict template the advisory shape is a SIBLING canonical
-    # rendering (ALT_TEMPLATE_VARIANTS): in place, so `--check` never reddens
-    # an advisory repo and `--gate depspec` never tells it to flip to strict.
+    # rendering (ALT_TEMPLATE_VARIANTS): in place, so `--check` does not redden
+    # an advisory repo and `--gate depspec` does not tell it to flip to strict.
+    # MUT:drop-alt-entry (remove the strict->advisory ALT entry) reds this.
     assert caller_render_state(advisory_text, _T_DEPSPEC_LINT)[0] == "clean"
 
 
@@ -154,7 +155,8 @@ def test_a_stale_caller_is_reported_once_with_the_strict_gate(tmp_path):
 def test_an_advisory_shaped_caller_is_hinted_to_the_advisory_gate(tmp_path):
     # Following the strict hint would write the strict bytes and let the
     # carry-over re-append `strict: false` AFTER `lane:` — a drifted shape that
-    # never converges. The hint must name the gate that reaches clean.
+    # cannot converge. The hint has to name the gate that reaches clean.
+    # MUT:hint-primary-gate (always hint names[0]) reds this.
     workflows = tmp_path / ".github" / "workflows"
     workflows.mkdir(parents=True)
     bare_advisory = [v for v in LEGACY_TEMPLATE_VARIANTS[_T_DEPSPEC_LINT] if "strict: false" in v and "runner" not in v][0]
