@@ -247,6 +247,11 @@ def test_the_pre_visibility_canonical_bytes_read_as_stale_not_drifted():
     # must read generator-owned `stale` (advance by regenerating), not `drifted`
     # (a hand-edit accusation the PR bodies would then have to answer).
     old = render_caller(_T_DEPSPEC_LINT_PRE_VIS, REF)
+    # Pin the BYTES, not just the verdict: a self-consistent fabricated variant
+    # would satisfy every other assertion while the seven open PRs (which carry
+    # the real superseded render) still classified drifted.
+    import hashlib
+    assert hashlib.sha256(old.encode()).hexdigest() == "05f255257af8ef6615437e62e799275b041516ec0ef13018778708a1d262511c"
     assert old != render_caller(_T_DEPSPEC_LINT, REF)
     assert caller_render_state(old, _T_DEPSPEC_LINT)[0] == "stale"
     assert _T_DEPSPEC_LINT_PRE_VIS in LEGACY_TEMPLATE_VARIANTS[_T_DEPSPEC_LINT]

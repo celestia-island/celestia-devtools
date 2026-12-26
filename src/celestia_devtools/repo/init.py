@@ -933,7 +933,7 @@ _T_DEPSPEC_LINT_OLDJOB_REF = _T_DEPSPEC_LINT_OLDJOB.replace("    uses: celestia-
 #: generator-owned rendering: stale, advance by regenerating.
 _T_DEPSPEC_LINT_PRE_VIS = _T_DEPSPEC_LINT.replace(
     '      # The lane is chosen by the org variables (the same switch\n      # commit-msg-lint.yml uses): private repositories are billed per hosted\n      # minute, which is why the family routes them to the self-hosted fleet,\n      # and where those variables are unset the hosted runner applies.',
-    '      # Private repositories are billed per hosted minute, so the lint runs on\n      # the self-hosted fleet the org variables name (the same switch\n      # commit-msg-lint.yml uses); where those variables are unset, the hosted\n      # runner applies.',
+    '      # This repository is private: a hosted job is billed per minute, so the\n      # lint runs on the self-hosted fleet the org variables name (the same\n      # switch commit-msg-lint.yml uses); the hosted fallback only applies\n      # where the variables are unset.',
     1,
 )
 
