@@ -53,6 +53,7 @@ is always regeneration, never hand-editing.
 from __future__ import annotations
 import argparse
 import re
+import subprocess
 from pathlib import Path
 import yaml
 from celestia_devtools import __version__
@@ -88,6 +89,7 @@ def main() -> int:
     parser.add_argument("--no-hooks", action = "store_true", help = "skip automatic commit-msg hook install")
     parser.add_argument("--with-workflows", action = "store_true", help = "also generate the three required org workflows " "(commit-msg lint, CI cache policy, PR title check)")
     parser.add_argument("--gate", action = "append", choices = sorted(OPT_IN_GATES), metavar = "NAME", help = "also (re)generate one opt-in gate caller: " + ", ".join(sorted(OPT_IN_GATES)) + " (repeatable; requires --with-workflows)")
+    parser.add_argument("--trunk", default = None, metavar = "BRANCH", help = "trigger branch the callers wire to (default: origin/HEAD, else master)")
     parser.add_argument("--ref", default = PINNED_DEVTOOLS_REF, metavar = "REF", help = f"devtools git ref (SHA, tag or branch) the generated callers pin (default: {PINNED_DEVTOOLS_REF}; 'master' is the escape hatch for break-glass consumption of an unmerged fix)")
     args = parser.parse_args()
 
@@ -131,7 +133,7 @@ def main() -> int:
         if missing_rules:
             problems.append(f".gitignore missing rule(s) {missing_rules} — run: celestia-devtools init")
 
-        problems.extend(_workflow_drift_problems(Path.cwd() / ".github" / "workflows"))
+        problems.extend(_workflow_drift_problems(Path.cwd() / ".github" / "workflows", args.trunk))
 
         problems.extend(_justfile_shadow_problems(Path.cwd()))
 
@@ -196,7 +198,7 @@ def main() -> int:
 
     # ── Opt-in: GitHub Actions commit-lint workflow ───────────────
     if args.with_workflows:
-        _ensure_workflows(Path.cwd(), force = args.force, gates = tuple(args.gate or ()), ref = args.ref)
+        _ensure_workflows(Path.cwd(), force = args.force, gates = tuple(args.gate or ()), ref = args.ref, trunk = args.trunk)
     elif args.gate:
         logger.error("--gate requires --with-workflows (it extends the generated set)")
         return 2
@@ -250,7 +252,42 @@ _INPUT_MARKER = "__DEVTOOLS_REF_INPUT__\n"
 #: the ref (rendered to ``with:`` + input when pinned; deleted at ``master``).
 _WITH_MARKER = "__DEVTOOLS_REF_WITH__\n"
 
-def render_caller(template: str, ref: str) -> str:
+#: Placeholder for the trigger branch in every caller template. It is replaced by
+#: :func:`render_caller` with the repository's trunk, so one template serves a
+#: ``master``-trunk family and a ``main``-trunk one (celestia-island.github.io).
+#: The default render is ``master``, which is byte-identical to the historical
+#: templates — the un-migrated fleet must not move when trunk awareness lands.
+_TRUNK_MARKER = "__TRUNK__"
+
+
+def trunk_of(workflows_dir: Path) -> str:
+    """The trigger branch of the repository *workflows_dir* belongs to.
+
+    Read from ``refs/remotes/origin/HEAD`` — the same source-of-truth the
+    workspace rules use for the trunk — and fall back to ``master`` when the
+    remote HEAD is not set (a fresh clone, a worktree without the ref). The
+    fallback is the family default, not a guess about the repository.
+    """
+
+    repo_root = workflows_dir.parent.parent
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(repo_root), "symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+            capture_output = True, text = True, timeout = 15, check = False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return "master"
+
+    ref = (out.stdout or "").strip()
+
+    if not ref or out.returncode != 0:
+        return "master"
+
+    branch = ref.rsplit("/", 1)[-1]
+
+    return branch or "master"
+
+def render_caller(template: str, ref: str, trunk: str = "master") -> str:
     """Render a caller *template* against a devtools git *ref*.
 
     ``master`` renders the historical floating form **byte-for-byte**: no
@@ -264,6 +301,7 @@ def render_caller(template: str, ref: str) -> str:
     """
 
     rendered = template.replace(_REF_MARKER, "@" + ref)
+    rendered = rendered.replace(_TRUNK_MARKER, trunk)
     # A legacy variant that carries the ref in a ``with: devtools-ref:`` line
     # (instead of the ``_INPUT_MARKER`` line the canonical templates use) is
     # rendered the same way: the bare marker names the same snapshot.
@@ -433,7 +471,7 @@ on:
   # Basic check (sub-minute, no compile): runs after a squash merge, never on
   # the pull request itself (2026-11-06 trigger policy).
   push:
-    branches: [master]
+    branches: [__TRUNK__]
   workflow_dispatch:
 jobs:
   cache-policy:
@@ -594,7 +632,7 @@ on:
   # Basic check (sub-minute, no compile): runs after a squash merge, never on
   # the pull request itself (2026-11-06 trigger policy).
   push:
-    branches: [master]
+    branches: [__TRUNK__]
   workflow_dispatch:
 jobs:
   family-versions:
@@ -611,7 +649,7 @@ on:
   # Basic check (sub-minute, no compile): runs after a squash merge, never on
   # the pull request itself (2026-11-06 trigger policy).
   push:
-    branches: [master]
+    branches: [__TRUNK__]
   workflow_dispatch:
 jobs:
   verify-versions:
@@ -628,7 +666,7 @@ on:
   # Basic check (sub-minute, no compile): runs after a squash merge, never on
   # the pull request itself (2026-11-06 trigger policy).
   push:
-    branches: [master]
+    branches: [__TRUNK__]
   workflow_dispatch:
 jobs:
   rules-lint:
@@ -667,7 +705,7 @@ on:
   # Overflow/mirror sync: runs after a squash merge and on demand, never on the
   # pull request (2026-11-06 trigger policy).
   push:
-    branches: [master]
+    branches: [__TRUNK__]
   workflow_dispatch:
     inputs:
       target_sha:
@@ -709,7 +747,7 @@ on:
   # Overflow/mirror sync: runs after a squash merge and on demand, never on the
   # pull request (2026-11-06 trigger policy).
   push:
-    branches: [master]
+    branches: [__TRUNK__]
   workflow_dispatch:
     inputs:
       target_sha:
@@ -754,7 +792,7 @@ name: Depspec Lint
 on:
   push:
     branches:
-      - master
+      - __TRUNK__
 
 jobs:
   depspec:
@@ -780,7 +818,7 @@ name: Depspec Lint
 on:
   push:
     branches:
-      - master
+      - __TRUNK__
 
 jobs:
   depspec:
@@ -859,7 +897,7 @@ _T_DEPSPEC_LINT_RLR = _T_DEPSPEC_LINT_BARE.replace(
 _T_DEPSPEC_LINT_OLDJOB = _T_DEPSPEC_LINT_BARE.replace("name: Depspec Lint", "name: Depspec-Lint").replace("  depspec:", "  check:")
 _T_DEPSPEC_LINT_OLDJOB_LOWER = _T_DEPSPEC_LINT_OLDJOB.replace("name: Depspec-Lint", "name: depspec-Lint")
 _T_DEPSPEC_LINT_OLDJOB_REF = _T_DEPSPEC_LINT_OLDJOB.replace("    uses: celestia-island/celestia-devtools/.github/workflows/depspec-lint.yml@__DEVTOOLS_REF__", "    uses: celestia-island/celestia-devtools/.github/workflows/depspec-lint.yml@__DEVTOOLS_REF__" + chr(10) + "    with:" + chr(10) + "      devtools-ref: __DEVTOOLS_REF__", 1)
-_T_DEPSPEC_LINT_MAIN = _T_DEPSPEC_LINT_BARE.replace("      - master", "      - main")
+_T_DEPSPEC_LINT_MAIN = _T_DEPSPEC_LINT_BARE.replace("      - __TRUNK__", "      - main")
 _T_DEPSPEC_LINT_BARE_ADVISORY = _T_DEPSPEC_LINT_BARE.replace("    uses: celestia-island/celestia-devtools/.github/workflows/depspec-lint.yml@__DEVTOOLS_REF__", "    uses: celestia-island/celestia-devtools/.github/workflows/depspec-lint.yml@__DEVTOOLS_REF__" + chr(10) + "    with:" + chr(10) + "      strict: false", 1)
 
 
@@ -961,7 +999,7 @@ def unparsed_devtools_uses(text: str) -> list[str]:
 
     return leftovers
 
-def caller_render_state(text: str, template: str) -> tuple[str, str]:
+def caller_render_state(text: str, template: str, trunk: str = "master") -> tuple[str, str]:
     """Classify *text* against a caller *template* by the ref it renders at.
 
     Returns ``(state, ref)`` where state is one of:
@@ -983,7 +1021,7 @@ def caller_render_state(text: str, template: str) -> tuple[str, str]:
     byte-for-byte is what makes that classification possible.
     """
 
-    if text == render_caller(template, PINNED_DEVTOOLS_REF):
+    if text == render_caller(template, PINNED_DEVTOOLS_REF, trunk):
         return "clean", PINNED_DEVTOOLS_REF
 
     refs = devtools_refs_in(text)
@@ -991,13 +1029,13 @@ def caller_render_state(text: str, template: str) -> tuple[str, str]:
     if len(refs) == 1:
         candidate = refs[0]
 
-        if text == render_caller(template, candidate):
+        if text == render_caller(template, candidate, trunk):
             return ("master" if candidate == "master" else "stale"), candidate
 
         # Superseded generator bytes (e.g. pre-L183 dead PR halves): still
         # generator-owned, just one regeneration behind — warn, don't error.
         for sibling in ALT_TEMPLATE_VARIANTS.get(template, ()):
-            if text.rstrip() == render_caller(sibling, candidate).rstrip():
+            if text.rstrip() == render_caller(sibling, candidate, trunk).rstrip():
                 # A sibling canonical shape (strict vs advisory) is this repo's
                 # own choice, so it is judged exactly like the primary shape: in
                 # place only at the current pin; a floating or older ref is still
@@ -1008,7 +1046,7 @@ def caller_render_state(text: str, template: str) -> tuple[str, str]:
         for legacy in LEGACY_TEMPLATE_VARIANTS.get(template, ()):
             # Trailing blank lines are not a hand edit: three fleet files differ
             # from their shape only by EOF whitespace.
-            if text.rstrip() == render_caller(legacy, candidate).rstrip():
+            if text.rstrip() == render_caller(legacy, candidate, trunk).rstrip():
                 return "stale", candidate
 
     return "drifted", (refs[0] if refs else "?")
@@ -1075,7 +1113,7 @@ def _hint_gate(names: tuple[str, ...], text: str) -> str:
             return name
     return names[0]
 
-def unpinned_caller_warnings(workflows_dir: Path) -> list[str]:
+def unpinned_caller_warnings(workflows_dir: Path, trunk: str | None = None) -> list[str]:
     """Callers of devtools reusable workflows not at the current pin.
 
     Scans every workflow file (not just the table filenames) so hand-written
@@ -1085,6 +1123,7 @@ def unpinned_caller_warnings(workflows_dir: Path) -> list[str]:
     """
 
     warnings: list[str] = []
+    trunk = trunk or trunk_of(workflows_dir)
     table: dict[str, tuple[str, str, str]] = {}
 
     for filename, _rendered, _label in REQUIRED_WORKFLOWS:
@@ -1115,11 +1154,11 @@ def unpinned_caller_warnings(workflows_dir: Path) -> list[str]:
             _RANK = {"clean": 0, "master": 1, "stale": 2, "drifted": 3}
             if entry[2]:
                 state, ref = min(
-                    (caller_render_state(text, GATE_TEMPLATE_SOURCES[n]) for n in entry[2]),
+                    (caller_render_state(text, GATE_TEMPLATE_SOURCES[n], trunk) for n in entry[2]),
                     key=lambda t: _RANK[t[0]],
                 )
             else:
-                state, ref = caller_render_state(text, entry[0])
+                state, ref = caller_render_state(text, entry[0], trunk)
             rel = f".github/workflows/{path.name}"
 
             if state in ("master", "stale"):
@@ -1203,7 +1242,7 @@ def _canonical_alias(workflows_dir: Path, template: str, filename: str) -> Path 
 
     return None
 
-def workflow_drift_problems(workflows_dir: Path) -> list[str]:
+def workflow_drift_problems(workflows_dir: Path, trunk: str | None = None) -> list[str]:
     """Missing/drifted mandatory callers under *workflows_dir* (pure).
 
     A caller rendered at ``@master`` (the fleet's current stock) or at a stale
@@ -1213,6 +1252,7 @@ def workflow_drift_problems(workflows_dir: Path) -> list[str]:
     of going red all at once.
     """
     problems: list[str] = []
+    trunk = trunk or trunk_of(workflows_dir)
 
     for filename, template, _label in REQUIRED_WORKFLOWS:
         path = workflows_dir / filename
@@ -1232,35 +1272,37 @@ def workflow_drift_problems(workflows_dir: Path) -> list[str]:
         if _is_callee_definition(text):
             continue
 
-        state, _ref = caller_render_state(text, TEMPLATE_SOURCES[filename])
+        state, _ref = caller_render_state(text, TEMPLATE_SOURCES[filename], trunk)
 
         if state == "drifted":
             problems.append(f"{rel} drifted ({len(text.encode('utf-8'))} B ≠ canonical {len(template.encode('utf-8'))} B) — run: celestia-devtools init --with-workflows --force")
 
     return problems
 
-def alias_warnings(workflows_dir: Path) -> list[str]:
+def alias_warnings(workflows_dir: Path, trunk: str | None = None) -> list[str]:
     """Mandatory callers that exist under a different (canonical-bytes) name."""
     warnings: list[str] = []
+    trunk = trunk or trunk_of(workflows_dir)
 
     for filename, template, _label in REQUIRED_WORKFLOWS:
         if (workflows_dir / filename).is_file():
             continue
 
-        alias = _canonical_alias(workflows_dir, template, filename)
+        alias = _canonical_alias(workflows_dir, render_caller(template, PINNED_DEVTOOLS_REF, trunk), filename)
 
         if alias is not None:
             warnings.append(f".github/workflows/{filename} present only as {alias.name} — rename it to {filename} (regenerating would install a second caller)")
 
     return warnings
 
-def opt_in_drift_warnings(workflows_dir: Path) -> list[str]:
+def opt_in_drift_warnings(workflows_dir: Path, trunk: str | None = None) -> list[str]:
     """Drifted opt-in callers (warnings, not failures — inputs are hand-edited).
 
     Unpinned (``@master``) and stale-pin forms are generator-owned bytes; they
     get the dedicated pin warning instead of the drift one.
     """
     warnings: list[str] = []
+    trunk = trunk or trunk_of(workflows_dir)
 
     _RANK = {"clean": 0, "master": 1, "stale": 2, "drifted": 3}
     for filename, names in GATES_BY_FILENAME.items():
@@ -1279,7 +1321,7 @@ def opt_in_drift_warnings(workflows_dir: Path) -> list[str]:
         # sibling gate's canonical file (advisory) is never mis-reported as stale
         # under the other gate's name.
         best = min(
-            (caller_render_state(text, GATE_TEMPLATE_SOURCES[n]) + (n,) for n in names),
+            (caller_render_state(text, GATE_TEMPLATE_SOURCES[n], trunk) + (n,) for n in names),
             key=lambda t: (_RANK[t[0]], t[2]),
         )
         state, ref, _best = best
@@ -1295,11 +1337,11 @@ def opt_in_drift_warnings(workflows_dir: Path) -> list[str]:
 
     return warnings
 
-def _workflow_drift_problems(workflows_dir: Path) -> list[str]:
+def _workflow_drift_problems(workflows_dir: Path, trunk: str | None = None) -> list[str]:
     """``init --check`` view: mandatory problems plus logged pin/drift warnings."""
-    problems = workflow_drift_problems(workflows_dir)
+    problems = workflow_drift_problems(workflows_dir, trunk)
 
-    for warning in alias_warnings(workflows_dir) + opt_in_drift_warnings(workflows_dir) + unpinned_caller_warnings(workflows_dir):
+    for warning in alias_warnings(workflows_dir, trunk) + opt_in_drift_warnings(workflows_dir, trunk) + unpinned_caller_warnings(workflows_dir, trunk):
         logger.warn(warning)
 
     return problems
@@ -1444,7 +1486,7 @@ def _carry_over_inputs(existing: str, rendered: str) -> str:
     out[last + 1 : last + 1] = carried
     return "\n".join(out) + "\n"
 
-def _ensure_workflows(repo_root: Path, *, force: bool = False, gates: tuple[str, ...] = (), ref: str = PINNED_DEVTOOLS_REF) -> None:
+def _ensure_workflows(repo_root: Path, *, force: bool = False, gates: tuple[str, ...] = (), ref: str = PINNED_DEVTOOLS_REF, trunk: str | None = None) -> None:
     workflows_dir = repo_root / ".github" / "workflows"
     workflows_dir.mkdir(parents = True, exist_ok = True)
 
@@ -1457,7 +1499,7 @@ def _ensure_workflows(repo_root: Path, *, force: bool = False, gates: tuple[str,
     for filename, _canonical, label, gate in wanted:
         target = workflows_dir / filename
         source = GATE_TEMPLATE_SOURCES[gate] if gate is not None else TEMPLATE_SOURCES[filename]
-        template = render_caller(source, ref)
+        template = render_caller(source, ref, trunk or trunk_of(workflows_dir))
 
         if target.exists() and not force:
             logger.info(f"{filename} already exists — skipping (use --force to regenerate)")

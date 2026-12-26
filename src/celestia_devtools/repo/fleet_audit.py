@@ -76,7 +76,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Sequence
-from celestia_devtools.repo.init import OPT_IN_GATES, PINNED_DEVTOOLS_REF, REQUIRED_WORKFLOWS, alias_warnings, devtools_ref_inputs_in, devtools_refs_in, opt_in_drift_warnings, unparsed_devtools_uses, unpinned_caller_warnings, workflow_drift_problems
+from celestia_devtools.repo.init import OPT_IN_GATES, PINNED_DEVTOOLS_REF, REQUIRED_WORKFLOWS, alias_warnings, devtools_ref_inputs_in, devtools_refs_in, opt_in_drift_warnings, trunk_of as init_trunk_of, unparsed_devtools_uses, unpinned_caller_warnings, workflow_drift_problems
 from celestia_devtools.core import envelope
 
 #: ``gate name → caller filename`` for the nine reusable workflows. The first
@@ -378,8 +378,15 @@ def scan_repository(repo: Path) -> repo_report:
 
     with tempfile.TemporaryDirectory(prefix = "fleet-audit-") as scratch:
         write_texts(texts, Path(scratch) / "workflows")
-        report.problems = workflow_drift_problems(Path(scratch) / "workflows")
-        report.warnings = alias_warnings(Path(scratch) / "workflows") + opt_in_drift_warnings(Path(scratch) / "workflows") + unpinned_caller_warnings(Path(scratch) / "workflows")
+        # The scratch tree has no .git, so the trunk cannot be detected from it:
+        # read it from the repository itself (origin/HEAD), once, and thread it.
+        repo_trunk = init_trunk_of(repo)
+        report.problems = workflow_drift_problems(Path(scratch) / "workflows", repo_trunk)
+        report.warnings = (
+            alias_warnings(Path(scratch) / "workflows", repo_trunk)
+            + opt_in_drift_warnings(Path(scratch) / "workflows", repo_trunk)
+            + unpinned_caller_warnings(Path(scratch) / "workflows", repo_trunk)
+        )
 
     report.gates = {gate: references_callee(texts, GATE_CALLEE_FILES[gate]) for gate in GATE_FILES}
     refs = sorted({ref for text in texts.values() for ref in devtools_refs_in(text)})
