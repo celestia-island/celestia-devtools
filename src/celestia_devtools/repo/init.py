@@ -1057,7 +1057,7 @@ def _pin_warning(rel: str, state: str, ref: str, regenerate: str) -> str:
 
     return f"{rel} is pinned to @{ref} (current pin @{PINNED_DEVTOOLS_REF}) — regenerate with: {regenerate} to advance"
 
-#: The gate a stale caller should regenerate with: the file\'s own mode wins.
+#: The gate a stale caller should regenerate with: the file mode wins.
 #: A caller carrying ``strict: false`` is an advisory repository; hinting the
 #: strict gate would write the strict bytes and let the carry-over re-append
 #: ``strict: false`` after ``lane:`` — a shape that classifies as drifted
