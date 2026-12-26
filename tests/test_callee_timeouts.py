@@ -27,7 +27,8 @@ def test_semver_callee_reads_its_timeout_from_the_input():
     # baseline graph of ~1000 crates (plana) outlives the 60-minute literal.
     # The expression is pinned AS TEXT — a revert to the literal parses to the
     # same YAML scalar and no audit reads the job line (the mut lane proved
-    # every other gate blind), so this is the only thing that catches it.
+    # every other gate blind). MUT: M-REVERT — restoring `timeout-minutes: 60`
+    # reds the text assertion; MUT: M-DEFAULT — `default: 0` reds the default.
     filename = "semver-checks.yml"
     text = (WORKFLOWS / filename).read_text(encoding = "utf-8")
     assert "timeout-minutes: ${{ inputs.timeout-minutes || 60 }}" in text, filename
