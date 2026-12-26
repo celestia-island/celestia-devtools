@@ -41,8 +41,8 @@ def canonical_repo(workspace: Path, name: str) -> Path:
     _ensure_workflows(repo)
     return repo
 
-def test_gate_table_covers_the_nine_workflows():
-    assert set(GATE_FILES) == {"commit-msg-lint", "ci-cache", "pr-title-check", "p0-gate", "family-versions", "verify-versions", "rules-lint", "release-notes", "cnb-overflow"}
+def test_gate_table_covers_every_gate():
+    assert set(GATE_FILES) == {"commit-msg-lint", "ci-cache", "pr-title-check", "p0-gate", "family-versions", "verify-versions", "rules-lint", "release-notes", "cnb-overflow", "depspec-lint"}
 
 def test_canonical_repository_passes(tmp_path, capsys):
     canonical_repo(tmp_path, "app")
@@ -94,7 +94,7 @@ def test_json_schema_and_counts(tmp_path, capsys):
     assert payload["summary"]["repositories"] == 2
     assert payload["summary"]["clean"] == 1
     assert payload["summary"]["with_problems"] == 1
-    assert len(payload["summary"]["gates"]) == 9
+    assert len(payload["summary"]["gates"]) == 10
 
 def test_warn_only_exits_zero(tmp_path):
     canonical_repo(tmp_path, "broken")
@@ -227,7 +227,7 @@ def test_error_json_carries_the_gate_summary(tmp_path, capsys):
     empty.mkdir()
     assert main([str(empty), "--json"]) == 2
     payload = json.loads(capsys.readouterr().out)
-    assert set(payload["summary"]["gates"]) == {"commit-msg-lint", "ci-cache", "pr-title-check", "p0-gate", "family-versions", "verify-versions", "rules-lint", "release-notes", "cnb-overflow"}
+    assert set(payload["summary"]["gates"]) == {"commit-msg-lint", "ci-cache", "pr-title-check", "p0-gate", "family-versions", "verify-versions", "rules-lint", "release-notes", "cnb-overflow", "depspec-lint"}
     assert all(value == {"adopted": 0, "missing": 0} for value in payload["summary"]["gates"].values())
     assert payload["workspace"].startswith("/")
 

@@ -1,0 +1,112 @@
+"""The depspec-lint caller as a generator template (2026-12-26).
+
+Before this, the 36 family repositories hand-wrote their depspec caller in
+a dozen shapes. The generator now owns two canonical renderings —
+``depspec`` (strict) and ``depspec-advisory`` (``strict: false``, a per-repo
+product decision) — and the audit reads every hand-written shape the fleet
+carries as a generator-owned ``stale`` rather than a hand-edit ``drifted``.
+
+Pinned here:
+
+* both canonical templates render byte-for-byte to the shapes the fleet
+  already carries (the full form and the bare+``strict: false`` form), so
+  regeneration is a no-op for a repo already on the canonical bytes;
+* every legacy variant classifies as ``stale`` at its own ref, never
+  ``drifted``;
+* the advisory gate never renders a strict caller, and the strict gate never
+  renders ``strict: false`` — regeneration cannot flip a repository mode;
+* ``render_caller`` resolves a bare ``with: devtools-ref:`` marker the same
+  way it resolves the ``@`` marker.
+"""
+
+from __future__ import annotations
+
+from celestia_devtools.repo.init import (
+    LEGACY_TEMPLATE_VARIANTS,
+    OPT_IN_GATES,
+    PINNED_DEVTOOLS_REF,
+    TEMPLATE_SOURCES,
+    _T_DEPSPEC_LINT,
+    _T_DEPSPEC_LINT_ADVISORY,
+    _T_DEPSPEC_LINT_BARE,
+    caller_render_state,
+    render_caller,
+)
+
+REF = PINNED_DEVTOOLS_REF
+
+
+def test_both_gates_are_registered_on_the_shared_callee():
+    assert OPT_IN_GATES["depspec"][0] == "depspec-lint.yml"
+    assert OPT_IN_GATES["depspec-advisory"][0] == "depspec-lint.yml"
+    assert TEMPLATE_SOURCES["depspec-lint.yml"] is _T_DEPSPEC_LINT
+
+
+def test_strict_template_is_the_full_pinned_form():
+    rendered = render_caller(_T_DEPSPEC_LINT, REF)
+    assert "uses: celestia-island/celestia-devtools/.github/workflows/depspec-lint.yml@" + REF in rendered
+    assert f"devtools-ref: {REF}" in rendered
+    assert "runner: ${{ vars.LINT_RUNNER" in rendered
+    assert "lane: ${{ vars.LINT_LANE" in rendered
+    assert "strict" not in rendered
+
+
+def test_master_render_drops_the_devtools_ref_input_but_keeps_the_lane():
+    rendered = render_caller(_T_DEPSPEC_LINT, "master")
+    assert "@master" in rendered
+    assert "devtools-ref" not in rendered
+    assert "runner: ${{ vars.LINT_RUNNER" in rendered
+
+
+def test_advisory_template_differs_from_strict_by_exactly_strict_false():
+    strict = render_caller(_T_DEPSPEC_LINT, REF)
+    advisory = render_caller(_T_DEPSPEC_LINT_ADVISORY, REF)
+    assert advisory == strict.replace(
+        "      lane: ",
+        "      strict: false" + chr(10) + "      lane: ",
+        1,
+    )
+    # Both layers stay pinned; only the mode differs.
+    assert f"devtools-ref: {REF}" in advisory
+    assert "strict: false" not in strict
+
+
+def test_every_legacy_variant_classifies_as_stale_not_drifted():
+    for legacy in LEGACY_TEMPLATE_VARIANTS[_T_DEPSPEC_LINT]:
+        text = render_caller(legacy, REF)
+        state, ref = caller_render_state(text, _T_DEPSPEC_LINT)
+        assert state == "stale", (state, legacy[:40])
+        assert ref == REF
+
+
+def test_canonical_renders_classify_as_clean():
+    assert caller_render_state(render_caller(_T_DEPSPEC_LINT, REF), _T_DEPSPEC_LINT)[0] == "clean"
+    # The bare shape is a registered legacy: against the strict template it
+    # reads as generator-owned stale — not clean, not drifted.
+    assert caller_render_state(render_caller(_T_DEPSPEC_LINT_BARE, REF), _T_DEPSPEC_LINT)[0] == "stale"
+
+
+def test_siblings_are_symmetric():
+    strict_text = render_caller(_T_DEPSPEC_LINT, REF)
+    assert caller_render_state(strict_text, _T_DEPSPEC_LINT_ADVISORY)[0] == "clean"
+
+
+def test_advisory_is_not_a_legacy_of_the_strict_gate():
+    # Regenerating with --gate depspec must never be told an advisory repo is
+    # 'stale, regenerate' — that would flip it to strict. The advisory shape
+    # classifies against its OWN template only.
+    advisory_text = render_caller(_T_DEPSPEC_LINT_ADVISORY, REF)
+    assert caller_render_state(advisory_text, _T_DEPSPEC_LINT_ADVISORY)[0] == "clean"
+    # Against the strict template the advisory shape is a SIBLING canonical
+    # rendering (ALT_TEMPLATE_VARIANTS): in place, so `--check` never reddens
+    # an advisory repo and `--gate depspec` never tells it to flip to strict.
+    assert caller_render_state(advisory_text, _T_DEPSPEC_LINT)[0] == "clean"
+
+
+def test_bare_with_ref_marker_renders_like_the_at_marker():
+    # The legacy variants carry `devtools-ref: __DEVTOOLS_REF__` inside a
+    # `with:` block; render_caller must resolve it to the same ref.
+    rlr = [v for v in LEGACY_TEMPLATE_VARIANTS[_T_DEPSPEC_LINT] if "runner:" in v and "strict" not in v][0]
+    rendered = render_caller(rlr, REF)
+    assert f"devtools-ref: {REF}" in rendered
+    assert "__DEVTOOLS_REF__" not in rendered

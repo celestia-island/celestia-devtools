@@ -81,7 +81,7 @@ from celestia_devtools.core import envelope
 
 #: ``gate name → caller filename`` for the nine reusable workflows. The first
 #: three are the mandatory trio; the rest are opt-in (scope decides adoption).
-GATE_FILES: Dict[str, str] = {"commit-msg-lint": REQUIRED_WORKFLOWS[0][0], "ci-cache": REQUIRED_WORKFLOWS[1][0], "pr-title-check": REQUIRED_WORKFLOWS[2][0], "p0-gate": OPT_IN_GATES["p0"][0], "family-versions": OPT_IN_GATES["family"][0], "verify-versions": OPT_IN_GATES["verify"][0], "rules-lint": OPT_IN_GATES["rules"][0], "release-notes": OPT_IN_GATES["release-notes"][0], "cnb-overflow": OPT_IN_GATES["cnb"][0]}
+GATE_FILES: Dict[str, str] = {"commit-msg-lint": REQUIRED_WORKFLOWS[0][0], "ci-cache": REQUIRED_WORKFLOWS[1][0], "pr-title-check": REQUIRED_WORKFLOWS[2][0], "p0-gate": OPT_IN_GATES["p0"][0], "family-versions": OPT_IN_GATES["family"][0], "verify-versions": OPT_IN_GATES["verify"][0], "rules-lint": OPT_IN_GATES["rules"][0], "release-notes": OPT_IN_GATES["release-notes"][0], "cnb-overflow": OPT_IN_GATES["cnb"][0], "depspec-lint": OPT_IN_GATES["depspec"][0]}
 
 #: Gate name → CALLEE filename as it appears in a caller's ``uses:``. Only
 #: ``cnb`` differs (caller ``cnb-overflow-lane.yml`` invokes ``cnb-overflow.yml``).
