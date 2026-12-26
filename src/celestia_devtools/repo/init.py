@@ -264,6 +264,10 @@ def render_caller(template: str, ref: str) -> str:
     """
 
     rendered = template.replace(_REF_MARKER, "@" + ref)
+    # A legacy variant that carries the ref in a ``with: devtools-ref:`` line
+    # (instead of the ``_INPUT_MARKER`` line the canonical templates use) is
+    # rendered the same way: the bare marker names the same snapshot.
+    rendered = rendered.replace("devtools-ref: __DEVTOOLS_REF__", f"devtools-ref: {ref}")
     input_line = f"      devtools-ref: {ref}\n" if ref != "master" else ""
     with_block = f"    with:\n      devtools-ref: {ref}\n" if ref != "master" else ""
     return rendered.replace(_INPUT_MARKER, input_line).replace(_WITH_MARKER, with_block)
@@ -738,14 +742,92 @@ jobs:
 #: AGENTS.md, a release tag, or the CNB spill lane), so they are generated only
 #: on request. Emitting them all would red repositories that legitimately have
 #: no manifests (`family-versions` treats an empty scan as an error) or no tags.
-OPT_IN_GATES: dict[str, tuple[str, str, str]] = {"p0": ("p0-gate.yml", WORKFLOW_P0_GATE, "P0 ledger gate"), "family": ("family-versions.yml", WORKFLOW_FAMILY_VERSIONS, "family dependency identity"), "verify": ("verify-versions.yml", WORKFLOW_VERIFY_VERSIONS, "version consistency"), "rules": ("rules-lint.yml", WORKFLOW_RULES_LINT, "rules tree lint"), "release-notes": ("release-notes.yml", WORKFLOW_RELEASE_NOTES, "release notes"), "cnb": ("cnb-overflow-lane.yml", WORKFLOW_CNB_OVERFLOW, "CNB overflow lane")}
+#: Depspec two-form gate caller (2026-12-26). The 36 hand-written callers in the
+#: fleet came in two shapes: the full form below (both layers pinned, runner and
+#: lane routed through the org variables so a private repo's lint runs on the
+#: self-hosted fleet) and a bare ``uses:``-only form registered in
+#: :data:`LEGACY_TEMPLATE_VARIANTS` as a superseded variant so it classifies as
+#: generator-owned ``stale`` rather than hand-edited ``drifted``.
+_T_DEPSPEC_LINT = """\
+name: Depspec Lint
+
+on:
+  push:
+    branches:
+      - master
+
+jobs:
+  depspec:
+    uses: celestia-island/celestia-devtools/.github/workflows/depspec-lint.yml@__DEVTOOLS_REF__
+    with:
+      # Pin both layers (devtools docs/en/ci/workflows.md): the YAML ref above
+      # freezes the workflow file, this freezes the CLI the bootstrap installs.
+__DEVTOOLS_REF_INPUT__
+      # This repository is private: a hosted job is billed per minute, so the
+      # lint runs on the self-hosted fleet the org variables name (the same
+      # switch commit-msg-lint.yml uses); the hosted fallback only applies
+      # where the variables are unset.
+      runner: ${{ vars.LINT_RUNNER || '["ubuntu-latest"]' }}
+      lane: ${{ vars.LINT_LANE || 'hosted' }}
+"""
+
+#: The bare caller shape some repos hand-wrote (no ``with:`` block, hosted
+#: runner, floating CLI). Registered so the audit reads it as a stale
+#: generator rendering instead of a drift.
+_T_DEPSPEC_LINT_BARE = """\
+name: Depspec Lint
+
+on:
+  push:
+    branches:
+      - master
+
+jobs:
+  depspec:
+    uses: celestia-island/celestia-devtools/.github/workflows/depspec-lint.yml@__DEVTOOLS_REF__
+"""
+
+WORKFLOW_DEPSPEC_LINT = render_caller(_T_DEPSPEC_LINT, PINNED_DEVTOOLS_REF)
+
+#: The advisory variant: a repo whose tree is not yet clean runs the gate in
+#: log-only mode (``strict: false``, the callee's own documented switch). It is
+#: a product decision per repository, so it is a first-class gate of its own
+#: (``--gate depspec-advisory``) and NOT a legacy rendering — regeneration
+#: must never flip a repo from advisory to strict.
+_T_DEPSPEC_LINT_ADVISORY = _T_DEPSPEC_LINT.replace(
+    "      lane: ",
+    "      strict: false" + chr(10) + "      lane: ",
+    1,
+)
+
+WORKFLOW_DEPSPEC_LINT_ADVISORY = render_caller(_T_DEPSPEC_LINT_ADVISORY, PINNED_DEVTOOLS_REF)
+_WOWSP_WITH = """
+    with:
+      runner: ${{ vars.LINT_RUNNER || '["ubuntu-latest"]' }}
+      lane: ${{ vars.LINT_LANE || 'hosted' }}
+      devtools-ref: __DEVTOOLS_REF__
+      strict: false"""
+
+OPT_IN_GATES: dict[str, tuple[str, str, str]] = {"p0": ("p0-gate.yml", WORKFLOW_P0_GATE, "P0 ledger gate"), "family": ("family-versions.yml", WORKFLOW_FAMILY_VERSIONS, "family dependency identity"), "verify": ("verify-versions.yml", WORKFLOW_VERIFY_VERSIONS, "version consistency"), "rules": ("rules-lint.yml", WORKFLOW_RULES_LINT, "rules tree lint"), "release-notes": ("release-notes.yml", WORKFLOW_RELEASE_NOTES, "release notes"), "cnb": ("cnb-overflow-lane.yml", WORKFLOW_CNB_OVERFLOW, "CNB overflow lane"), "depspec": ("depspec-lint.yml", WORKFLOW_DEPSPEC_LINT, "depspec two-form gate"), "depspec-advisory": ("depspec-lint.yml", WORKFLOW_DEPSPEC_LINT_ADVISORY, "depspec two-form gate (advisory)")}
 
 #: caller filename → authored template source (with the render markers). The
 #: generator renders these at the requested ``--ref``; the tables above carry
 #: the same sources rendered at :data:`PINNED_DEVTOOLS_REF`, so a ref asked for
 #: at generation time and a ref compared at audit time can never come from two
 #: different texts.
-TEMPLATE_SOURCES: dict[str, str] = {"commit-msg-lint.yml": _T_COMMIT_LINT, "ci-cache.yml": _T_CI_CACHE, "pr-title-check.yml": _T_PR_TITLE_CHECK, "p0-gate.yml": _T_P0_GATE, "family-versions.yml": _T_FAMILY_VERSIONS, "verify-versions.yml": _T_VERIFY_VERSIONS, "rules-lint.yml": _T_RULES_LINT, "release-notes.yml": _T_RELEASE_NOTES, "cnb-overflow-lane.yml": _T_CNB_OVERFLOW}
+TEMPLATE_SOURCES: dict[str, str] = {"commit-msg-lint.yml": _T_COMMIT_LINT, "ci-cache.yml": _T_CI_CACHE, "pr-title-check.yml": _T_PR_TITLE_CHECK, "p0-gate.yml": _T_P0_GATE, "family-versions.yml": _T_FAMILY_VERSIONS, "verify-versions.yml": _T_VERIFY_VERSIONS, "rules-lint.yml": _T_RULES_LINT, "release-notes.yml": _T_RELEASE_NOTES, "cnb-overflow-lane.yml": _T_CNB_OVERFLOW, "depspec-lint.yml": _T_DEPSPEC_LINT}
+
+#: Gate name → the TEMPLATE it renders (not the shared filename's default). Two
+#: gates share ``depspec-lint.yml``; rendering must follow the gate asked for,
+#: or ``--gate depspec-advisory`` would write the strict bytes under an
+#: advisory label (the 2026-12-26 review catch).
+GATE_TEMPLATE_SOURCES: dict[str, str] = {name: TEMPLATE_SOURCES[filename] for name, (filename, _c, _l) in OPT_IN_GATES.items()}
+GATE_TEMPLATE_SOURCES["depspec-advisory"] = _T_DEPSPEC_LINT_ADVISORY
+#: Every gate that renders to a given caller filename — the audit tries each
+#: and keeps the best state, so a sibling gate's file is never mis-reported.
+GATES_BY_FILENAME: dict[str, tuple[str, ...]] = {}
+for _name, (_filename, _c, _l) in OPT_IN_GATES.items():
+    GATES_BY_FILENAME[_filename] = GATES_BY_FILENAME.get(_filename, ()) + (_name,)
 
 #: Superseded renderings of :data:`TEMPLATE_SOURCES` entries, keyed by the
 #: CURRENT template string. A fleet file byte-equal to a variant rendered at
@@ -755,7 +837,48 @@ TEMPLATE_SOURCES: dict[str, str] = {"commit-msg-lint.yml": _T_COMMIT_LINT, "ci-c
 #: gives ``@master`` callers. First entry: the L183 dead-condition sweep
 #: (2026-11-19) pruned dead ``pull_request`` halves from the concurrency and
 #: lane expressions; un-regenerated callers carry the pre-sweep bytes.
+#: Superseded depspec renderings the fleet carries. Each is a shape some
+#: repositories hand-wrote before the caller had a template; a file byte-equal
+#: to one of these is generator-owned ``stale`` (regenerate), never ``drifted``.
+#:
+#: * ``_RLR`` — runner / lane / devtools-ref in that order, no comments (19 repos).
+#: * ``_OLDJOB`` — ``name: Depspec-Lint`` and the job keyed ``check`` (the first
+#:   hand-written generation, 5 repos).
+#: * ``_MAIN`` — the full form on a ``main``-trunk repository; the generator
+#:   renders ``master`` (trunk awareness is a separate slice), so until then
+#:   this reading keeps github.io out of ``drifted``.
+_T_DEPSPEC_LINT_RLR = _T_DEPSPEC_LINT_BARE.replace(
+    "    uses: celestia-island/celestia-devtools/.github/workflows/depspec-lint.yml@__DEVTOOLS_REF__",
+    "    uses: celestia-island/celestia-devtools/.github/workflows/depspec-lint.yml@__DEVTOOLS_REF__"
+    + chr(10) + "    with:"
+    + chr(10) + "      runner: ${{ vars.LINT_RUNNER || '[\"ubuntu-latest\"]' }}"
+    + chr(10) + "      lane: ${{ vars.LINT_LANE || 'hosted' }}"
+    + chr(10) + "      devtools-ref: __DEVTOOLS_REF__",
+    1,
+)
+_T_DEPSPEC_LINT_OLDJOB = _T_DEPSPEC_LINT_BARE.replace("name: Depspec Lint", "name: Depspec-Lint").replace("  depspec:", "  check:")
+_T_DEPSPEC_LINT_OLDJOB_LOWER = _T_DEPSPEC_LINT_OLDJOB.replace("name: Depspec-Lint", "name: depspec-Lint")
+_T_DEPSPEC_LINT_OLDJOB_REF = _T_DEPSPEC_LINT_OLDJOB.replace("    uses: celestia-island/celestia-devtools/.github/workflows/depspec-lint.yml@__DEVTOOLS_REF__", "    uses: celestia-island/celestia-devtools/.github/workflows/depspec-lint.yml@__DEVTOOLS_REF__" + chr(10) + "    with:" + chr(10) + "      devtools-ref: __DEVTOOLS_REF__", 1)
+_T_DEPSPEC_LINT_MAIN = _T_DEPSPEC_LINT_BARE.replace("      - master", "      - main")
+_T_DEPSPEC_LINT_BARE_ADVISORY = _T_DEPSPEC_LINT_BARE.replace("    uses: celestia-island/celestia-devtools/.github/workflows/depspec-lint.yml@__DEVTOOLS_REF__", "    uses: celestia-island/celestia-devtools/.github/workflows/depspec-lint.yml@__DEVTOOLS_REF__" + chr(10) + "    with:" + chr(10) + "      strict: false", 1)
+
+
 LEGACY_TEMPLATE_VARIANTS: dict[str, tuple[str, ...]] = {
+    _T_DEPSPEC_LINT: (
+        _T_DEPSPEC_LINT_BARE,
+        _T_DEPSPEC_LINT_RLR,
+        _T_DEPSPEC_LINT_OLDJOB,
+        _T_DEPSPEC_LINT_OLDJOB_LOWER,
+        _T_DEPSPEC_LINT_OLDJOB_REF,
+        _T_DEPSPEC_LINT_MAIN,
+        _T_DEPSPEC_LINT_BARE_ADVISORY,
+        _T_DEPSPEC_LINT_BARE.replace(
+            "    uses: celestia-island/celestia-devtools/.github/workflows/depspec-lint.yml@__DEVTOOLS_REF__",
+            "    uses: celestia-island/celestia-devtools/.github/workflows/depspec-lint.yml@__DEVTOOLS_REF__"
+            + _WOWSP_WITH,
+            1,
+        ),
+    ),
     _T_COMMIT_LINT: (_T_COMMIT_LINT_PRE_L183,),
     _T_PR_TITLE_CHECK: (_T_PR_TITLE_CHECK_PRE_L183,),
     _T_P0_GATE: (_T_P0_GATE_PRE_L183,),
@@ -784,6 +907,17 @@ _USES_KEY_RE = re.compile(r"""(?m)^\s*(?:-\s*)?["']?uses["']?\s*:""")
 
 _DEVTOOLS_USES_RE = re.compile(r"""(?m)^\s*(?:-\s*)?["']?uses["']?\s*:\s*[\"']?celestia-island/celestia-devtools/\.github/workflows/[^\s\"'@]+@([^\s\"'#]+)""")
 
+
+#: Sibling CANONICAL templates that render to the same caller filename (a
+#: per-repository product decision, not a superseded rendering): a file that
+#: equals a sibling at its own pinned ref is ``clean`` for this template too,
+#: so an advisory repository never reads as drifted or as 'regenerate me'.
+#: The sibling gate still renders ITS shape on request; this only affects
+#: classification. depspec-lint.yml is the first (strict <-> advisory).
+ALT_TEMPLATE_VARIANTS: dict[str, tuple[str, ...]] = {
+    _T_DEPSPEC_LINT: (_T_DEPSPEC_LINT_ADVISORY,),
+    _T_DEPSPEC_LINT_ADVISORY: (_T_DEPSPEC_LINT,),
+}
 def devtools_refs_in(text: str) -> list[str]:
     """Refs this workflow file invokes devtools callees at (comments excluded)."""
 
@@ -862,8 +996,19 @@ def caller_render_state(text: str, template: str) -> tuple[str, str]:
 
         # Superseded generator bytes (e.g. pre-L183 dead PR halves): still
         # generator-owned, just one regeneration behind — warn, don't error.
+        for sibling in ALT_TEMPLATE_VARIANTS.get(template, ()):
+            if text.rstrip() == render_caller(sibling, candidate).rstrip():
+                # A sibling canonical shape (strict vs advisory) is this repo's
+                # own choice, so it is judged exactly like the primary shape: in
+                # place only at the current pin; a floating or older ref is still
+                # reported, or the next pin bump would advance this file silently.
+                if candidate == PINNED_DEVTOOLS_REF:
+                    return "clean", candidate
+                return ("master" if candidate == "master" else "stale"), candidate
         for legacy in LEGACY_TEMPLATE_VARIANTS.get(template, ()):
-            if text == render_caller(legacy, candidate):
+            # Trailing blank lines are not a hand edit: three fleet files differ
+            # from their shape only by EOF whitespace.
+            if text.rstrip() == render_caller(legacy, candidate).rstrip():
                 return "stale", candidate
 
     return "drifted", (refs[0] if refs else "?")
@@ -916,6 +1061,20 @@ def _pin_warning(rel: str, state: str, ref: str, regenerate: str) -> str:
 
     return f"{rel} is pinned to @{ref} (current pin @{PINNED_DEVTOOLS_REF}) — regenerate with: {regenerate} to advance"
 
+#: The gate a stale caller should regenerate with: the file mode wins.
+#: A caller carrying ``strict: false`` is an advisory repository; hinting the
+#: strict gate would write the strict bytes and let the carry-over re-append
+#: ``strict: false`` after ``lane:`` — a shape that classifies as drifted
+#: forever (the 2026-12-26 review catch). Any sibling gate whose rendered
+#: template carries the same mode is the one that converges.
+def _hint_gate(names: tuple[str, ...], text: str) -> str:
+    advisory = "strict: false" in text
+    for name in names:
+        rendered = GATE_TEMPLATE_SOURCES[name]
+        if ("strict: false" in rendered) == advisory:
+            return name
+    return names[0]
+
 def unpinned_caller_warnings(workflows_dir: Path) -> list[str]:
     """Callers of devtools reusable workflows not at the current pin.
 
@@ -929,10 +1088,14 @@ def unpinned_caller_warnings(workflows_dir: Path) -> list[str]:
     table: dict[str, tuple[str, str, str]] = {}
 
     for filename, _rendered, _label in REQUIRED_WORKFLOWS:
-        table[filename] = (TEMPLATE_SOURCES[filename], "celestia-devtools init --with-workflows --force")
+        table[filename] = (TEMPLATE_SOURCES[filename], "celestia-devtools init --with-workflows --force", ())
 
-    for name, (filename, _rendered, _label) in OPT_IN_GATES.items():
-        table[filename] = (TEMPLATE_SOURCES[filename], f"celestia-devtools init --with-workflows --gate {name} --force")
+    for filename, names in GATES_BY_FILENAME.items():
+        # The first gate registered for a filename is its primary (depspec, not
+        # depspec-advisory): the hint names it, and the state is the best across
+        # every gate that owns the file (see opt_in_drift_warnings).
+        primary = names[0]
+        table[filename] = (GATE_TEMPLATE_SOURCES[primary], f"celestia-devtools init --with-workflows --gate {primary} --force", names)
 
     if not workflows_dir.is_dir():
         return warnings
@@ -949,11 +1112,24 @@ def unpinned_caller_warnings(workflows_dir: Path) -> list[str]:
         entry = table.get(path.name)
 
         if entry is not None:
-            state, ref = caller_render_state(text, entry[0])
+            _RANK = {"clean": 0, "master": 1, "stale": 2, "drifted": 3}
+            if entry[2]:
+                state, ref = min(
+                    (caller_render_state(text, GATE_TEMPLATE_SOURCES[n]) for n in entry[2]),
+                    key=lambda t: _RANK[t[0]],
+                )
+            else:
+                state, ref = caller_render_state(text, entry[0])
             rel = f".github/workflows/{path.name}"
 
             if state in ("master", "stale"):
-                warnings.append(_pin_warning(rel, state, ref, entry[1]))
+                hint_gate = _hint_gate(entry[2], text) if entry[2] else None
+                hint = (
+                    f"celestia-devtools init --with-workflows --gate {hint_gate} --force"
+                    if hint_gate
+                    else entry[1]
+                )
+                warnings.append(_pin_warning(rel, state, ref, hint))
 
             continue
 
@@ -1086,7 +1262,8 @@ def opt_in_drift_warnings(workflows_dir: Path) -> list[str]:
     """
     warnings: list[str] = []
 
-    for name, (filename, _rendered, label) in OPT_IN_GATES.items():
+    _RANK = {"clean": 0, "master": 1, "stale": 2, "drifted": 3}
+    for filename, names in GATES_BY_FILENAME.items():
         path = workflows_dir / filename
         rel = f".github/workflows/{filename}"
 
@@ -1098,7 +1275,16 @@ def opt_in_drift_warnings(workflows_dir: Path) -> list[str]:
         if _is_callee_definition(text):
             continue
 
-        state, ref = caller_render_state(text, TEMPLATE_SOURCES[filename])
+        # Try every gate that owns this filename and keep the best verdict, so a
+        # sibling gate's canonical file (advisory) is never mis-reported as stale
+        # under the other gate's name.
+        best = min(
+            (caller_render_state(text, GATE_TEMPLATE_SOURCES[n]) + (n,) for n in names),
+            key=lambda t: (_RANK[t[0]], t[2]),
+        )
+        state, ref, _best = best
+        name = _hint_gate(names, text)
+        label = OPT_IN_GATES[name][2]
 
         if state in ("master", "stale"):
             warnings.append(_pin_warning(rel, state, ref, f"celestia-devtools init --with-workflows --gate {name} --force"))
@@ -1262,14 +1448,16 @@ def _ensure_workflows(repo_root: Path, *, force: bool = False, gates: tuple[str,
     workflows_dir = repo_root / ".github" / "workflows"
     workflows_dir.mkdir(parents = True, exist_ok = True)
 
-    wanted = list(REQUIRED_WORKFLOWS)
+    wanted = [(filename, _canonical, label, None) for filename, _canonical, label in REQUIRED_WORKFLOWS]
 
     for gate in gates:
-        wanted.append(OPT_IN_GATES[gate])
+        filename, _canonical, label = OPT_IN_GATES[gate]
+        wanted.append((filename, _canonical, label, gate))
 
-    for filename, _canonical, label in wanted:
+    for filename, _canonical, label, gate in wanted:
         target = workflows_dir / filename
-        template = render_caller(TEMPLATE_SOURCES[filename], ref)
+        source = GATE_TEMPLATE_SOURCES[gate] if gate is not None else TEMPLATE_SOURCES[filename]
+        template = render_caller(source, ref)
 
         if target.exists() and not force:
             logger.info(f"{filename} already exists — skipping (use --force to regenerate)")
