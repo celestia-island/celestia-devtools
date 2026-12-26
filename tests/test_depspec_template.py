@@ -11,10 +11,10 @@ Pinned here:
 * both canonical templates render byte-for-byte to the shapes the fleet
   already carries (the full form and the bare+``strict: false`` form), so
   regeneration is a no-op for a repo already on the canonical bytes;
-* every legacy variant classifies as ``stale`` at its own ref, never
+* every legacy variant classifies as ``stale`` at its own ref rather than
   ``drifted``;
-* the advisory gate never renders a strict caller, and the strict gate never
-  renders ``strict: false`` — regeneration cannot flip a repository mode;
+* the advisory gate renders an advisory caller and the strict gate a strict
+  one — regeneration cannot flip a repository mode;
 * ``render_caller`` resolves a bare ``with: devtools-ref:`` marker the same
   way it resolves the ``@`` marker.
 """
@@ -95,7 +95,7 @@ def test_siblings_are_symmetric():
 
 
 def test_advisory_is_not_a_legacy_of_the_strict_gate():
-    # Regenerating with --gate depspec must never be told an advisory repo is
+    # Regenerating with --gate depspec must not be told an advisory repo is
     # 'stale, regenerate' — that would flip it to strict. The advisory shape
     # classifies against its OWN template only.
     advisory_text = render_caller(_T_DEPSPEC_LINT_ADVISORY, REF)
