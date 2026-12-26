@@ -1169,6 +1169,8 @@ def unpinned_caller_warnings(workflows_dir: Path, trunk: str | None = None) -> l
 
     warnings: list[str] = []
     trunk = trunk or trunk_of(workflows_dir)
+    if trunk_problem(trunk) is not None:
+        return []  # the drift channel reports the repository
     table: dict[str, tuple[str, str, str]] = {}
 
     for filename, _rendered, _label in REQUIRED_WORKFLOWS:
@@ -1287,6 +1289,24 @@ def _canonical_alias(workflows_dir: Path, template: str, filename: str) -> Path 
 
     return None
 
+
+
+def trunk_problem(trunk: str) -> str | None:
+    """Why *trunk* cannot be rendered as a trigger branch, or ``None``.
+
+    :func:`render_caller` refuses an unrenderable trunk by raising, which is
+    right for a write. A read (``init --check`` or a workspace fleet audit)
+    must not crash on such a repository: it reports the repository instead,
+    so one odd ``origin/HEAD`` cannot take the whole audit down with it.
+    """
+
+    try:
+        check_trunk(trunk)
+    except ValueError as exc:
+        return f"trigger branch from origin/HEAD is {exc} — fix the branch name (or pass --trunk) before generating or auditing callers"
+
+    return None
+
 def workflow_drift_problems(workflows_dir: Path, trunk: str | None = None) -> list[str]:
     """Missing/drifted mandatory callers under *workflows_dir* (pure).
 
@@ -1298,6 +1318,11 @@ def workflow_drift_problems(workflows_dir: Path, trunk: str | None = None) -> li
     """
     problems: list[str] = []
     trunk = trunk or trunk_of(workflows_dir)
+
+    unrenderable = trunk_problem(trunk)
+
+    if unrenderable is not None:
+        return [f".github/workflows: {unrenderable}"]
 
     for filename, _rendered, _label in REQUIRED_WORKFLOWS:
         path = workflows_dir / filename
@@ -1329,6 +1354,8 @@ def alias_warnings(workflows_dir: Path, trunk: str | None = None) -> list[str]:
     """Mandatory callers that exist under a different (canonical-bytes) name."""
     warnings: list[str] = []
     trunk = trunk or trunk_of(workflows_dir)
+    if trunk_problem(trunk) is not None:
+        return []  # the drift channel reports the repository
 
     for filename, _rendered, _label in REQUIRED_WORKFLOWS:
         if (workflows_dir / filename).is_file():
@@ -1349,6 +1376,8 @@ def opt_in_drift_warnings(workflows_dir: Path, trunk: str | None = None) -> list
     """
     warnings: list[str] = []
     trunk = trunk or trunk_of(workflows_dir)
+    if trunk_problem(trunk) is not None:
+        return []  # the drift channel reports the repository
 
     _RANK = {"clean": 0, "master": 1, "stale": 2, "drifted": 3}
     for filename, names in GATES_BY_FILENAME.items():

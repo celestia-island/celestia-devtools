@@ -186,3 +186,26 @@ def test_the_drift_message_names_the_trunk_canonical_size(tmp_path):
     problems = init_mod.workflow_drift_problems(workflows, "main")
     msg = [p for p in problems if "ci-cache.yml drifted" in p][0]
     assert f"canonical {len(trunk_render('ci-cache.yml', 'main').encode('utf-8'))} B" in msg
+
+
+def test_a_check_on_an_unrenderable_trunk_reports_the_repo_instead_of_raising(tmp_path):
+    # S3 (adversarial lane): the write path is right to raise, but a read must
+    # not crash — `init --check` showed a raw traceback and a workspace fleet
+    # audit died on the one odd repository. The repository is reported.
+    from celestia_devtools.repo import fleet_audit
+    repo = tmp_path / "repo"
+    (repo / ".github" / "workflows").mkdir(parents=True)
+    (repo / ".github" / "workflows" / "ci.yml").write_text("name: ci\n", encoding="utf-8")  # git tracks no empty dir
+    subprocess.run(["git", "init", "-q", "-b", "x]y"], cwd=repo, check=True)
+    subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", "https://example.invalid/x.git"], check=True)
+    subprocess.run(["git", "-C", str(repo), "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/x]y"], check=True)
+    subprocess.run(["git", "-C", str(repo), "add", ".github"], check=True)
+    subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@invalid", "-c", "user.name=t", "-c", "core.hooksPath=", "commit", "-q", "-m", "init"], check=True)
+    workflows = repo / ".github" / "workflows"
+    problems = init_mod.workflow_drift_problems(workflows)
+    assert len(problems) == 1 and "trigger branch from origin/HEAD" in problems[0], problems
+    assert init_mod.alias_warnings(workflows) == []
+    assert init_mod.opt_in_drift_warnings(workflows) == []
+    assert init_mod.unpinned_caller_warnings(workflows) == []
+    report = fleet_audit.scan_repository(repo)
+    assert any("trigger branch from origin/HEAD" in p for p in report.problems), report.problems
