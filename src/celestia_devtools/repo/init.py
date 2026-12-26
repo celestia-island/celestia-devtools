@@ -93,12 +93,14 @@ def main() -> int:
     parser.add_argument("--ref", default = PINNED_DEVTOOLS_REF, metavar = "REF", help = f"devtools git ref (SHA, tag or branch) the generated callers pin (default: {PINNED_DEVTOOLS_REF}; 'master' is the escape hatch for break-glass consumption of an unmerged fix)")
     args = parser.parse_args()
 
-    if args.trunk is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", args.trunk):
-        # The trunk lands inside `branches: [...]` as a YAML scalar: a quote,
-        # a bracket or a newline would either broaden the trigger to a glob or
-        # write a file that does not parse. Same shape as --ref, same refusal.
-        logger.error(f"--trunk {args.trunk!r} is not a valid branch name (letters, digits, '.', '_', '/', '-')")
-        return 2
+    if args.trunk is not None:
+        try:
+            check_trunk(args.trunk)
+        except ValueError as exc:
+            # Same refusal shape as --ref: a value that cannot be rendered
+            # must not reach the file.
+            logger.error(f"--trunk: {exc}")
+            return 2
 
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", args.ref or ""):
         logger.error(f"--ref {args.ref!r} is not a valid git ref (letters, digits, '.', '_', '/', '-')")
@@ -294,6 +296,27 @@ def trunk_of(workflows_dir: Path) -> str:
 
     return branch or "master"
 
+#: A branch name that is safe inside `branches: [...]` as a bare YAML scalar.
+#: The first character is constrained so ``__TRUNK__`` itself is refused.
+_TRUNK_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
+
+
+def check_trunk(trunk: str) -> str:
+    """Return *trunk* if it can be rendered as a trigger branch, else raise.
+
+    The trunk lands inside ``branches: [...]`` as a bare scalar. A legal git
+    branch name can still carry a YAML flow indicator (``x,y``, ``x]y``,
+    ``&x``): rendered bare it either broadens the trigger to several branches
+    or writes a file that does not parse — and the drift check, comparing
+    against the same bad render, would read it clean. Every render goes
+    through :func:`render_caller`, so validating here covers the ``--trunk``
+    flag AND the auto-detected ``origin/HEAD``.
+    """
+
+    if not _TRUNK_RE.fullmatch(trunk):
+        raise ValueError(f"not a renderable branch name (letters, digits, '.', '_', '/'; must start with a letter or digit): {trunk!r}")
+
+    return trunk
 def render_caller(template: str, ref: str, trunk: str = "master") -> str:
     """Render a caller *template* against a devtools git *ref*.
 
@@ -308,7 +331,7 @@ def render_caller(template: str, ref: str, trunk: str = "master") -> str:
     """
 
     rendered = template.replace(_REF_MARKER, "@" + ref)
-    rendered = rendered.replace(_TRUNK_MARKER, trunk)
+    rendered = rendered.replace(_TRUNK_MARKER, check_trunk(trunk))
     # A legacy variant that carries the ref in a ``with: devtools-ref:`` line
     # (instead of the ``_INPUT_MARKER`` line the canonical templates use) is
     # rendered the same way: the bare marker names the same snapshot.
@@ -1276,7 +1299,7 @@ def workflow_drift_problems(workflows_dir: Path, trunk: str | None = None) -> li
     problems: list[str] = []
     trunk = trunk or trunk_of(workflows_dir)
 
-    for filename, template, _label in REQUIRED_WORKFLOWS:
+    for filename, _rendered, _label in REQUIRED_WORKFLOWS:
         path = workflows_dir / filename
         rel = f".github/workflows/{filename}"
 
@@ -1297,7 +1320,8 @@ def workflow_drift_problems(workflows_dir: Path, trunk: str | None = None) -> li
         state, _ref = caller_render_state(text, TEMPLATE_SOURCES[filename], trunk)
 
         if state == "drifted":
-            problems.append(f"{rel} drifted ({len(text.encode('utf-8'))} B ≠ canonical {len(template.encode('utf-8'))} B) — run: celestia-devtools init --with-workflows --force")
+            canonical = trunk_render(filename, trunk)
+            problems.append(f"{rel} drifted ({len(text.encode('utf-8'))} B ≠ canonical {len(canonical.encode('utf-8'))} B) — run: celestia-devtools init --with-workflows --force")
 
     return problems
 
@@ -1509,6 +1533,12 @@ def _carry_over_inputs(existing: str, rendered: str) -> str:
     return "\n".join(out) + "\n"
 
 def _ensure_workflows(repo_root: Path, *, force: bool = False, gates: tuple[str, ...] = (), ref: str = PINNED_DEVTOOLS_REF, trunk: str | None = None) -> None:
+    trunk = trunk or trunk_of(repo_root / ".github" / "workflows")
+    # Fail before the first file is written: an unrenderable trunk (a legal
+    # git branch carrying a YAML flow indicator) must not leave half a caller
+    # set behind. render_caller refuses it per render; this refuses it up front.
+    check_trunk(trunk)
+
     workflows_dir = repo_root / ".github" / "workflows"
     workflows_dir.mkdir(parents = True, exist_ok = True)
 
@@ -1521,7 +1551,7 @@ def _ensure_workflows(repo_root: Path, *, force: bool = False, gates: tuple[str,
     for filename, _canonical, label, gate in wanted:
         target = workflows_dir / filename
         source = GATE_TEMPLATE_SOURCES[gate] if gate is not None else TEMPLATE_SOURCES[filename]
-        template = render_caller(source, ref, trunk or trunk_of(workflows_dir))
+        template = render_caller(source, ref, trunk)
 
         if target.exists() and not force:
             logger.info(f"{filename} already exists — skipping (use --force to regenerate)")

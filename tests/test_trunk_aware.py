@@ -155,3 +155,34 @@ def test_trunk_flag_rejects_a_yaml_broadening_value(monkeypatch):
     assert init_mod.main() == 2
     monkeypatch.setattr(_sys, "argv", ["init", "--trunk", "__TRUNK__"])
     assert init_mod.main() == 2
+
+
+def test_an_auto_detected_unrenderable_trunk_is_refused(tmp_path):
+    # S2 (mutation lane): only --trunk was validated; a legal git branch such as
+    # `x]y` or `x,y` read from origin/HEAD was rendered bare into
+    # `branches: [...]`, writing a file that does not parse (or broadening the
+    # trigger) — and the drift check compared against the same bad render and
+    # read it clean. render_caller is the single place a trunk lands in bytes,
+    # so it refuses what cannot be rendered, flag or detection alike.
+    import pytest
+    repo = tmp_path / "repo"
+    (repo / ".github" / "workflows").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", "-b", "x]y"], cwd=repo, check=True)
+    subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", "https://example.invalid/x.git"], check=True)
+    subprocess.run(["git", "-C", str(repo), "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/x]y"], check=True)
+    assert trunk_of(repo / ".github" / "workflows") == "x]y"
+    with pytest.raises(ValueError, match="renderable"):
+        init_mod._ensure_workflows(repo, force=True, gates=(), trunk=None)
+    assert not (repo / ".github" / "workflows" / "ci-cache.yml").exists()
+    with pytest.raises(ValueError):
+        render_caller(TEMPLATE_SOURCES["ci-cache.yml"], REF, "x,y")
+
+
+def test_the_drift_message_names_the_trunk_canonical_size(tmp_path):
+    # S3: the message printed the master canonical size even for a main repo.
+    workflows = tmp_path / ".github" / "workflows"
+    workflows.mkdir(parents=True)
+    (workflows / "ci-cache.yml").write_text("name: edited\n", encoding="utf-8")
+    problems = init_mod.workflow_drift_problems(workflows, "main")
+    msg = [p for p in problems if "ci-cache.yml drifted" in p][0]
+    assert f"canonical {len(trunk_render('ci-cache.yml', 'main').encode('utf-8'))} B" in msg
