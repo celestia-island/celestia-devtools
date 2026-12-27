@@ -29,6 +29,8 @@ name: Semver API diff
 #     feature-flags: '{"plana-tauri": "--only-explicit-features"}'
 #     runs-on-json: '["ubuntu-latest"]'
 #     cache-prefix: semver
+#     toolchain: 1.100.1   # pin the rustc that owns the warm cache (see the
+#                         # `toolchain` input below); omitted = stable
 #
 # All inputs optional; defaults fit the org self-hosted lane. Pin the ref
 # (H14 determinism): a caller that names an exact ref gets judged by the
@@ -62,6 +64,11 @@ on:
         required: false
         type: string
         default: ""
+      toolchain:
+        description: "Rust toolchain for dtolnay/rust-toolchain: stable, beta, nightly, nightly-YYYY-MM-DD or an exact X.Y.Z. Pins the rustc version so rust-cache's environment hash keeps matching the warm cache: a rustc upgrade changes the restore key, and a cold run has to finish before there is a cache to save. Omitted = the floating stable channel."
+        required: false
+        type: string
+        default: stable
 
 permissions:
   contents: read
@@ -74,7 +81,27 @@ jobs:
     timeout-minutes: ${{ inputs.timeout-minutes || 60 }}
     steps:
       - uses: actions/checkout@v7
+      - name: Validate the toolchain input
+        env:
+          SEMVER_TOOLCHAIN: ${{ inputs.toolchain }}
+        run: |
+          set -euo pipefail
+          # Whitelist, fail closed. The value reaches rustup only through the
+          # action's `with:` input and reaches this shell only through `env`,
+          # never through a `${{ }}` inside `run:` — so a typo or a stray
+          # channel name is refused here, before anything is installed.
+          # Two-component `1.NN` is refused on purpose: the action rewrites
+          # it to a date-derived version, which floats the rustc and the
+          # cache key with it — the opposite of what this input is for.
+          re='^(stable|beta|nightly|nightly-[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?)$'
+          if [[ ! "${SEMVER_TOOLCHAIN}" =~ ${re} ]]; then
+            shown=$(printf '%s' "${SEMVER_TOOLCHAIN}" | tr -d '\r\n')
+            echo "::error::semver gate: toolchain '${shown}' is not allowed — use stable, beta, nightly, nightly-YYYY-MM-DD or an exact X.Y.Z"
+            exit 1
+          fi
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ inputs.toolchain }}
       - uses: Swatinem/rust-cache@v2
         with:
           prefix-key: ${{ inputs.cache-prefix }}

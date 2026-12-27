@@ -8,6 +8,8 @@ that.
 
 from __future__ import annotations
 from pathlib import Path
+import re
+import subprocess
 import yaml
 
 WORKFLOWS = Path(__file__).resolve().parent.parent / ".github" / "workflows"
@@ -52,3 +54,76 @@ def test_semver_callee_declares_only_crates_with_a_typo_guard():
     assert 'NAMED["$crate"]=1' in text
     assert "only-crates names matched no diffed member" in text
     assert "${_miss[*]}" in text
+
+def _bash_matches(pattern, value):
+    # The same shell and the same `=~` form the workflow step uses: the
+    # pattern arrives as an argument, so it is a regex, not a literal.
+    command = ["bash", "-c", '[[ "$1" =~ $2 ]]', "bash", value, pattern]
+    return subprocess.run(command, capture_output = True).returncode == 0
+
+def test_semver_callee_pins_its_toolchain_through_a_validated_input():
+    # rust-cache keys on the rust environment. A rustc upgrade changes the
+    # restore key, and a cold run that never finishes never saves a cache
+    # (plana 2026-12: 1.100.1 -> 1.101.0 left a 2.3 GB warm cache unreachable
+    # behind a new key). So the callee takes an exact `toolchain` the caller
+    # can pin. The value must reach the action through `with:` only, and the
+    # whitelist step must read it from `env` -- a `${{ }}` inside `run:`
+    # would be shell injection.
+    # MUT: M-TOOLCHAIN-WITH -- dropping the `with:` block reds the wiring
+    # assertions; MUT: M-TOOLCHAIN-ENV -- moving the env value into the script
+    # text reds the `run:` scan; MUT: M-TOOLCHAIN-REGEX -- loosening the
+    # whitelist to `.*` reds the reject list.
+    filename = "semver-checks.yml"
+    text = (WORKFLOWS / filename).read_text(encoding = "utf-8")
+    document = yaml.safe_load(text)
+    inputs = document[True]["workflow_call"]["inputs"]  # bare `on:` parses as True
+    assert inputs["toolchain"]["type"] == "string", filename
+    assert inputs["toolchain"]["default"] == "stable", filename
+    assert inputs["toolchain"]["required"] is False, filename
+
+    steps = document["jobs"]["semver"]["steps"]
+    installs = [step for step in steps if str(step.get("uses", "")).startswith("dtolnay/rust-toolchain@")]
+    assert len(installs) == 1, filename
+    # The ref stays `@stable`, whose action.yml declares `toolchain` with
+    # `default: stable`: a caller that omits the input hands the action the
+    # same value it resolved before the input existed.
+    assert installs[0]["uses"] == "dtolnay/rust-toolchain@stable", filename
+    assert installs[0]["with"]["toolchain"] == "${{ inputs.toolchain }}", filename
+    assert all("${{ inputs.toolchain" not in step.get("run", "") for step in steps), filename
+
+    guards = [step for step in steps if "SEMVER_TOOLCHAIN" in step.get("env", {})]
+    assert len(guards) == 1, filename
+    assert guards[0]["env"]["SEMVER_TOOLCHAIN"] == "${{ inputs.toolchain }}", filename
+    assert steps.index(guards[0]) < steps.index(installs[0]), filename
+
+    # The whitelist is the one in the file, run by the shell that will run it.
+    declared = re.search(r"^\s*re='(.+)'\s*$", text, re.MULTILINE)
+    assert declared, filename
+    pattern = declared.group(1)
+    accepted = ("stable", "beta", "nightly", "nightly-2026-05-01", "1.100.1", "1.101.0")
+
+    for value in accepted:
+        assert _bash_matches(pattern, value), value
+
+    # Two-component `1.NN` floats: the action rewrites it to a date-derived
+    # version. Channel arithmetic floats the same way. Everything else here is
+    # a typo, a prefix, or shell/workflow-command syntax.
+    rejected = ("", "1.100", "1.101", "v1.100.1", "latest", "1.100.1 ", " nightly", "stable minus 2 releases", "stable 2 weeks ago", "nightly-latest", "1.100.1; echo pwned", "1.100.1\n::warning::pwned", "$(whoami)", "1.100.1/targets")
+
+    for value in rejected:
+        assert not _bash_matches(pattern, value), value
+
+def test_semver_toolchain_whitelist_step_fails_closed_as_written():
+    # The wiring above is text; this runs the step's own script. A rejected
+    # value must exit non-zero with a workflow error that carries no raw
+    # newline (a newline in a `::error::` line is a forged workflow command).
+    document = yaml.safe_load((WORKFLOWS / "semver-checks.yml").read_text(encoding = "utf-8"))
+    guard = next(step for step in document["jobs"]["semver"]["steps"] if "SEMVER_TOOLCHAIN" in step.get("env", {}))
+
+    def run(value):
+        return subprocess.run(["bash", "-c", guard["run"]], env = {"SEMVER_TOOLCHAIN": value, "PATH": "/usr/bin:/bin"}, capture_output = True, text = True)
+
+    assert run("1.100.1").returncode == 0
+    forged = run("1.100.1\n::warning::forged")
+    assert forged.returncode == 1
+    assert (forged.stdout.count("\n") == 1) and forged.stdout.startswith("::error::semver gate: toolchain '1.100.1::warning::forged'")
