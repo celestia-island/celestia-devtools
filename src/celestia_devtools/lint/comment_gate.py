@@ -151,15 +151,25 @@ RELEASE_RECORD = re.compile(r"tests-retired:\s*(?P<path>\S.*?)\s*(?:—|\s-\s)\s
 #: is still a comment and is judged as prose. `test_release_openers`
 #: (`tests/test_pr_gate.py`) pins the first half.
 _RELEASE_OPENER = re.compile(r"^\s*(?://|/\*\*?|\*/|\*|#(?!\[)|--|;|<!--|[rRuUbBfF]{0,2}\"\"\"|''')\s*", re.IGNORECASE)
-#: Code-point classes that cannot stand in a file name a reader can see: format
-#: controls (Cf — the zero-width family, the soft hyphen), combining marks
-#: (Mn/Me) and controls (Cc). `\S` only rules out whitespace, so a path made of
-#: U+200B was a record (adv lane, third delta). Judged by class, never by a list
-#: of code points — a list always has a next entry.
+#: Code-point classes that cannot carry a name on their own: format controls
+#: (Cf — the zero-width family, the soft hyphen), combining marks (Mn/Me) and
+#: controls (Cc). `\S` only rules out whitespace, so a path made of U+200B was a
+#: record (adv lane, third delta). Judged by class, never by a list of code
+#: points — a list always has a next entry.
+#:
+#: What this does NOT claim: that the character is legible. A filler glyph
+#: (BRAILLE PATTERN BLANK, HANGUL FILLER) is a legitimate file-name character,
+#: so a path may be one; a release naming a path with no loss earns only the
+#: `unused release` announcement, so it exempts nothing (mut lane, fourth
+#: delta — the answer is the announcement, not a wider class list).
 _UNNAMEABLE = frozenset({"Cf", "Mn", "Me", "Cc"})
 
 def _names_a_file(path: str) -> bool:
-    """True when ``path`` carries at least one character a reader can see."""
+    """True when ``path`` carries at least one character that can be a name.
+
+    Whitespace cannot, and neither can a character of a class that never stands
+    alone (see :data:`_UNNAMEABLE`). Legibility is not the test — see there.
+    """
     return any(((not ch.isspace()) and (unicodedata.category(ch) not in _UNNAMEABLE)) for ch in path)
 
 def release_records(text: str) -> list[tuple[str, str]]:

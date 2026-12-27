@@ -4308,10 +4308,10 @@ class test_test_boundary_gate_on_the_merge_chain:
         # class, so the whole zero-width family is out at once, while a real
         # name that merely carries a mark (a decomposed accent, an emoji ZWJ)
         # still names a file.
-        for invisible in ("\u200b", "\u00ad", "\u0300", "\u2060"):
+        for invisible in ("\u200b", "\u00ad", "\u0300", "\u2060", "\u20dd", "\u0007"):
             assert not comment_gate._names_a_file(invisible), repr(invisible)
 
-        for named in ("a\u200b", "e\u0301", "\U0001f469\u200d\U0001f4bb.test.ts", "x"):
+        for named in ("a\u200b", "e\u0301", "\U0001f469\u200d\U0001f4bb.test.ts", "x", "\u2800"):
             assert comment_gate._names_a_file(named), repr(named)
 
     def test_a_comment_that_only_mentions_the_notation_is_still_judged(self, capsys):
