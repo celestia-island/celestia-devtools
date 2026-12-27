@@ -21,8 +21,9 @@ lines; nothing counted the REMOVED test blocks.
 - A net loss is allowed only when the SAME diff carries an explicit retirement
   the author wrote: a `+` COMMENT line whose text BEGINS with
   `tests-retired: <exact repo-relative path> — <reason>` (the declaration is the
-  comment's first words, after its opener), one path per line, path carrying a
-  visible character, reason non-empty, path compared with equality.
+  comment's first words, after its opener), one path per line, path carrying at
+  least one character that can be a name, reason non-empty, path compared with
+  equality.
   Or the file itself deleted wholesale (`deleted file mode`). Anything else is
   the regex-ate-my-neighbour shape and is refused. MUT:release-rule /
   MUT:retired-requires-reason / MUT:retired-plus-line-only pin each clause.

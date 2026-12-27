@@ -151,17 +151,21 @@ RELEASE_RECORD = re.compile(r"tests-retired:\s*(?P<path>\S.*?)\s*(?:—|\s-\s)\s
 #: is still a comment and is judged as prose. `test_release_openers`
 #: (`tests/test_pr_gate.py`) pins the first half.
 _RELEASE_OPENER = re.compile(r"^\s*(?://|/\*\*?|\*/|\*|#(?!\[)|--|;|<!--|[rRuUbBfF]{0,2}\"\"\"|''')\s*", re.IGNORECASE)
-#: Code-point classes that cannot carry a name on their own: format controls
+#: Code-point classes that never stand alone as a character: format controls
 #: (Cf — the zero-width family, the soft hyphen), combining marks (Mn/Me) and
-#: controls (Cc). `\S` only rules out whitespace, so a path made of U+200B was a
-#: record (adv lane, third delta). Judged by class, never by a list of code
-#: points — a list always has a next entry.
+#: controls (Cc). This is a statement about characters, not about file names —
+#: a POSIX file may be called U+200B — and whitespace is refused for the same
+#: reason: a path is a NAME, and these do not make one. `\S` only ruled out
+#: whitespace, so a path made of U+200B was a record (adv lane, third delta).
+#: Judged by class, never by a list of code points — a list always has a next
+#: entry.
 #:
 #: What this does NOT claim: that the character is legible. A filler glyph
-#: (BRAILLE PATTERN BLANK, HANGUL FILLER) is a legitimate file-name character,
-#: so a path may be one; a release naming a path with no loss earns only the
-#: `unused release` announcement, so it exempts nothing (mut lane, fourth
-#: delta — the answer is the announcement, not a wider class list).
+#: (BRAILLE PATTERN BLANK, HANGUL FILLER) is a character of its own, so a path
+#: may be one; such a release exempts no loss and no OTHER line — it only takes
+#: itself out of the claim scan, exactly as a release naming any other path
+#: with no loss does, and it is announced as unused (mut lane, fourth delta —
+#: the answer is the announcement, not a wider class list).
 _UNNAMEABLE = frozenset({"Cf", "Mn", "Me", "Cc"})
 
 def _names_a_file(path: str) -> bool:
@@ -181,8 +185,8 @@ def release_records(text: str) -> list[tuple[str, str]]:
     such: a line that merely mentions the notation, a line with no comment
     opener at all (a Python docstring continuation — the marker is REQUIRED),
     and a line that starts with the marker but names no path or no reason — a
-    path has to carry a visible character (:func:`_names_a_file`), so a path
-    made of zero-width marks is not a path.
+    path has to carry at least one character that can be a name
+    (:func:`_names_a_file`), so a path made of zero-width marks is not a path.
     The exemption here and the release in the sibling gate are the SAME match
     (:data:`RELEASE_RECORD`), so the two sets cannot drift apart.
     """
