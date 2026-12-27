@@ -137,6 +137,11 @@ jobs:
             local out code attempt
             code=""
             for attempt in 1 2 3; do
+              # crates.io serves its REST API at one request per second and
+              # answers a burst with 429. The loop probes the members back to
+              # back, so every call waits its turn first; the retry below is
+              # for the network, not for a self-inflicted 429.
+              sleep 1.1
               out=$(curl -sSL -m 20 -A "celestia-semver-gate/1.0" -w '\n%{http_code}' \
                 "https://crates.io/api/v1/crates/$1" 2>/dev/null) && code=${out##*$'\n'} || code=""
               [ "$code" = "404" ] && return 0
