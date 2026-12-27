@@ -909,8 +909,9 @@ def scan_diff(diff: str, contents: Mapping[str, Sequence[str]] | None = None) ->
                 # disagreeing about one line is the exact failure this shared
                 # predicate exists to prevent (measured on a `tests-retired:`
                 # sentence inside a docstring: refused as "zero behaviour-claim
-                # hits" instead of judged).
-                kept = [(number, text) for number, text in block if not is_release_line(shown_lines.get(path, {}).get(number, text))]
+                # hits" instead of judged). A CONTEXT line is geometry and stays:
+                # it is never a claim, and it can still anchor a neighbouring one.
+                kept = [(number, text) for number, text in block if (CONTEXT_MARK in text) or not is_release_line(shown_lines.get(path, {}).get(number, text))]
                 numbers = [number for number, _ in kept]
                 texts = [text for _, text in kept]
                 block_claims, block_hits = scan_comment_block(texts, path, numbers)
