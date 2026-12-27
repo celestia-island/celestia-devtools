@@ -35,7 +35,7 @@ a block emptied with its opener kept (`it(` → `it.skip(` is count-neutral).
 
 *Release:* `tests-retired: packages/x/y.test.ts — <reason>` on a `+` comment line in
 ANY file of the diff (a comment in the test file is the natural home). The
-merge chain does not read the PR body yet.
+a merge-chain body channel is a separate change (none today).
 
 Exit 0 clean, 1 refusal, 2 usage. `--selftest` runs the fixtures below.
 """
