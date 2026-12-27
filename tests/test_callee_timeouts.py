@@ -37,3 +37,18 @@ def test_semver_callee_reads_its_timeout_from_the_input():
     assert inputs["timeout-minutes"]["type"] == "number", filename
     assert inputs["timeout-minutes"]["default"] == 60, filename
     assert inputs["timeout-minutes"]["required"] is False, filename
+
+
+def test_semver_callee_declares_only_crates_with_a_typo_guard():
+    # A caller that splits the gate per crate (to stay under the hosted
+    # runner's cut-off) narrows the loop with `only-crates`. A name that
+    # matches no member must fail the job — a typo here would skip the gate
+    # for the crate it meant. MUT: M-ONLY-CRATES-TYPO-GUARD — deleting the
+    # `named_seen` emptiness check reds this.
+    text = (WORKFLOWS / "semver-checks.yml").read_text(encoding="utf-8")
+    assert "ONLY_CRATES: ${{ inputs.only-crates }}" in text
+    # PER NAME, not all-or-nothing: a typo in one of several names must refuse
+    # too (the first cut let `a,bogus` exit 0 after diffing only `a`).
+    assert 'NAMED["$crate"]=1' in text
+    assert "only-crates names matched no diffed member" in text
+    assert "${_miss[*]}" in text
