@@ -60,7 +60,7 @@ _OPENER = re.compile(r"^\s*(?:await\s+)?(?:it|test|describe)(?:\.each\b|\.skip\b
 _RETIRED = re.compile(r"tests-retired:\s*(.+?)\s*(?:—|\s-\s)\s*(\S.*)")
 
 #: Shapes the gate cannot judge — refused, never passed silent (comment_gate's policy).
-#: MUT:combined-refusal and MUT:binary-refusal pin the two refusals.
+#: MUT:combined-refusal pins the refusal.
 _COMBINED = "test-boundary: this is a combined (merge) diff - the gate reads two-way diffs only and refuses rather than guess at a multi-parent hunk; feed it the two-way diff"
 
 @dataclass
@@ -86,8 +86,10 @@ def scan_diff(diff: str) -> tuple[dict[str, file_loss], dict[str, str], list[str
     title on a moved test is not a loss).
     Test-file classification is comment_gate's `is_test_path`, so the two gates
     never disagree about which files are tests (MUT:shared-test-path-classifier).
-    A combined (`--cc`) diff and a
-    binary test file are refused rather than judged blind, as comment_gate does.
+    A combined (`--cc`) diff is refused rather than misparsed. A BINARY test file
+    is left to comment_gate, which refuses it and offers its body waiver: this
+    gate counts text openers and a binary file has none; refusing here would
+    block the waiver path the sibling gate documents.
     """
     losses: dict[str, file_loss] = defaultdict(file_loss)
     retired: dict[str, str] = {}
@@ -104,9 +106,6 @@ def scan_diff(diff: str) -> tuple[dict[str, file_loss], dict[str, str], list[str
 
         if new is None:
             continue
-
-        if any(line.startswith(("Binary files ", "GIT binary patch")) for line in section) and is_test_path(new) and ((old is None) or is_test_path(old)):
-            problems.append(f"test-boundary: {new}: a test file changed in a way the diff does not print (binary) - the gate cannot judge it; refusing")
 
         # A rename between two test paths: both sides are ONE file (its new
         # name); the `-` openers are the moved blocks, not a loss.

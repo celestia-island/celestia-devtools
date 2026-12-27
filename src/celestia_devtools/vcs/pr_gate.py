@@ -698,6 +698,16 @@ BODY_GATE_CATEGORY = "body-gate"
 #: ``jsx-text-gate-waiver: <reason>`` entry. The scanner is
 #: :mod:`celestia_devtools.lint.jsx_text_gate`.
 JSX_TEXT_GATE_CATEGORY = "jsx-text-gate"
+#: The seventh member: a test file that LOST test blocks without an explicit
+#: retirement (chest #3400 — a regex ate the neighbouring `it(`; the same
+#: hand did it twice in one day). The scanner is
+#: :mod:`celestia_devtools.lint.test_boundary`; its one release is a `+`
+#: comment line `tests-retired: <exact path> — <reason>` IN THE DIFF, so no
+#: body waiver exists for it and its category is held out of the waiver split.
+#: A 600-merge dry run (chest / hikari / devtools, 200 each) before wiring:
+#: 4 refusals, all true positives (deliberate retirements with no note), 0
+#: false positives.
+TEST_BOUNDARY_CATEGORY = "test-boundary"
 #: An indented markdown code block. The verify record refuses the same shape for
 #: the same reason: it is a template someone copied, not a decision. The rule is
 #: the RECORD's own: any tab in the lead, or a lead of four or more characters
@@ -877,7 +887,7 @@ def split_waivable(problems: list[str]) -> tuple[list[str], list[str]]:
     for problem in problems:
         # The lockfile gate joins the family R2: its refusals are as structural
         # as the comment gate's, so the signed --waiver file cannot reach them.
-        if (problem.startswith(COMMENT_GATE_CATEGORY) or problem.startswith(BODY_GATE_CATEGORY) or problem.startswith(LOCKFILE_GATE_CATEGORY) or problem.startswith(SNAPSHOT_GATE_CATEGORY) or problem.startswith(JSX_TEXT_GATE_CATEGORY)):
+        if (problem.startswith(COMMENT_GATE_CATEGORY) or problem.startswith(BODY_GATE_CATEGORY) or problem.startswith(LOCKFILE_GATE_CATEGORY) or problem.startswith(SNAPSHOT_GATE_CATEGORY) or problem.startswith(JSX_TEXT_GATE_CATEGORY) or problem.startswith(TEST_BOUNDARY_CATEGORY)):
             blocking.append(problem)
         elif _WAIVABLE_C3_RE.match(problem):
             waivable.append(problem)
@@ -1740,6 +1750,47 @@ def jsx_text_gate_problems(repo: str, pr: int, head: str, *, branch: str = "", r
 
     return [f"{JSX_TEXT_GATE_CATEGORY}: {item.render()}" for item in result.findings] + [f"{JSX_TEXT_GATE_CATEGORY}: {problem}" for problem in result.problems]
 
+def test_boundary_problems(repo: str, pr: int, head: str, *, branch: str = "", runner = None) -> list[str]:
+    """Test files that lost test blocks with no explicit retirement in the diff.
+
+    The scan lives in :mod:`celestia_devtools.lint.test_boundary`; this function
+    owns the merge-chain contract only — the category prefix that keeps the
+    refusals out of the waiver split (the release is a comment IN the diff, so
+    there is no body entry to suppress them with), the LOUD skip for a PR that
+    touches no test file, and the same diff endpoint and truncation refusal the
+    comment gate documents. No checkout is needed: the judgement is whole in the
+    diff. `head` and `branch` are accepted for signature parity with the other
+    gate functions and are not read.
+    """
+    # py-style-ok: no-block-imports: lazy, the same contract as the comment gate.
+    from celestia_devtools.lint import comment_gate, test_boundary
+
+    status, payload, stderr = gh_api(f"repos/{repo}/pulls/{pr}", runner = runner, accept = "application/vnd.github.diff", raw = True)
+
+    if status != 200:
+        return [f"{TEST_BOUNDARY_CATEGORY}: cannot read the PR diff ({_failure_detail(status, payload, stderr)}) — refusing blind"]
+
+    diff_text = payload.get("_raw") if isinstance(payload, dict) else payload
+
+    if not isinstance(diff_text, str) or not diff_text.strip():
+        return [f"{TEST_BOUNDARY_CATEGORY}: the PR diff is empty or unreadable — refusing blind"]
+
+    if _DIFF_TRUNCATED_RE.search(diff_text):
+        return [f"{TEST_BOUNDARY_CATEGORY}: GitHub truncated the PR diff for a large PR — refusing to count blocks in a diff the API cut short; split the PR"]
+
+    if not any(comment_gate.is_test_path(path) for path in _diff_paths(diff_text)):
+        print(f"⏭️  {TEST_BOUNDARY_CATEGORY}: no test-file changes in #{pr} — nothing to count")
+        return []
+
+    losses, retired, cannot_judge = test_boundary.scan_diff(diff_text)
+    problems = test_boundary.judge(losses, retired, cannot_judge)
+
+    for path, reason in sorted(retired.items()):
+        if path in losses:
+            print(f"🔓 {TEST_BOUNDARY_CATEGORY}: released {path} — {reason}")
+
+    return [f"{TEST_BOUNDARY_CATEGORY}: {problem.removeprefix(TEST_BOUNDARY_CATEGORY + ': ')}" for problem in problems]
+
 def _needs_file_text(path: str) -> bool:
     """True when judging ``path`` requires the file's text, not just the hunk.
 
@@ -2551,7 +2602,7 @@ def lockfile_waiver(body: str) -> tuple[comment_grant | None, list[str]]:
     """
     return _gate_waiver(body, "lockfile-gate-waiver")
 
-def _gate(repo: str, pr: int, expect_head: str | None, *, allow_cjk: bool, do_merge: bool, base: str = DEFAULT_BASE, runner = None, waiver: str | Path | None = None, comment_gate: bool = True, artifact_drift: bool = True, body_gate: bool = True, lockfile_gate: bool = True, snapshot_gate: bool = True, jsx_text_gate: bool = True) -> int:
+def _gate(repo: str, pr: int, expect_head: str | None, *, allow_cjk: bool, do_merge: bool, base: str = DEFAULT_BASE, runner = None, waiver: str | Path | None = None, comment_gate: bool = True, artifact_drift: bool = True, body_gate: bool = True, lockfile_gate: bool = True, snapshot_gate: bool = True, jsx_text_gate: bool = True, test_boundary_gate: bool = True) -> int:
     status, data, stderr = gh_api(f"repos/{repo}/pulls/{pr}", runner = runner)
 
     if status != 200:
@@ -2745,6 +2796,13 @@ def _gate(repo: str, pr: int, expect_head: str | None, *, allow_cjk: bool, do_me
         else:
             print(f"⏭️  {JSX_TEXT_GATE_CATEGORY}: SKIPPED by --no-jsx-text-gate on #{pr} — no JSX/Vue rendered-text scan ran")
 
+    if test_boundary_gate:
+        payload_head = (data.get("head") or {}).get("sha") or ""
+        payload_branch = (data.get("head") or {}).get("ref") or ""
+        gated.extend(test_boundary_problems(repo, pr, payload_head, branch = payload_branch, runner = runner))
+    else:
+        print(f"⏭️  {TEST_BOUNDARY_CATEGORY}: SKIPPED by --no-test-boundary on #{pr} — no removed-test-block count ran")
+
     problems = [*problems, *gated]
 
     if problems:
@@ -2932,9 +2990,10 @@ def main(argv: list[str] | None = None) -> int:
         sp.add_argument("--no-lockfile-gate", dest = "lockfile_gate", action = "store_false", help = "skip the same-day-pin lockfile gate (break-glass: the ONLY supported exception is the PR-body `lockfile-gate-waiver: <reason>` entry, which needs no flag)")
         sp.add_argument("--no-snapshot-gate", dest = "snapshot_gate", action = "store_false", help = "skip the stale-committed-snapshot gate (break-glass: the ONLY supported exception is the PR-body `snapshot-gate-waiver: <reason>` entry, which needs no flag)")
         sp.add_argument("--no-jsx-text-gate", dest = "jsx_text_gate", action = "store_false", help = "skip the JSX/Vue rendered-comment-text gate (break-glass: the ONLY supported exception is the PR-body `jsx-text-gate-waiver: <reason>` entry, which needs no flag)")
+        sp.add_argument("--no-test-boundary", dest = "test_boundary_gate", action = "store_false", help = "skip the removed-test-block gate (break-glass: the ONLY supported exception is a `+` comment line `tests-retired: <exact path> — <reason>` in the diff, which needs no flag)")
 
     args = parser.parse_args(argv)
-    return _gate(args.repo, args.pr, args.expect_head, allow_cjk = args.allow_cjk, do_merge = args.cmd == "merge", base = args.base, waiver = args.waiver, comment_gate = args.comment_gate, artifact_drift = args.artifact_drift, body_gate = args.body_gate, lockfile_gate = args.lockfile_gate, snapshot_gate = args.snapshot_gate, jsx_text_gate = args.jsx_text_gate)
+    return _gate(args.repo, args.pr, args.expect_head, allow_cjk = args.allow_cjk, do_merge = args.cmd == "merge", base = args.base, waiver = args.waiver, comment_gate = args.comment_gate, artifact_drift = args.artifact_drift, body_gate = args.body_gate, lockfile_gate = args.lockfile_gate, snapshot_gate = args.snapshot_gate, jsx_text_gate = args.jsx_text_gate, test_boundary_gate = args.test_boundary_gate)
 
 if __name__ == "__main__":
     raise SystemExit(main())

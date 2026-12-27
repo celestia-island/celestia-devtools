@@ -123,6 +123,13 @@ _TABLE_REFERENCE = re.compile(r"mutation\s+table|变异表|mutation\s+matrix", r
 #: waiver is held to. ``MUT:`` / ``mutate:`` are never treated as a directive.
 DIRECTIVE_REASON_MIN = 20
 DIRECTIVE = re.compile(r"comment-gate-ok:[ \t]*(?P<reason>.*)$", re.IGNORECASE)
+#: A structured declaration the sibling gate owns: `tests-retired: <path> — <reason>`
+#: is the test-boundary gate's release line (lint/test_boundary.py). It is a
+#: record, not a behaviour claim, so it is neither scanned nor counted here —
+#: counting it made a retirement-only diff trip the zero-hit self-check and
+#: refuse the very line the other gate asks the author to write (found while
+#: wiring test-boundary into the merge chain). MUT:tests-retired-is-not-prose.
+TESTS_RETIRED = re.compile(r"^[ \t]*(?://|#|/\*|\*)?[ \t]*tests-retired:", re.IGNORECASE)
 
 #: A mutation-table row. TWO shapes, both mechanical enough that a statement
 #: writer cannot satisfy them by accident, which is the whole point — a plain
@@ -790,6 +797,17 @@ def scan_diff(diff: str, contents: Mapping[str, Sequence[str]] | None = None) ->
             if prefix == "+":
                 if current_path and is_test_path(current_path):
                     content = _content(body)
+
+                    if TESTS_RETIRED.match(content):
+                        # The sibling gate's release line: a record, not prose.
+                        # The LINE stays (the window arithmetic must still see
+                        # every line of the hunk); only its TEXT is blanked,
+                        # so no classifier reads a claim into it.
+                        shown_lines.setdefault(current_path, {})[cursor] = ""
+                        add(cursor, "")
+                        cursor += 1
+                        continue
+
                     shown_lines.setdefault(current_path, {})[cursor] = content
                     # Classification is deferred: whether this line is prose depends
                     # on the file's docstring state, which needs lines this hunk may
@@ -1413,6 +1431,12 @@ def _recount_added_comment_lines(diff: str) -> int:
             state[path] = (opened, quote)
 
             if prefix != "+":
+                continue
+
+            # The sibling gate's release line is a record, not prose: the
+            # walker skips it, so this recount must skip it too — the two
+            # roads count by ONE rule or their agreement means nothing.
+            if TESTS_RETIRED.match(content):
                 continue
 
             if (comment_body(content) is not None) or was_inside:
