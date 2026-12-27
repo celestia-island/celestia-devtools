@@ -19,8 +19,11 @@ lines; nothing counted the REMOVED test blocks.
   tagged-template ``it.each`…` `` form, which no incident has taken) on `-`
   lines minus on `+` lines. A NET LOSS means a test block disappeared.
 - A net loss is allowed only when the SAME diff carries an explicit retirement
-  the author wrote: a `+` COMMENT line reading `tests-retired: <exact repo-relative path>
-  — <reason>`, one path per line, reason non-empty, path compared with equality.
+  the author wrote: a `+` COMMENT line whose text BEGINS with
+  `tests-retired: <exact repo-relative path> — <reason>` (the declaration is the
+  comment's first words, after its opener), one path per line, path carrying at
+  least one character that can be a name, reason non-empty, path compared with
+  equality.
   Or the file itself deleted wholesale (`deleted file mode`). Anything else is
   the regex-ate-my-neighbour shape and is refused. MUT:release-rule /
   MUT:retired-requires-reason / MUT:retired-plus-line-only pin each clause.
@@ -34,8 +37,11 @@ lines; nothing counted the REMOVED test blocks.
 `it(` is a `-` and a `+` of the same opener), added tests, non-test files, and
 a block emptied with its opener kept (`it(` → `it.skip(` is count-neutral).
 
-*Release:* `tests-retired: packages/x/y.test.ts — <reason>` on a `+` comment line in
-ANY file of the diff (a comment in the test file is the natural home).
+*Release:* `tests-retired: packages/x/y.test.ts — <reason>` as the first words of a
+`+` comment line in ANY file of the diff (a comment in the test file is the natural
+home). A comment that only carries the declaration after other words (`// NOTE:
+tests-retired: …`) is prose, not a release — the definition is comment_gate's
+`release_records`, and the claim gate judges that line.
 A merge-chain body channel is a separate change (none today).
 
 Exit 0 clean, 1 refusal, 2 usage. `--selftest` runs the fixtures below.
@@ -55,12 +61,8 @@ from celestia_devtools.lint.comment_gate import _HUNK_HEADER, is_test_path
 #: A test-block opener at the start of the statement (after indentation and
 #: the optional `await`), in the Vitest/Jest call spellings.
 _OPENER = re.compile(r"^\s*(?:await\s+)?(?:it|test|describe)(?:\.each\b|\.skip\b|\.only\b|\.todo\b|\.concurrent\b|\.fails\b|\.runIf\b|\.skipIf\b)*\s*\(")
-#: `tests-retired: <path> — <reason>`; the path runs to the reason separator so a
-#: path with a space can be named. A SPACED ` - ` is accepted beside the em dash (an unspaced hyphen would cut a hyphenated path such as `old-pin.test.ts` at `old`).
-_RETIRED = re.compile(r"tests-retired:\s*(.+?)\s*(?:—|\s-\s)\s*(\S.*)")
-
 #: Shapes the gate cannot judge — refused, never passed silent (comment_gate's policy).
-#: MUT:combined-refusal and MUT:binary-refusal pin the two refusals.
+#: MUT:combined-refusal pins the refusal.
 _COMBINED = "test-boundary: this is a combined (merge) diff - the gate reads two-way diffs only and refuses rather than guess at a multi-parent hunk; feed it the two-way diff"
 
 @dataclass
@@ -86,8 +88,10 @@ def scan_diff(diff: str) -> tuple[dict[str, file_loss], dict[str, str], list[str
     title on a moved test is not a loss).
     Test-file classification is comment_gate's `is_test_path`, so the two gates
     never disagree about which files are tests (MUT:shared-test-path-classifier).
-    A combined (`--cc`) diff and a
-    binary test file are refused rather than judged blind, as comment_gate does.
+    A combined (`--cc`) diff is refused rather than misparsed. A BINARY test file
+    is left to comment_gate, which refuses it and offers its body waiver: this
+    gate counts text openers and a binary file has none; refusing here would
+    block the waiver path the sibling gate documents.
     """
     losses: dict[str, file_loss] = defaultdict(file_loss)
     retired: dict[str, str] = {}
@@ -104,9 +108,6 @@ def scan_diff(diff: str) -> tuple[dict[str, file_loss], dict[str, str], list[str
 
         if new is None:
             continue
-
-        if any(line.startswith(("Binary files ", "GIT binary patch")) for line in section) and is_test_path(new) and ((old is None) or is_test_path(old)):
-            problems.append(f"test-boundary: {new}: a test file changed in a way the diff does not print (binary) - the gate cannot judge it; refusing")
 
         # A rename between two test paths: both sides are ONE file (its new
         # name); the `-` openers are the moved blocks, not a loss.
@@ -129,9 +130,14 @@ def scan_diff(diff: str) -> tuple[dict[str, file_loss], dict[str, str], list[str
             # `+` COMMENT lines grant it. A `-` line is base content (a
             # retracted old waiver releases nothing), and a string literal or a
             # test title that happens to spell the marker is code, not a release.
-            if (prefix == "+") and (comment_gate.comment_body(body) is not None):
-                for m in _RETIRED.finditer(body):
-                    retired[m.group(1)] = m.group(2).strip()
+            # ONE release definition, shared with comment_gate: the predicate
+            # and the (path, reason) come from the same match, so the two gates
+            # agree on every line (adv lane: `--` / `;` / `<!--` were honoured
+            # here and not there; a malformed marker line was exempted there
+            # and honoured nowhere).
+            if (prefix == "+") and comment_gate.is_release_line(body):
+                for path, reason in comment_gate.release_records(body):
+                    retired[path] = reason
 
             if not _OPENER.match(body):
                 continue

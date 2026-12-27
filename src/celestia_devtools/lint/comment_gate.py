@@ -77,6 +77,7 @@ import os
 import re
 import subprocess
 import sys
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Iterator, Mapping, Sequence
@@ -123,6 +124,103 @@ _TABLE_REFERENCE = re.compile(r"mutation\s+table|变异表|mutation\s+matrix", r
 #: waiver is held to. ``MUT:`` / ``mutate:`` are never treated as a directive.
 DIRECTIVE_REASON_MIN = 20
 DIRECTIVE = re.compile(r"comment-gate-ok:[ \t]*(?P<reason>.*)$", re.IGNORECASE)
+#: A structured declaration the sibling gate owns: `tests-retired: <path> — <reason>`
+#: is the test-boundary gate's release line (lint/test_boundary.py). It is a
+#: record, not a behaviour claim, so it is neither scanned nor counted here —
+#: counting it made a retirement-only diff trip the zero-hit self-check and
+#: refuse the very line the other gate asks the author to write (found while
+#: wiring test-boundary into the merge chain). MUT:tests-retired-is-not-prose.
+#:
+#: The declaration itself, once the comment opener is off: `tests-retired: <path>
+#: — <reason>` — path and reason non-empty, the path running to the separator so
+#: a path with a space can be named, a SPACED ASCII ` - ` accepted beside the em
+#: dash (an unspaced hyphen would cut a hyphenated path). The path must START
+#: with a non-space character: with `.+?` the `\s*` before it handed back one
+#: space, so `tests-retired: — <claim>` was a release whose path was `" "`,
+#: and the claim rode it (adv lane, second delta). ONE regex for BOTH gates: the
+#: sibling reads its ``(path, reason)`` from this same match, so a line exempted
+#: here is a release there and a malformed line is NEITHER — it is judged as
+#: prose (adv lane: a comment that started with the marker but carried no path
+#: or separator was exempted here, honoured by nobody, and passed both gates
+#: without a word; the substring match before it exempted any line that merely
+#: mentioned the notation — mut lane).
+RELEASE_RECORD = re.compile(r"tests-retired:\s*(?P<path>\S.*?)\s*(?:—|\s-\s)\s*(?P<reason>\S.*)", re.IGNORECASE)
+#: The comment openers :func:`comment_body` accepts, as a SUBSET of them (a
+#: string prefix before `"""` and not before `'''`, as there): every opener it
+#: knows is accepted when the declaration follows directly; one it does not know
+#: is still a comment and is judged as prose. `test_release_openers`
+#: (`tests/test_pr_gate.py`) pins the first half.
+_RELEASE_OPENER = re.compile(r"^\s*(?://|/\*\*?|\*/|\*|#(?!\[)|--|;|<!--|[rRuUbBfF]{0,2}\"\"\"|''')\s*", re.IGNORECASE)
+#: Code-point classes that never stand alone as a character: format controls
+#: (Cf — the zero-width family, the soft hyphen), combining marks (Mn/Me) and
+#: controls (Cc). This is a statement about characters, not about file names —
+#: a POSIX file may be called U+200B — and whitespace is refused for the same
+#: reason: a path is a NAME, and these do not make one. `\S` only ruled out
+#: whitespace, so a path made of U+200B was a record (adv lane, third delta).
+#: Judged by class, never by a list of code points — a list always has a next
+#: entry.
+#:
+#: What this does NOT claim: that the character is legible. A filler glyph
+#: (BRAILLE PATTERN BLANK, HANGUL FILLER) is a character of its own, so a path
+#: may be one; such a release exempts no loss and no OTHER line — it only takes
+#: itself out of the claim scan, exactly as a release naming any other path
+#: with no loss does, and it is announced as unused (mut lane, fourth delta —
+#: the answer is the announcement, not a wider class list).
+_UNNAMEABLE = frozenset({"Cf", "Mn", "Me", "Cc"})
+
+def _names_a_file(path: str) -> bool:
+    """True when ``path`` carries at least one character that can be a name.
+
+    Whitespace cannot, and neither can a character of a class that never stands
+    alone (see :data:`_UNNAMEABLE`). Legibility is not the test — see there.
+    """
+    return any(((not ch.isspace()) and (unicodedata.category(ch) not in _UNNAMEABLE)) for ch in path)
+
+def release_records(text: str) -> list[tuple[str, str]]:
+    """Every ``(path, reason)`` the comment ``text`` declares — else ``[]``.
+
+    A release is a line that is a COMMENT (the marker set :func:`comment_body`
+    accepts) whose comment text BEGINS with the declaration in its full form.
+    Three shapes are prose, not a release, and the comment gate judges them as
+    such: a line that merely mentions the notation, a line with no comment
+    opener at all (a Python docstring continuation — the marker is REQUIRED),
+    and a line that starts with the marker but names no path or no reason — a
+    path has to carry at least one character that can be a name
+    (:func:`_names_a_file`), so a path made of zero-width marks is not a path.
+    The exemption here and the release in the sibling gate are the SAME match
+    (:data:`RELEASE_RECORD`), so the two sets cannot drift apart.
+    """
+
+    if comment_body(text) is None:
+        return []
+
+    opener = _RELEASE_OPENER.match(text)
+
+    if opener is None:
+        return []
+
+    rest = text[opener.end():]
+
+    if RELEASE_RECORD.match(rest) is None:
+        return []
+
+    records = [(found.group("path"), found.group("reason").strip()) for found in RELEASE_RECORD.finditer(rest)]
+
+    for path, _reason in records:
+        if not _names_a_file(path):
+            return []
+
+    return records
+
+def is_release_line(text: str) -> bool:
+    """True when ``text`` is the sibling gate's release line — ONE definition.
+
+    Both gates call THIS predicate (the sibling through :func:`release_records`),
+    so the set of lines exempted here is exactly the set the scanner honours
+    there: `--`, `;` and `<!--` used to be honoured by one and not the other,
+    which left the seam this function closes.
+    """
+    return bool(release_records(text))
 
 #: A mutation-table row. TWO shapes, both mechanical enough that a statement
 #: writer cannot satisfy them by accident, which is the whole point — a plain
@@ -790,6 +888,7 @@ def scan_diff(diff: str, contents: Mapping[str, Sequence[str]] | None = None) ->
             if prefix == "+":
                 if current_path and is_test_path(current_path):
                     content = _content(body)
+
                     shown_lines.setdefault(current_path, {})[cursor] = content
                     # Classification is deferred: whether this line is prose depends
                     # on the file's docstring state, which needs lines this hunk may
@@ -857,6 +956,12 @@ def scan_diff(diff: str, contents: Mapping[str, Sequence[str]] | None = None) ->
 
         continuation = comment_body(DOC_CONTINUATION + content)
 
+        # A release line is a record, not a claim candidate: it is neither
+        # scanned nor counted (the recount skips it by the same predicate, so
+        # the two roads cannot disagree about it).
+        if is_release_line(content):
+            continue
+
         if (comment_body(content) is not None) or (marked and (continuation is not None)):
             # Count each LINE once: an extended header can repeat one.
             seen = scanned_numbers.setdefault(path, set())
@@ -868,8 +973,21 @@ def scan_diff(diff: str, contents: Mapping[str, Sequence[str]] | None = None) ->
     for path, file_sections in per_file:
         for section_lines in file_sections:
             for block in _split_on_spacers(section_lines):
-                numbers = [number for number, _ in block]
-                texts = [text for _, text in block]
+                # The sibling gate's release line is a RECORD, not prose: it is
+                # excluded from the classification (so no claim is read into it),
+                # and the test is the section's own line. A release needs a
+                # comment opener at the very start of its text, which no
+                # marked-up line has: an added line arrives raw (the one shape
+                # that can be a release), while a context line carries
+                # CONTEXT_MARK and a docstring continuation DOC_CONTINUATION in
+                # front of it, so both stay in the window (a context line can
+                # still anchor a neighbouring claim). Earlier revisions blanked
+                # the line, then read its raw text up in `shown_lines`, to keep
+                # these apart; the predicate now does it by construction. The
+                # raw text still lives in `shown_lines` for the docstring walk.
+                kept = [(number, text) for number, text in block if not is_release_line(text)]
+                numbers = [number for number, _ in kept]
+                texts = [text for _, text in kept]
                 block_claims, block_hits = scan_comment_block(texts, path, numbers)
                 claims.extend(block_claims)
                 hits += block_hits
@@ -1413,6 +1531,12 @@ def _recount_added_comment_lines(diff: str) -> int:
             state[path] = (opened, quote)
 
             if prefix != "+":
+                continue
+
+            # The walker skips a release line (a record, not prose); this
+            # recount must skip the same lines — ONE predicate, or their
+            # agreement means nothing.
+            if is_release_line(content):
                 continue
 
             if (comment_body(content) is not None) or was_inside:
