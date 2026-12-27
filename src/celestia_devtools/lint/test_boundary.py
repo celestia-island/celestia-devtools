@@ -24,9 +24,12 @@ lines; nothing counted the REMOVED test blocks.
   comment's first words, after its opener), one path per line, path carrying at
   least one character that can be a name, reason non-empty, path compared with
   equality.
-  Or the file itself deleted wholesale (`deleted file mode`). Anything else is
-  the regex-ate-my-neighbour shape and is refused. MUT:release-rule /
-  MUT:retired-requires-reason / MUT:retired-plus-line-only pin each clause.
+  Or the file itself deleted wholesale (`deleted file mode`) — announce-only,
+  never a refusal, by the 2026-12-27 ruling: deleting a leftover test file is a
+  legitimate change, and the merge chain prints the deletion so it is seen.
+  Anything else is the regex-ate-my-neighbour shape and is refused.
+  MUT:release-rule / MUT:retired-requires-reason / MUT:retired-plus-line-only
+  pin each clause.
 
 - A `MUT:` anchor on a removed opener is NOT a release. A `-` line is base
   content: the anchor was the pin's LABEL (chest carries 526 such titles, 95 %
