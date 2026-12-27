@@ -602,3 +602,83 @@ def test_a_nested_pnpm_lock_is_read(tmp_path):
     _write(web / "pnpm-lock.yaml", "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n" "      '@celestia-island/hikari':\n        specifier: ^0.41.0\n        version: 0.41.9\n")
     subjects = [f.subject for f in check(tmp_path)]
     assert any("web/pnpm-lock.yaml" in subject for subject in subjects), subjects
+
+
+def test_lock_only_reports_the_lock_half_without_the_registry(tmp_path, capsys):
+    # The flag narrows the judgement to the lock half: the declaration audit
+    # compares every manifest against family_layers.toml, and this skips it.
+    # Same fixture as the two-generations test above. MUT:lock-only-runs-full
+    # (make the flag call check(root)) reddens the violations assertion below,
+    # because the `^0.6` declaration is a violation the full audit never
+    # misses and the lock half must never report.
+    _write(tmp_path / "Cargo.lock", """
+[[package]]
+name = "kirino"
+version = "0.6.3"
+source = "git+https://github.com/celestia-island/kirino.git?branch=master#abc"
+
+[[package]]
+name = "kirino"
+version = "0.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "serde"
+version = "1.0.0"
+""")
+    _cargo(tmp_path, '[package]\nname = "x"\nversion = "0.1.0"\n[dependencies]\nkirino = "^0.6"\n')
+    rc = main(["--lock-only", "--json", str(tmp_path)])
+    assert rc == 0
+    report = json.loads(capsys.readouterr().out)
+    lock_msgs = [f["message"] for f in report["findings"]]
+    assert any("more than one generation in one binary" in m for m in lock_msgs), lock_msgs
+    # The declaration half is skipped: `^0.6` is below the family line, which
+    # the full audit reports as a violation — the lock-only run must not.
+    assert report["violations"] == 0, report
+    # And it equals exactly the lock half of the full audit.
+    full = check(tmp_path)
+    assert sorted(lock_msgs) == sorted(f.message for f in full if f.level == "warning")
+
+
+def test_lock_only_needs_no_network(tmp_path, monkeypatch, capsys):
+    # Point every egress at a closed port: the run must still complete. (The
+    # full audit completes too — family_layers.toml is checked in, so nothing
+    # in this module reads the network. What distinguishes the flag is scope,
+    # not connectivity; this test only pins that a closed port changes nothing.)
+    _write(tmp_path / "Cargo.lock", """
+[[package]]
+name = "kirino"
+version = "0.7.2"
+""")
+    _cargo(tmp_path, '[package]\nname = "x"\nversion = "0.1.0"\n')
+    for var in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY"):
+        monkeypatch.setenv(var, "http://127.0.0.1:9")
+    assert main(["--lock-only", str(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    assert "violation" not in out and "warning" not in out, out
+
+
+def test_lock_only_still_refuses_an_empty_scan(tmp_path):
+    # Zero output is an error, not a clean repository — the flag keeps the
+    # empty-scan refusal the full audit has.
+    assert main(["--lock-only", str(tmp_path)]) == 2
+
+def test_lock_only_refuses_a_tree_with_no_lockfile(tmp_path, capsys):
+    # A manifest but no lock: the flag read nothing it can judge, so `ok`
+    # would be the shape this module refuses everywhere else.
+    _cargo(tmp_path, '[package]\nname = "x"\nversion = "0.1.0"\n')
+    assert main(["--lock-only", str(tmp_path)]) == 2
+    # Diagnostics go to stderr: stdout carries one JSON document at most, so a
+    # stream revert is caught here. MUT:refusal-stdout (drop file=sys.stderr)
+    # reddens the out-empty assertion below.
+    captured = capsys.readouterr()
+    assert "no lockfile was found" in captured.err, captured
+    assert captured.out == "", captured
+
+
+def test_lock_only_accepts_a_pnpm_lock_alone(tmp_path):
+    # The lock half is not Cargo-only: a tree whose sole lock is pnpm's is
+    # checkable and must not hit the no-lockfile refusal.
+    _write(tmp_path / "package.json", '{"name": "x", "version": "0.1.0"}\n')
+    _write(tmp_path / "pnpm-lock.yaml", "lockfileVersion: '9.0'\n")
+    assert main(["--lock-only", str(tmp_path)]) == 0
