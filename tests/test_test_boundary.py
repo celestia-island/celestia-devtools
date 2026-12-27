@@ -4,6 +4,7 @@
 from __future__ import annotations
 import subprocess
 import sys
+import pytest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -90,6 +91,12 @@ def test_default_base_prefers_the_symbolic_origin_head(tmp_path):
     subprocess.run(["git", "-C", str(tmp_path), "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk"], check = True)
     assert test_boundary.default_base(cwd = tmp_path) == "refs/remotes/origin/trunk"
 
+def test_judge_requires_the_problems_list():
+    # The cannot-judge refusals ride the third argument; a 2-arg default once
+    # dropped them silently. The signature makes that impossible.
+    with pytest.raises(TypeError):
+        test_boundary.judge({}, {})  # type: ignore[call-arg]
+
 def test_selftest_command_exits_zero():
     assert test_boundary.main(["--selftest"]) == 0
 
@@ -110,12 +117,14 @@ def test_a_release_spelled_in_code_releases_nothing():
 def test_combined_diff_is_refused_not_misparsed():
     d = 'diff --cc x.test.ts\nindex 0..1\n@@@ -1,1 -1,1 +1,0 @@\n-  it("a", () => {})\n'
     _, _, problems = test_boundary.scan_diff(d)
-    assert any("combined" in p for p in problems)
+    # ONE verdict, prefixed: the per-file walk is skipped for a combined diff.
+    assert problems == [test_boundary._COMBINED]
+    assert problems[0].startswith("test-boundary: ")
 
 def test_binary_test_file_is_refused():
     d = 'diff --git a/x.test.ts b/x.test.ts\nindex 0..1 100644\nBinary files a/x.test.ts and b/x.test.ts differ\n'
     _, _, problems = test_boundary.scan_diff(d)
-    assert any("binary" in p for p in problems)
+    assert (len(problems) == 1) and problems[0].startswith("test-boundary: ") and ("binary" in problems[0])
 
 def test_a_path_with_a_space_can_be_released():
     d = 'diff --git "a/x y.test.ts" "b/x y.test.ts"\n--- "a/x y.test.ts"\t2026-01-01\n+++ "b/x y.test.ts"\t2026-01-01\n@@ -1,1 +0,0 @@\n+// tests-retired: x y.test.ts — moved\n-  it("a", () => {})\n'
