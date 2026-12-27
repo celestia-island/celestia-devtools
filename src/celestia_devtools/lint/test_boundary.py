@@ -15,7 +15,7 @@ lines; nothing counted the REMOVED test blocks.
   tagged-template ``it.each`…` `` form, which no incident has taken) on `-`
   lines minus on `+` lines. A NET LOSS means a test block disappeared.
 - A net loss is allowed only when the SAME diff carries an explicit retirement
-  the author wrote: a `+` line reading `tests-retired: <exact repo-relative path>
+  the author wrote: a `+` COMMENT line reading `tests-retired: <exact repo-relative path>
   — <reason>`, one path per line, reason non-empty, path compared with equality.
   Or the file itself deleted wholesale (`deleted file mode`). Anything else is
   the regex-ate-my-neighbour shape and is refused.
@@ -29,7 +29,7 @@ lines; nothing counted the REMOVED test blocks.
 `it(` is a `-` and a `+` of the same opener), added tests, non-test files, and
 a block emptied with its opener kept (`it(` → `it.skip(` is count-neutral).
 
-*Release:* `tests-retired: packages/x/y.test.ts — <reason>` on a `+` line in
+*Release:* `tests-retired: packages/x/y.test.ts — <reason>` on a `+` comment line in
 ANY file of the diff (a comment in the test file is the natural home). The
 merge chain does not read the PR body yet.
 
@@ -51,8 +51,8 @@ from celestia_devtools.lint.comment_gate import _HUNK_HEADER, is_test_path
 #: the optional `await`), in the Vitest/Jest call spellings.
 _OPENER = re.compile(r"^\s*(?:await\s+)?(?:it|test|describe)(?:\.each\b|\.skip\b|\.only\b|\.todo\b|\.concurrent\b|\.fails\b|\.runIf\b|\.skipIf\b)*\s*\(")
 #: `tests-retired: <path> — <reason>`; the path runs to the reason separator so a
-#: path with a space can be named. A bare ` - ` is accepted beside the em dash.
-_RETIRED = re.compile(r"tests-retired:\s*(.+?)\s*(?:—|-)\s*(\S.*)")
+#: path with a space can be named. A SPACED ` - ` is accepted beside the em dash (an unspaced hyphen would cut a hyphenated path such as `old-pin.test.ts` at `old`).
+_RETIRED = re.compile(r"tests-retired:\s*(.+?)\s*(?:—|\s-\s)\s*(\S.*)")
 
 #: Shapes the gate cannot judge — refused, never passed silent (comment_gate's policy).
 _COMBINED = "this is a combined (merge) diff - the gate reads two-way diffs only and refuses rather than guess at a multi-parent hunk; feed it the two-way diff"

@@ -121,3 +121,13 @@ def test_binary_test_file_is_refused():
 def test_a_path_with_a_space_can_be_released():
     d = 'diff --git "a/x y.test.ts" "b/x y.test.ts"\n--- "a/x y.test.ts"\t2026-01-01\n+++ "b/x y.test.ts"\t2026-01-01\n@@ -1,1 +0,0 @@\n+// tests-retired: x y.test.ts — moved\n-  it("a", () => {})\n'
     assert test_boundary.judge(*test_boundary.scan_diff(d)[:2]) == []
+
+def test_a_hyphenated_path_can_be_released():
+    # The ASCII hyphen separator must be spaced; otherwise the path group
+    # stops at the first `-` INSIDE the path (`old-pin.test.ts` -> `old`).
+    fix = FIX.replace("x.test.ts", "old-pin.test.ts")
+    body = "+// tests-retired: old-pin.test.ts — gone\n-  it(\"a\", () => {})\n"
+    assert test_boundary.judge(*test_boundary.scan_diff(fix + body)[:2]) == []
+    body = "+// tests-retired: old-pin.test.ts - gone\n-  it(\"a\", () => {})\n"
+    losses, retired, _ = test_boundary.scan_diff(fix + body)
+    assert (retired == {"old-pin.test.ts": "gone"}) and (test_boundary.judge(losses, retired) == [])
