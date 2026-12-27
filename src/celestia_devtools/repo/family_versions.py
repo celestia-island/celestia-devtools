@@ -1132,6 +1132,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("repo", nargs = "?", default = ".", help = "repository root to check (default: current directory)")
     parser.add_argument("--json", action = "store_true", help = "emit a machine-readable report")
     parser.add_argument("--strict", action = "store_true", help = "treat warnings as failures too")
+    parser.add_argument(
+        "--lock-only",
+        action = "store_true",
+        help = "judge only what the lockfiles resolved: one crate resolved in two "
+        "generations inside one binary, workspaces in this repository splitting on a "
+        "line, a lock below the family line, a lock splitting across importers. The "
+        "declaration half (`family_layers.toml` against each manifest) is skipped, so "
+        "this is a narrower judgement, not an offline one — the full audit reads no "
+        "network either. It refuses a tree with no lockfile.",
+    )
     args = parser.parse_args(argv)
     root = Path(args.repo).resolve()
 
@@ -1145,7 +1155,30 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"::error::family-versions: no manifest was found under {root} — " "an empty scan is not a clean repository", file = sys.stderr)
         return 2
 
-    findings = check(root)
+    # `--lock-only` answers about lockfiles; a tree with none was not checked,
+    # and an `ok` that read nothing is the shape this module refuses elsewhere.
+    # MUT:drop-lockfile-refusal (delete this block) reddens
+    # test_lock_only_refuses_a_tree_with_no_lockfile; MUT:refusal-stdout (drop
+    # `file = sys.stderr`) reddens it at the stream assertion, since the test
+    # never lets a diagnostic ride on stdout.
+    if args.lock_only and scanned["Cargo.lock"] == 0 and scanned["pnpm-lock.yaml"] == 0:
+        print(
+            f"::error::family-versions --lock-only: no lockfile was found under {root} — "
+            "a run that read no lockfile has nothing to call ok; run the full audit "
+            "or point --lock-only at the workspace root.",
+            file = sys.stderr,
+        )
+        return 2
+
+    # --lock-only judges the lockfiles alone. The full audit already reads no
+    # network (family_layers.toml is checked in); what the flag drops is the
+    # declaration half — the manifest-vs-line comparison. It keeps the half
+    # that catches a workspace linking two generations of one crate, the
+    # shape that reached this session twice because nothing cheap looked for
+    # it. `family_layers.toml` still supplies membership and the canonical
+    # names here, so a refresh still moves these findings — it just no longer
+    # has to agree with every manifest.
+    findings = _lock_findings(root) if args.lock_only else check(root)
     violations = [f for f in findings if f.level == "violation"]
     warnings = [f for f in findings if f.level == "warning"]
     welded = [f for f in findings if f.welded_until is not None]
