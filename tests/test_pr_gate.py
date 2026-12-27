@@ -4142,6 +4142,7 @@ class test_test_boundary_gate_on_the_merge_chain:
         assert ("released packages/vue/src/useHighlight.test.ts" in out) and ("#3400" in out)
         # ONE printer: the scanner announces it, the wrapper does not repeat
         # it (the merge chain showed the line twice — seam lane).
+        # MUT:release-printed-twice -- a second announcement site in pr_gate reddens the count below.
         assert len([line for line in out.splitlines() if "released packages/vue/src/useHighlight.test.ts" in line]) == 1
         # And an HONOURED release is not also announced as unused: the wrapper's
         # guard is what tells the two apart, and a log that says both is a log a
@@ -4194,7 +4195,9 @@ class test_test_boundary_gate_on_the_merge_chain:
         The marker is part of the predicate: with `comment_body` optional this
         line became a suppression channel neither gate honours — the comment
         gate skipped it and the test-boundary gate never even read it as a
-        retirement. The docstring state lives in the whole file, so the case
+        retirement (MUT:markerless-release-is-not-a-release -- dropping the
+        `comment_body` conjunct from `is_release_line` reddens this case).
+        The docstring state lives in the whole file, so the case
         runs on a REAL commit: with a stub head the gate refuses for want of a
         checkout and says nothing about the line, which is how the first
         revision of this case passed for the wrong reason.
@@ -4272,7 +4275,8 @@ class test_test_boundary_gate_on_the_merge_chain:
     #: predicate must accept EVERY one of them when the declaration follows
     #: directly: its own opener set is a subset of comment_body's (a comment
     #: opener the regex does not know is still a comment, and is judged as
-    #: prose — fail-closed), never the other way round.
+    #: prose — fail-closed), never the other way round (MUT:opener-dropped --
+    #: removing any opener from `_RELEASE_OPENER` reddens the loop below).
     #: (Mirrors :data:`comment_gate._DOCSTRING` exactly: a string prefix is
     #: accepted before `"""` and not before `'''` — the cross-check found it.)
     RELEASE_OPENERS = ("//", "/*", "/**", "*/", "*", "#", "--", ";", "<!--", "\"\"\"", "'''", "r\"\"\"")
@@ -4377,8 +4381,9 @@ class test_test_boundary_gate_on_the_merge_chain:
     def test_a_net_zero_path_with_a_release_is_announced_as_unused(self, capsys):
         # The wrapper's guard has two halves: `path not in losses` AND `net <= 0`.
         # One removed and one added block is no loss, so the release names
-        # nothing: it is announced as unused, never as released (mut lane B8 —
-        # the net half had no pin).
+        # nothing: it is announced as unused, never as released.
+        # MUT:net-half-dropped -- dropping `or (losses[path].net <= 0)` from the
+        # wrapper guard silences this announcement (mut lane B8 found it unpinned).
         d = "diff --git a/packages/vue/src/useHighlight.test.ts b/packages/vue/src/useHighlight.test.ts\n--- a/packages/vue/src/useHighlight.test.ts\n+++ b/packages/vue/src/useHighlight.test.ts\n@@ -1,3 +1,3 @@\n describe(\"gap\", () => {\n-  it(\"keeps the 8px gap\", () => {})\n+  it(\"keeps the 8px gap and the frame\", () => {})\n+// tests-retired: packages/vue/src/useHighlight.test.ts \u2014 the gap pin moved to the layout suite (#3400)\n })\n"
         assert self._gate_diff(d) == 0
         out = capsys.readouterr().out
