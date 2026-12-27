@@ -81,5 +81,14 @@ def test_default_base_falls_back_without_origin_head(tmp_path):
     subprocess.run(["git", "-C", str(tmp_path), "update-ref", "refs/remotes/origin/master", empty], check = True)
     assert test_boundary.default_base(cwd = tmp_path) == "origin/master"
 
+def test_default_base_prefers_the_symbolic_origin_head(tmp_path):
+    # The main path: `origin/HEAD` present resolves through the symbolic
+    # ref (the mutation lane found only the fallback branch was pinned).
+    subprocess.run(["git", "init", "-q", "--initial-branch=trunk", str(tmp_path)], check = True)
+    empty = subprocess.run(["git", "-C", str(tmp_path), "mktree"], stdin = subprocess.DEVNULL, capture_output = True, text = True, check = True).stdout.strip()
+    subprocess.run(["git", "-C", str(tmp_path), "update-ref", "refs/remotes/origin/trunk", empty], check = True)
+    subprocess.run(["git", "-C", str(tmp_path), "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk"], check = True)
+    assert test_boundary.default_base(cwd = tmp_path) == "refs/remotes/origin/trunk"
+
 def test_selftest_command_exits_zero():
     assert test_boundary.main(["--selftest"]) == 0
