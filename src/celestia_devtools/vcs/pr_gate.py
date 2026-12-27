@@ -1778,6 +1778,20 @@ def test_boundary_problems(repo: str, pr: int, head: str, *, branch: str = "", r
     if _DIFF_TRUNCATED_RE.search(diff_text):
         return [f"{TEST_BOUNDARY_CATEGORY}: GitHub truncated the PR diff for a large PR — refusing to count blocks in a diff the API cut short; split the PR"]
 
+    # A test file deleted OUTRIGHT is out of the scanner's scope (#438): whole-
+    # file deletions are a product decision, not a neighbour a regex ate. Out
+    # of scope must not mean out of sight — git splits a rename into delete+add
+    # once similarity drops under 50 %, so a test file moved out of test-land
+    # can look exactly like this and the scanner drops the deletion's loss
+    # (adv lane: the merge chain passed it without printing a word). Announce
+    # every outright deletion; whether to demand a release for it is a
+    # scanner-scope decision, recorded as such.
+    for section in comment_gate.split_diff_sections(diff_text):
+        _old_path, new_path = comment_gate._section_paths(section)
+
+        if (new_path is not None) and comment_gate.is_test_path(new_path) and any(raw.startswith("deleted file mode") for raw in section[1:]):
+            print(f"⏭️  {TEST_BOUNDARY_CATEGORY}: {new_path} deleted outright — whole-file deletion is outside this gate's scope (#438); its test blocks are not counted")
+
     # BOTH sides of every path: the scanner counts `-` openers on the OLD path,
     # so a test file renamed OUT of test-land (x.test.ts -> docs.md) losing its
     # blocks is refused by the scanner while a new-side-only pre-test printed
@@ -1797,7 +1811,7 @@ def test_boundary_problems(repo: str, pr: int, head: str, *, branch: str = "", r
     # `comment-gate-ok:` — any claim could ride there unmentioned (adv lane).
     for path, reason in sorted(retired.items()):
         if (path not in losses) or (losses[path].net <= 0):
-            print(f"⚠️  {TEST_BOUNDARY_CATEGORY}: unused release for {path} — no test-block loss in this diff ({reason})")
+            print(f"⚠️  {TEST_BOUNDARY_CATEGORY}: unused release for {path} — no net test-block loss in this diff ({reason})")
 
     return [f"{TEST_BOUNDARY_CATEGORY}: {problem.removeprefix(TEST_BOUNDARY_CATEGORY + ': ')}" for problem in problems]
 

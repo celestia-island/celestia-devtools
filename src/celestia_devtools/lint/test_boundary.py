@@ -55,10 +55,6 @@ from celestia_devtools.lint.comment_gate import _HUNK_HEADER, is_test_path
 #: A test-block opener at the start of the statement (after indentation and
 #: the optional `await`), in the Vitest/Jest call spellings.
 _OPENER = re.compile(r"^\s*(?:await\s+)?(?:it|test|describe)(?:\.each\b|\.skip\b|\.only\b|\.todo\b|\.concurrent\b|\.fails\b|\.runIf\b|\.skipIf\b)*\s*\(")
-#: `tests-retired: <path> — <reason>`; the path runs to the reason separator so a
-#: path with a space can be named. A SPACED ` - ` is accepted beside the em dash (an unspaced hyphen would cut a hyphenated path such as `old-pin.test.ts` at `old`).
-_RETIRED = re.compile(r"tests-retired:\s*(.+?)\s*(?:—|\s-\s)\s*(\S.*)")
-
 #: Shapes the gate cannot judge — refused, never passed silent (comment_gate's policy).
 #: MUT:combined-refusal pins the refusal.
 _COMBINED = "test-boundary: this is a combined (merge) diff - the gate reads two-way diffs only and refuses rather than guess at a multi-parent hunk; feed it the two-way diff"
@@ -128,12 +124,14 @@ def scan_diff(diff: str) -> tuple[dict[str, file_loss], dict[str, str], list[str
             # `+` COMMENT lines grant it. A `-` line is base content (a
             # retracted old waiver releases nothing), and a string literal or a
             # test title that happens to spell the marker is code, not a release.
-            # ONE release predicate, shared with comment_gate: it requires the
-            # comment marker, so the two gates exempt exactly the same lines
-            # (adv lane: `--` / `;` / `<!--` were honoured here and not there).
+            # ONE release definition, shared with comment_gate: the predicate
+            # and the (path, reason) come from the same match, so the two gates
+            # agree on every line (adv lane: `--` / `;` / `<!--` were honoured
+            # here and not there; a malformed marker line was exempted there
+            # and honoured nowhere).
             if (prefix == "+") and comment_gate.is_release_line(body):
-                for m in _RETIRED.finditer(body):
-                    retired[m.group(1)] = m.group(2).strip()
+                for path, reason in comment_gate.release_records(body):
+                    retired[path] = reason
 
             if not _OPENER.match(body):
                 continue

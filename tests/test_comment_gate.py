@@ -1362,6 +1362,10 @@ def _repo_with_change(tmp_path: Path, before: str, after: str, *, path: str = "t
     ``core.hooksPath`` is pinned empty: a throwaway repository under ``/tmp`` is
     still inside the workspace's hook scope, and the commit is not what these
     cases are about.
+
+    The merge chain has a twin of the same name in ``tests/test_pr_gate.py``
+    (``(tmp_path, path, before, after) -> (repo, head, diff)``, ``-U3``): this
+    one is the scanner-level reader, ``-U0`` and no head.
     """
     repo = tmp_path / "repo"
     module = repo / path
