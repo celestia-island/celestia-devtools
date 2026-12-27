@@ -277,6 +277,36 @@ class finding_record:
     #: Set on INFO findings produced by a weld; names the deadline/milestone.
     welded_until: str | None = None
 
+#: What produced a lockfile finding. A caller that must ACT on one shape (the
+#: merge gate refuses two generations a pull request introduces) reads this
+#: vocabulary rather than words inside a message: matching prose would break the
+#: day someone reworded a sentence, and a caller that cannot tell the shapes
+#: apart would refuse for a finding it does not own.
+LOCK_SPLIT_IN_LOCK = "split-within-lock"
+LOCK_SPLIT_ACROSS_WORKSPACES = "split-across-workspaces"
+LOCK_SPLIT_ACROSS_IMPORTERS = "split-across-importers"
+LOCK_BELOW_FAMILY_LINE = "below-family-line"
+LOCK_WORKSPACE_NOTE = "workspace-note"
+LOCK_UNREADABLE = "unreadable"
+#: One dependency resolved in two generations — the same fact seen inside a
+#: lock, across a repository's workspaces, or across a pnpm lock's importers.
+#: These are the shapes a merge gate may refuse; the advisory ones
+#: (`LOCK_BELOW_FAMILY_LINE`, notes, unreadable files) are not.
+LOCK_DUAL_GENERATION_KINDS = frozenset({LOCK_SPLIT_IN_LOCK, LOCK_SPLIT_ACROSS_WORKSPACES, LOCK_SPLIT_ACROSS_IMPORTERS})
+
+@dataclass(frozen = True)
+class lock_finding:
+    """One lockfile finding plus the shape that produced it.
+
+    ``record`` is what every existing caller prints and what ``--json`` emits;
+    ``kind`` is the property a caller acts on, and ``crate`` is the dependency
+    the finding is about (empty for a note or for an unreadable file, which are
+    about a path instead).
+    """
+    record: finding_record
+    kind: str
+    crate: str = ""
+
 # ── requirement semantics ────────────────────────────────────────────────────
 
 def _parse_version(text: str) -> tuple[int, int | None, int | None] | None:
@@ -947,16 +977,23 @@ def _workspace_override_findings(root: Path) -> list[finding_record]:
 
     return findings
 
-def _lock_findings(root: Path) -> list[finding_record]:
-    """What the LOCKFILES resolved, which is what actually gets built.
+def lock_findings_from_texts(cargo_locks: dict[str, str], pnpm_locks: dict[str, str]) -> list[lock_finding]:
+    """What a set of lockfile TEXTS resolved, keyed by root-relative path.
 
     A declaration can be satisfied by a version the auditor did not expect: four
     consumers declare `^*` and resolve to 0.40.27 / 0.41.3 / 0.41.9 / 0.55.0,
     and one `Cargo.lock` can link three generations of the auth crate while every
     declaration looks fine. These are warnings: a transitive dependency can pin
     the split, so they are evidence to act on rather than a gate.
+
+    The tree walk lives in :func:`_lock_findings`; this half touches no
+    filesystem and no network, which is what lets one caller judge the SAME lock
+    at two commits without a checkout: the merge gate (`vcs.pr_gate`) reads
+    `Cargo.lock` / `pnpm-lock.yaml` at the PR's base and at its head and
+    compares the two finding sets. A second copy of this parser would drift, and
+    one that only accepted a `Path` could not answer for a commit.
     """
-    findings: list[finding_record] = []
+    findings: list[lock_finding] = []
     # What every lock resolved, so the workspaces can be compared WITH EACH
     # OTHER. Reading each lock on its own still reported a repository as clean
     # when its root locked one generation and a second workspace locked another
@@ -964,20 +1001,18 @@ def _lock_findings(root: Path) -> list[finding_record]:
     # shape evernight had.
     across: dict[str, dict[tuple[int, int], set[str]]] = {}
 
-    for cargo_lock in _manifests(root, "Cargo.lock"):
-        where = cargo_lock.relative_to(root).as_posix()
-
+    for where, text in sorted(cargo_locks.items()):
         if where not in ("Cargo.lock",):
             # A nested lock is a second workspace. Reporting only the root one
             # let a repository whose root locked cleanly while `fuzz/Cargo.lock`
             # held an older generation print `ok` — and that output gets cited
             # as evidence, so it must not be able to miss one.
-            findings.append(finding_record("info", where, "this is a separate workspace's lockfile, checked on its own below"))
+            findings.append(lock_finding(finding_record("info", where, "this is a separate workspace's lockfile, checked on its own below"), LOCK_WORKSPACE_NOTE))
 
         try:
-            data = tomllib.loads(cargo_lock.read_text(encoding = "utf-8"))
-        except (OSError, tomllib.TOMLDecodeError) as exc:  # pragma: no cover
-            findings.append(finding_record("warning", where, f"unreadable: {exc}"))
+            data = tomllib.loads(text)
+        except tomllib.TOMLDecodeError as exc:  # pragma: no cover
+            findings.append(lock_finding(finding_record("warning", where, f"unreadable: {exc}"), LOCK_UNREADABLE))
             data = {}
 
         # Grouped by crate NAME, not by family prefix: `kirino-macro` and
@@ -1003,7 +1038,7 @@ def _lock_findings(root: Path) -> list[finding_record]:
                 across.setdefault(crate, {}).setdefault(line, set()).add(where)
 
             if len(versions) > 1:
-                findings.append(finding_record("warning", f"{crate} @ {where}", "the lock links " + ", ".join(f"{m}.{n}" for m, n in sorted(versions)) + " of the same crate (" + ", ".join(sorted(seen[crate])) + ") — more than one generation in one binary"))
+                findings.append(lock_finding(finding_record("warning", f"{crate} @ {where}", "the lock links " + ", ".join(f"{m}.{n}" for m, n in sorted(versions)) + " of the same crate (" + ", ".join(sorted(seen[crate])) + ") — more than one generation in one binary"), LOCK_SPLIT_IN_LOCK, crate))
 
     for crate, per_line in sorted(across.items()):
         # Only when the generations come from DIFFERENT locks: one lock linking
@@ -1015,15 +1050,13 @@ def _lock_findings(root: Path) -> list[finding_record]:
             continue
 
         where = ", ".join(f"{m}.{n} in {', '.join(sorted(paths))}" for (m, n), paths in sorted(per_line.items()))
-        findings.append(finding_record("warning", crate, "different workspaces in this repository lock different generations " f"of the same crate ({where}) — each build is internally consistent, " "so only a comparison across them can see it"))
+        findings.append(lock_finding(finding_record("warning", crate, "different workspaces in this repository lock different generations " f"of the same crate ({where}) — each build is internally consistent, " "so only a comparison across them can see it"), LOCK_SPLIT_ACROSS_WORKSPACES, crate))
 
-    for lock in _manifests(root, "pnpm-lock.yaml"):
-        where = lock.relative_to(root).as_posix()
-
+    for where, text in sorted(pnpm_locks.items()):
         try:
-            data = yaml.safe_load(lock.read_text(encoding = "utf-8")) or {}
-        except (OSError, yaml.YAMLError) as exc:  # pragma: no cover
-            findings.append(finding_record("warning", where, f"unreadable: {exc}"))
+            data = yaml.safe_load(text) or {}
+        except yaml.YAMLError as exc:  # pragma: no cover
+            findings.append(lock_finding(finding_record("warning", where, f"unreadable: {exc}"), LOCK_UNREADABLE))
             data = {}
 
         importers = data.get("importers") if isinstance(data, dict) else None
@@ -1058,13 +1091,47 @@ def _lock_findings(root: Path) -> list[finding_record]:
             below = sorted(line for line in lines if line < canonical[:2])
 
             if below:
-                findings.append(finding_record("warning", f"{package} @ {where}", "the lock resolves " + ", ".join(f"{m}.{n}" for m, n in below) + f" while the family line is {canonical[0]}.{canonical[1]}"))
+                findings.append(lock_finding(finding_record("warning", f"{package} @ {where}", "the lock resolves " + ", ".join(f"{m}.{n}" for m, n in below) + f" while the family line is {canonical[0]}.{canonical[1]}"), LOCK_BELOW_FAMILY_LINE, package))
 
             if len(lines) > 1:
                 where = ", ".join(f"{imp}: {', '.join(f'{m}.{n}' for m, n in sorted(found))}" for imp, found in sorted(per_importer.items()))
-                findings.append(finding_record("warning", f"{package} @ {where}", f"the lock resolves {len(lines)} different lines across importers ({where})"))
+                findings.append(lock_finding(finding_record("warning", f"{package} @ {where}", f"the lock resolves {len(lines)} different lines across importers ({where})"), LOCK_SPLIT_ACROSS_IMPORTERS, package))
 
     return findings
+
+def _locks_under(root: Path, name: str) -> tuple[dict[str, str], list[lock_finding]]:
+    """Every ``name`` under ``root`` as ``(path → text, read failures)``.
+
+    The failure list is separate because the parser takes texts: a file that
+    could not be read never reaches it, and reporting that as "no findings"
+    would be exactly the silent pass this module refuses elsewhere.
+    """
+    texts: dict[str, str] = {}
+    failed: list[lock_finding] = []
+
+    for path in sorted(_manifests(root, name)):
+        where = path.relative_to(root).as_posix()
+
+        try:
+            texts[where] = path.read_text(encoding = "utf-8")
+        except OSError as exc:  # pragma: no cover - unreadable lockfile
+            failed.append(lock_finding(finding_record("warning", where, f"unreadable: {exc}"), LOCK_UNREADABLE))
+
+    return texts, failed
+
+def _lock_findings(root: Path) -> list[finding_record]:
+    """What the LOCKFILES under ``root`` resolved, which is what actually gets built.
+
+    The walk and the judgement are separate: :func:`lock_findings_from_texts`
+    owns the lockfile semantics (one crate in two generations, workspaces
+    splitting on a line, a lock below the family line), and this wrapper hands
+    it the text of every lock it found.
+    """
+    cargo, cargo_failed = _locks_under(root, "Cargo.lock")
+    pnpm, pnpm_failed = _locks_under(root, "pnpm-lock.yaml")
+    findings = [*cargo_failed, *lock_findings_from_texts(cargo, pnpm), *pnpm_failed]
+
+    return [finding.record for finding in findings]
 
 def _scanned_counts(root: Path) -> dict[str, int]:
     """How much was actually read — so `ok` cannot mean "found nothing"."""
