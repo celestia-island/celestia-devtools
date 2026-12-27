@@ -29,7 +29,7 @@ lines; nothing counted the REMOVED test blocks.
   in one file), never a retirement note — so honouring it would wave through
   exactly the incident (an eaten neighbour that happens to be MUT-titled).
 
-*What it deliberately does NOT judge:* renames that keep the count (a moved
+*Out of scope (stated):* renames that keep the count (a moved
 `it(` is a `-` and a `+` of the same opener), added tests, non-test files, and
 a block emptied with its opener kept (`it(` → `it.skip(` is count-neutral).
 
