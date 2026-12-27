@@ -1597,6 +1597,35 @@ class diff_runner(_FakeRunner):
 def _diff_for(patch: str, filename: str = "packages/vue/src/useHighlight.test.ts") -> str:
     return f"diff --git a/{filename} b/{filename}\n--- a/{filename}\n+++ b/{filename}\n{patch}"
 
+def _repo_with_change(tmp_path: Path, path: str, before: str, after: str) -> tuple[Path, str, str]:
+    """A throwaway repository whose two commits give ``(repo, head, real diff)``.
+
+    The merge-chain cases that must make the gate JUDGE a Python diff (rather
+    than refuse it for want of a checkout) need a tree that contains the PR
+    head: the docstring state lives in the WHOLE file. ``git diff`` also means
+    every hunk header and line number is real, which a hand-written patch
+    cannot promise — tests/test_comment_gate.py has the scanner-level helper of
+    the same name, and this is its merge-chain twin.
+    """
+    repo = tmp_path / "repo"
+    module = repo / path
+    module.parent.mkdir(parents = True, exist_ok = True)
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check = True, capture_output = True)
+
+    # A throwaway tree under /tmp is still inside the workspace's hook scope.
+    for key, value in (("core.hooksPath", "/dev/null"), ("user.email", "gate@example.invalid"), ("user.name", "gate")):
+        subprocess.run(["git", "-C", str(repo), "config", key, value], check = True, capture_output = True)
+
+    for text, message in ((before, "base"), (after, "change")):
+        module.write_text(text, encoding = "utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "-A"], check = True, capture_output = True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-qm", message], check = True, capture_output = True)
+
+    head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check = True, capture_output = True, encoding = "utf-8").stdout.strip()
+    diff = subprocess.run(["git", "-C", str(repo), "diff", "-U3", "--no-color", "HEAD~1", "HEAD"], check = True, capture_output = True, encoding = "utf-8").stdout
+
+    return repo, head, diff
+
 def _comment_gate_refusal(diff: str) -> str:
     """The first comment-gate problem string the real scanner yields for this diff."""
     report = comment_gate.check_diff(diff)
@@ -4083,3 +4112,280 @@ class snapshot_entry_re:
         assert problems == []
         assert grant is not None
         assert "follow-up" in grant.reason
+
+class test_test_boundary_gate_on_the_merge_chain:
+    """The removed-test-block gate rides `gated` with its own category.
+
+    The incident is chest #3400: a regex deleted a pin and ate the neighbouring
+    `it(`. The scanner is `lint.test_boundary`; this class pins the merge-chain
+    contract: a net loss without a retirement comment refuses the merge with the
+    `test-boundary:` prefix, a `+` comment line releases it AND the release is
+    printed, and the category is out of the waiver split so `--waiver` cannot
+    reach it. MUT:tb-wire-refuses / MUT:tb-wire-releases / MUT:tb-wire-unwaivable.
+    """
+
+    EATEN = '@@ -1,4 +1,2 @@\n describe("gap", () => {\n-  it("keeps the 8px gap", () => {})\n-  it("neighbour that survived", () => {})\n })'
+    RELEASED = '@@ -1,4 +1,3 @@\n describe("gap", () => {\n-  it("keeps the 8px gap", () => {})\n-  it("neighbour that survived", () => {})\n+// tests-retired: packages/vue/src/useHighlight.test.ts — the gap pin moved to the layout suite (#3400)\n })'
+
+    def _gate(self, patch, body = None):
+        pr, diff = _comment_pr(patch, body = (GOOD_BODY + GOOD_RECORD) if body is None else body)
+        return _gate("o/r", 1, "a" * 40, allow_cjk = False, do_merge = False, runner = diff_runner(pr, diff))
+
+    def test_a_net_loss_without_retirement_refuses(self, capsys):
+        assert self._gate(self.EATEN) == 1
+        out = capsys.readouterr()
+        assert ("test-boundary:" in out.err) and ("net -2" in out.err) and ("tests-retired:" in out.err)
+
+    def test_a_retirement_comment_releases_and_is_printed(self, capsys):
+        assert self._gate(self.RELEASED) == 0
+        out = capsys.readouterr().out
+        assert ("released packages/vue/src/useHighlight.test.ts" in out) and ("#3400" in out)
+        # ONE printer: the scanner announces it, the wrapper does not repeat
+        # it (the merge chain showed the line twice — seam lane).
+        # MUT:release-printed-twice -- a second announcement site in pr_gate reddens the count below.
+        assert len([line for line in out.splitlines() if "released packages/vue/src/useHighlight.test.ts" in line]) == 1
+        # And an HONOURED release is not also announced as unused: the wrapper's
+        # guard is what tells the two apart, and a log that says both is a log a
+        # reader cannot trust (mut lane: dropping the guard was invisible).
+        assert "unused release" not in out, out
+
+    def test_no_test_file_change_is_a_loud_skip(self, capsys):
+        pr, diff = _comment_pr("@@ -1,1 +1,1 @@\n-x\n+y\n", filename = "packages/vue/src/useHighlight.ts")
+        assert _gate("o/r", 1, "a" * 40, allow_cjk = False, do_merge = False, runner = diff_runner(pr, diff)) == 0
+        assert "test-boundary: no test-file changes" in capsys.readouterr().out
+
+    def test_the_no_test_boundary_flag_skips_loudly(self, capsys):
+        pr, diff = _comment_pr(self.EATEN)
+        assert _gate("o/r", 1, "a" * 40, allow_cjk = False, do_merge = False, runner = diff_runner(pr, diff), test_boundary_gate = False) == 0
+        assert "SKIPPED by --no-test-boundary" in capsys.readouterr().out
+
+    def test_a_signed_waiver_file_cannot_reach_it(self, tmp_path, capsys):
+        pr, diff = _comment_pr(self.EATEN)
+        alerts = tmp_path / "_alerts"
+        alerts.mkdir(exist_ok = True)
+        waiver = alerts / "pr-merge-waiver-r-1.md"
+        # A well-formed signed waiver: it releases the WAIVABLE families only.
+        waiver.write_text(_waiver_text(), encoding = "utf-8")
+        assert _gate("o/r", 1, "a" * 40, allow_cjk = False, do_merge = False, runner = diff_runner(pr, diff), waiver = waiver) == 1
+        assert "test-boundary:" in capsys.readouterr().err
+
+    def test_binary_test_file_is_not_this_gates_refusal(self, capsys):
+        # comment_gate owns the binary refusal and its body waiver; this gate
+        # must stay silent on it or the documented waiver path is blocked.
+        binary = "Binary files a/packages/vue/src/useHighlight.test.ts and b/packages/vue/src/useHighlight.test.ts differ\n"
+        pr, diff = _comment_pr(binary, body = GOOD_BODY + GOOD_RECORD + "\ncomment-gate-waiver: the visual baseline PNG was regenerated by the harness; no prose in it changed\n")
+        assert _gate("o/r", 1, "a" * 40, allow_cjk = False, do_merge = False, runner = diff_runner(pr, diff)) == 0
+        assert "test-boundary" not in capsys.readouterr().err
+
+    def _gate_diff(self, diff, body = None):
+        pr, _ = _comment_pr("", body = (GOOD_BODY + GOOD_RECORD) if body is None else body)
+        return _gate("o/r", 1, "a" * 40, allow_cjk = False, do_merge = False, runner = diff_runner(pr, diff))
+
+    def test_a_test_file_renamed_out_of_test_land_is_still_counted(self, capsys):
+        # The scanner counts `-` openers on the OLD path; a new-side-only
+        # pre-test printed the loud skip and PASSED the merge (adv lane S1).
+        d = "diff --git a/packages/vue/src/useHighlight.test.ts b/docs/notes.md\nsimilarity index 80%\nrename from packages/vue/src/useHighlight.test.ts\nrename to docs/notes.md\n--- a/packages/vue/src/useHighlight.test.ts\n+++ b/docs/notes.md\n@@ -1,2 +0,0 @@\n-  it(\"a\", () => {})\n-  it(\"b\", () => {})\n"
+        assert self._gate_diff(d) == 1
+        err = capsys.readouterr().err
+        assert ("net -2" in err) and ("no test-file changes" not in err)
+
+    def test_a_markerless_release_inside_a_docstring_is_still_judged(self, tmp_path, monkeypatch, capsys):
+        """A bare `tests-retired:` in a Python docstring is PROSE, not a release.
+
+        The marker is part of the predicate: with `comment_body` optional this
+        line became a suppression channel neither gate honours — the comment
+        gate skipped it and the test-boundary gate never even read it as a
+        retirement (MUT:markerless-release-is-not-a-release -- dropping the
+        `comment_body` conjunct from `is_release_line` reddens this case).
+        The docstring state lives in the whole file, so the case
+        runs on a REAL commit: with a stub head the gate refuses for want of a
+        checkout and says nothing about the line, which is how the first
+        revision of this case passed for the wrong reason.
+
+        MUT:markerless-release-is-not-a-release -- dropping the
+        `comment_body(text) is not None` conjunct from `is_release_line` turns
+        this diff into "nothing to judge" (0 scanned, 0 re-counted) and the
+        gate green.
+        """
+        before = 'def test_x():\n    """Doc.\n\n    Placeholder prose.\n    """\n\n    assert 1 == 1\n'
+        after = before.replace("    Placeholder prose.\n", "    Placeholder prose.\ntests-retired: old.test.ts - measured: catches the reload\n")
+        repo, head, diff = _repo_with_change(tmp_path, "tests/test_doc.py", before, after)
+        # The gate resolves its checkout from the working directory, so the case
+        # runs where the commit it must read actually lives.
+        monkeypatch.chdir(repo)
+        # The verify record names the SAME tree this diff was cut from. The
+        # head-join refusal is ADDITIVE (every gate still runs), so a record
+        # pinned elsewhere would only ADD a refusal; the assertion below is what
+        # makes this pin load-bearing: the claim must be the ONLY refusal.
+        record = GOOD_RECORD.replace("head=aaaaaaaaaaaaa", f"head={head[:13]}")
+        pr, _stub = _comment_pr("", body = GOOD_BODY + record, head = {"sha": head})
+        assert _gate("o/r", 1, head, allow_cjk = False, do_merge = False, runner = diff_runner(pr, diff)) == 1
+        err = capsys.readouterr().err
+        # The refusal is the CLAIM, not the missing-checkout one: this line is
+        # prose the comment gate judged, and nothing in the diff anchors it.
+        assert "catches the reload" in err, err
+        # The line number too (the fixture's inserted line is the file's fifth):
+        # a right verdict on a wrong line is a wrong verdict.
+        assert "tests/test_doc.py:5:" in err, err
+        assert "cannot judge this diff's file text" not in err, err
+        assert "does not match the PR head" not in err, err
+
+    def test_an_unused_release_is_announced_not_silent(self, capsys):
+        # A release naming NO loss used to be wholly silent: any claim could
+        # ride there unmentioned (adv lane S1).
+        d = "diff --git a/packages/vue/src/useHighlight.test.ts b/packages/vue/src/useHighlight.test.ts\n--- a/packages/vue/src/useHighlight.test.ts\n+++ b/packages/vue/src/useHighlight.test.ts\n@@ -1,1 +1,2 @@\n describe(\"gap\", () => {\n+// tests-retired: nope.test.ts \u2014 measured: this pin catches the reload\n })\n"
+        assert self._gate_diff(d) == 0
+        out = capsys.readouterr().out
+        assert ("unused release for nope.test.ts" in out) and ("catches the reload" in out)
+
+    def test_a_comment_marker_the_sibling_honours_is_exempt_here_too(self, capsys):
+        # `--`/`;`/`<!--` were honoured by test_boundary and not exempted by
+        # comment_gate: ONE predicate now (adv lane S3).
+        d = "diff --git a/packages/vue/src/useHighlight.test.ts b/packages/vue/src/useHighlight.test.ts\n--- a/packages/vue/src/useHighlight.test.ts\n+++ b/packages/vue/src/useHighlight.test.ts\n@@ -1,2 +1,2 @@\n+-- tests-retired: packages/vue/src/useHighlight.test.ts \u2014 the gap pin moved (#3400)\n-  it(\"keeps the 8px gap\", () => {})\n })\n"
+        assert self._gate_diff(d) == 0
+
+    def test_the_release_line_does_not_shift_the_window(self, capsys):
+        # A claim AFTER the release line must still report its TRUE line: the
+        # release line stays in the walk (blanking it shifted every later
+        # anchor by one — mut lane F2, only reachable when the fixture puts a
+        # line after the release).
+        d = "diff --git a/packages/vue/src/useHighlight.test.ts b/packages/vue/src/useHighlight.test.ts\n--- a/packages/vue/src/useHighlight.test.ts\n+++ b/packages/vue/src/useHighlight.test.ts\n@@ -1,2 +1,4 @@\n describe(\"gap\", () => {\n+// tests-retired: packages/vue/src/useHighlight.test.ts \u2014 the gap pin moved (#3400)\n+// measured: this pin catches the reload\n-  it(\"keeps the 8px gap\", () => {})\n })\n"
+        assert self._gate_diff(d) == 1
+        err = capsys.readouterr().err
+        # The LINE, not just the text: blanking the release line out of the
+        # window shifted every later anchor by one and the text alone could not
+        # see it (mut lane F2). The claim is the third line of the new file.
+        assert "useHighlight.test.ts:3" in err, err
+        assert "measured: this pin catches the reload" in err
+
+    def test_a_truncated_diff_is_refused(self, capsys):
+        # GitHub truncates a large PR's diff; counting blocks in half a diff
+        # would miss a real loss (false green — mut lane F3).
+        d = "diff --git a/packages/vue/src/useHighlight.test.ts b/packages/vue/src/useHighlight.test.ts\n--- a/packages/vue/src/useHighlight.test.ts\n+++ b/packages/vue/src/useHighlight.test.ts\n@@ -1,2 +1,1 @@\n describe(\"gap\", () => {\n-  it(\"keeps the 8px gap\", () => {})\n[truncated 4000 lines]\n"
+        assert self._gate_diff(d) == 1
+        assert "truncated" in capsys.readouterr().err
+        # This gate's OWN guard, asked directly: the chain-level assertion above
+        # cannot see it, because the comment gate reads the same diff and refuses
+        # it too — deleting this guard kept that case green (F3).
+        pr, _stub = _comment_pr("", body = GOOD_BODY + GOOD_RECORD)
+        problems = pr_gate_module.test_boundary_problems("o/r", 1, "a" * 40, runner = diff_runner(pr, d))
+        assert any(("test-boundary:" in problem) and ("truncated" in problem) for problem in problems), problems
+
+    #: The openers :func:`comment_gate.comment_body` accepts. The release
+    #: predicate must accept EVERY one of them when the declaration follows
+    #: directly: its own opener set is a subset of comment_body's (a comment
+    #: opener the regex does not know is still a comment, and is judged as
+    #: prose — fail-closed), never the other way round (MUT:opener-dropped --
+    #: removing any opener from `_RELEASE_OPENER` reddens the loop below).
+    #: (Mirrors :data:`comment_gate._DOCSTRING` exactly: a string prefix is
+    #: accepted before `"""` and not before `'''` — the cross-check found it.)
+    RELEASE_OPENERS = ("//", "/*", "/**", "*/", "*", "#", "--", ";", "<!--", "\"\"\"", "'''", "r\"\"\"")
+
+    def test_release_openers_follow_comment_body(self):
+        # Both directions, every opener: a release line IS a comment and IS a
+        # release; a sentence that only mentions the notation is a comment and
+        # is NOT a release (the substring match this pins exempted it — mut
+        # lane); a line with no opener is prose on both counts (adv lane).
+        for opener in self.RELEASE_OPENERS:
+            release = f"{opener} tests-retired: packages/vue/src/useHighlight.test.ts \u2014 the gap pin moved (#3400)"
+            # Four prose shapes, every one a comment and none a release: a
+            # mention, the full record after other prose (not at the start), a
+            # marker with no path or separator, and an ASCII ` -- ` where the
+            # dash belongs (adv lane: the last two were exempted and honoured
+            # by nobody — both gates silent).
+            prose_shapes = (f"{opener} measured: this pin catches the reload; tests-retired: is the notation, not an anchor", f"{opener} see tests-retired: packages/vue/src/useHighlight.test.ts \u2014 the gap pin moved", f"{opener} tests-retired: the guard catches the reload only when the cache is cold", f"{opener} tests-retired: packages/vue/src/useHighlight.test.ts -- the gap pin moved", f"{opener} tests-retired:", f"{opener} tests-retired: \u2014 the guard catches the reload", f"{opener} tests-retired:\t\u2014 the guard catches the reload", f"{opener} tests-retired: \u200b\u2014 the guard catches the reload", f"{opener} tests-retired: \u00ad \u2014 the guard catches the reload")
+
+            for prose in prose_shapes:
+                assert comment_gate.comment_body(prose) is not None, prose
+                assert not comment_gate.is_release_line(prose), prose
+                assert comment_gate.release_records(prose) == [], prose
+
+            assert comment_gate.comment_body(release) is not None, opener
+            assert comment_gate.is_release_line(release), opener
+            assert comment_gate.release_records(release) == [("packages/vue/src/useHighlight.test.ts", "the gap pin moved (#3400)")], opener
+
+        bare = "tests-retired: packages/vue/src/useHighlight.test.ts \u2014 the gap pin moved (#3400)"
+        assert comment_gate.comment_body(bare) is None
+        assert not comment_gate.is_release_line(bare)
+
+        # The path has to NAME something a reader can see: judged by code-point
+        # class, so the whole zero-width family is out at once, while a real
+        # name that merely carries a mark (a decomposed accent, an emoji ZWJ)
+        # still names a file.
+        for invisible in ("\u200b", "\u00ad", "\u0300", "\u2060", "\u20dd", "\u0007"):
+            assert not comment_gate._names_a_file(invisible), repr(invisible)
+
+        for named in ("a\u200b", "e\u0301", "\U0001f469\u200d\U0001f4bb.test.ts", "x", "\u2800"):
+            assert comment_gate._names_a_file(named), repr(named)
+
+    def test_a_comment_that_only_mentions_the_notation_is_still_judged(self, capsys):
+        # The release exemption is for the declaration, not for the words: a
+        # claim that merely cites `tests-retired:` mid-sentence used to be
+        # exempted from the scan and pass without a word (mut lane on the delta).
+        d = "diff --git a/packages/vue/src/useHighlight.test.ts b/packages/vue/src/useHighlight.test.ts\n--- a/packages/vue/src/useHighlight.test.ts\n+++ b/packages/vue/src/useHighlight.test.ts\n@@ -1,2 +1,3 @@\n describe(\"gap\", () => {\n+// measured: this pin catches the reload; tests-retired: is the notation, not an anchor\n })\n"
+        assert self._gate_diff(d) == 1
+        out = capsys.readouterr()
+        assert "catches the reload" in out.err, out.err
+        # And it is not a release on the sibling's side either: nothing to announce.
+        assert "unused release" not in out.out, out.out
+
+    def test_a_malformed_release_line_is_judged_not_exempted(self, capsys):
+        # A comment that starts with the marker but is not a record is prose:
+        # no separator at all, or a separator with NO path (a lone space used to
+        # be the whole path — adv lane, second delta). Exempted from the claim
+        # scan before the record was shared, and honoured by nobody, such lines
+        # passed both gates without a word.
+        for line in ("// tests-retired: the guard catches the reload only when the cache is cold", "// tests-retired: \u2014 the guard catches the reload only when the cache is cold", "// tests-retired:\t\u2014 the guard catches the reload only when the cache is cold", "// tests-retired: \u200b\u2014 the guard catches the reload only when the cache is cold", "// tests-retired: \u00ad \u2014 the guard catches the reload only when the cache is cold"):
+            capsys.readouterr()
+            d = "diff --git a/packages/vue/src/useHighlight.test.ts b/packages/vue/src/useHighlight.test.ts\n--- a/packages/vue/src/useHighlight.test.ts\n+++ b/packages/vue/src/useHighlight.test.ts\n@@ -1,2 +1,3 @@\n describe(\"gap\", () => {\n+" + line + "\n })\n"
+            assert self._gate_diff(d) == 1, line
+            out = capsys.readouterr()
+            assert "catches the reload" in out.err, (line, out.err)
+            # And it is not a release on the sibling's side either: nothing to announce.
+            assert ("released" not in out.out) and ("unused release" not in out.out), (line, out.out)
+
+    def test_a_release_with_the_wrong_separator_releases_nothing(self, capsys):
+        # The sibling's side of the shared record: ` -- ` is not the dash, so
+        # this line is prose (judged above) AND no release — a real loss stays
+        # refused. Two regexes could drift here; one cannot.
+        d = "diff --git a/packages/vue/src/useHighlight.test.ts b/packages/vue/src/useHighlight.test.ts\n--- a/packages/vue/src/useHighlight.test.ts\n+++ b/packages/vue/src/useHighlight.test.ts\n@@ -1,4 +1,3 @@\n describe(\"gap\", () => {\n-  it(\"keeps the 8px gap\", () => {})\n-  it(\"neighbour that survived\", () => {})\n+// tests-retired: packages/vue/src/useHighlight.test.ts -- the gap pin moved (#3400)\n })\n"
+        assert self._gate_diff(d) == 1
+        out = capsys.readouterr()
+        assert "net -2" in out.err, out.err
+        assert "released packages/vue/src/useHighlight.test.ts" not in out.out, out.out
+
+    def test_an_outright_test_file_deletion_is_announced_not_counted(self, capsys):
+        # Whole-file deletion is outside the scanner's scope (#438) — but git
+        # splits a low-similarity rename into delete+add, so a test file moved
+        # out of test-land arrives in exactly this shape and used to pass the
+        # chain without printing a word (adv lane). Out of scope is announced.
+        d = "diff --git a/packages/vue/src/useHighlight.test.ts b/packages/vue/src/useHighlight.test.ts\ndeleted file mode 100644\n--- a/packages/vue/src/useHighlight.test.ts\n+++ /dev/null\n@@ -1,3 +0,0 @@\n describe(\"gap\", () => {\n-  it(\"keeps the 8px gap\", () => {})\n-  it(\"neighbour that survived\", () => {})\n })\n"
+        assert self._gate_diff(d) == 0
+        out = capsys.readouterr()
+        assert "packages/vue/src/useHighlight.test.ts deleted outright" in out.out, out
+        assert "whole-file deletion is outside this gate's scope" in out.out, out
+        # And it is not dressed up as either kind of release.
+        assert ("released" not in out.out) and ("unused release" not in out.out), out.out
+
+    def test_a_context_release_line_still_anchors_a_neighbouring_claim(self, capsys):
+        # A CONTEXT line is geometry and stays in the window (the `CONTEXT_MARK`
+        # clause of the kept filter): it can still anchor a claim beside it,
+        # exactly as any other context comment can. Exempting it from the
+        # window along with the added release lines removed that anchor (mut
+        # lane B5 — no test went red until this one).
+        d = "diff --git a/packages/vue/src/useHighlight.test.ts b/packages/vue/src/useHighlight.test.ts\n--- a/packages/vue/src/useHighlight.test.ts\n+++ b/packages/vue/src/useHighlight.test.ts\n@@ -1,2 +1,3 @@\n describe(\"gap\", () => {\n+// measured: this pin catches the reload\n // tests-retired: docs/old.test.ts \u2014 MUT:ctx-pin moved with the suite\n })\n"
+        assert self._gate_diff(d) == 0
+        out = capsys.readouterr()
+        assert "catches the reload" not in out.err, out.err
+
+    def test_a_net_zero_path_with_a_release_is_announced_as_unused(self, capsys):
+        # The wrapper's guard has two halves: `path not in losses` AND `net <= 0`.
+        # One removed and one added block is no loss, so the release names
+        # nothing: it is announced as unused, never as released.
+        # MUT:net-half-dropped -- dropping `or (losses[path].net <= 0)` from the
+        # wrapper guard silences this announcement (mut lane B8 found it unpinned).
+        d = "diff --git a/packages/vue/src/useHighlight.test.ts b/packages/vue/src/useHighlight.test.ts\n--- a/packages/vue/src/useHighlight.test.ts\n+++ b/packages/vue/src/useHighlight.test.ts\n@@ -1,3 +1,3 @@\n describe(\"gap\", () => {\n-  it(\"keeps the 8px gap\", () => {})\n+  it(\"keeps the 8px gap and the frame\", () => {})\n+// tests-retired: packages/vue/src/useHighlight.test.ts \u2014 the gap pin moved to the layout suite (#3400)\n })\n"
+        assert self._gate_diff(d) == 0
+        out = capsys.readouterr().out
+        assert "unused release for packages/vue/src/useHighlight.test.ts" in out, out
+        assert "released packages/vue/src/useHighlight.test.ts" not in out, out

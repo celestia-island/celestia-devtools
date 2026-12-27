@@ -122,10 +122,13 @@ def test_combined_diff_is_refused_not_misparsed():
     assert problems == [test_boundary._COMBINED]
     assert problems[0].startswith("test-boundary: ")
 
-def test_binary_test_file_is_refused():
+def test_binary_test_file_is_left_to_comment_gate():
+    # comment_gate refuses a binary test file and offers its body waiver
+    # (test_pr_gate round 18 pins that path); this gate counts text openers,
+    # of which a binary file has none, and must not block that waiver.
     d = 'diff --git a/x.test.ts b/x.test.ts\nindex 0..1 100644\nBinary files a/x.test.ts and b/x.test.ts differ\n'
-    _, _, problems = test_boundary.scan_diff(d)
-    assert (len(problems) == 1) and problems[0].startswith("test-boundary: ") and ("binary" in problems[0])
+    losses, retired, problems = test_boundary.scan_diff(d)
+    assert (problems == []) and (losses == {}) and (retired == {})
 
 def test_a_path_with_a_space_can_be_released():
     d = 'diff --git "a/x y.test.ts" "b/x y.test.ts"\n--- "a/x y.test.ts"\t2026-01-01\n+++ "b/x y.test.ts"\t2026-01-01\n@@ -1,1 +0,0 @@\n+// tests-retired: x y.test.ts — moved\n-  it("a", () => {})\n'
