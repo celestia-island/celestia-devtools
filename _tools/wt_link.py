@@ -72,7 +72,7 @@ Modes
                       a warning that ``--strict`` upgrades. Only ``verify`` reports these:
                       wt_new's creation step and a manual call; ``sweep`` and
                       the post-checkout hook link caches and never verify.
-  selftest            offline assertions on a throwaway fixture (355; the
+  selftest            offline assertions on a throwaway fixture (358; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
@@ -2839,6 +2839,21 @@ def cmd_selftest() -> int:
               "orphan node_modules must not be linked into the worktree")
         check(os.path.join(main, "packages", "orphan", "node_modules") not in scan_sources(main),
               "scan_sources must skip a node_modules whose parent is untracked")
+        # the two checks above are vacuous if the fixture loses this directory
+        check(os.path.isdir(os.path.join(main, "packages", "orphan", "node_modules")),
+              "fixture: the orphan node_modules must exist, or the checks above prove nothing")
+        # a git that does not answer must not shrink the source set: fail open.
+        _saved_run_git = run_git
+        globals()["run_git"] = lambda _args, _cwd: None
+        _se = io.StringIO()
+        try:
+            with redirect_stderr(_se):
+                _fail_open = _parent_is_tracked(main, os.path.join(main, "packages", "orphan"))
+        finally:
+            globals()["run_git"] = _saved_run_git
+        check(_fail_open, "a git failure must fail open (parent counted as tracked), not shrink")
+        check("git ls-files failed" in _se.getvalue(),
+              f"a git failure must warn on stderr: {_se.getvalue()!r}")
 
         # 5-6: fingerprint recorded with the real lockfile hashes
         fp = os.path.join(wt, FINGERPRINT_NAME)
