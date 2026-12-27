@@ -156,6 +156,43 @@ def test_semver_toolchain_whitelist_step_fails_closed_as_written():
     assert forged.returncode == 1
     assert (forged.stdout.count("\n") == 1) and forged.stdout.startswith("::error::semver gate: toolchain '1.100.1::warning::forged'")
 
+def _run_scripts(document):
+    # Every `run:` scalar in a workflow file, as (path, script).
+    def walk(node, path):
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if (key == "run") and isinstance(value, str):
+                    yield path + ".run", value
+                else:
+                    yield from walk(value, path + "." + str(key))
+        elif isinstance(node, list):
+            for index, value in enumerate(node):
+                yield from walk(value, f"{path}[{index}]")
+
+    yield from walk(document, "")
+
+def test_workflow_run_comments_do_not_contain_template_expressions():
+    # GitHub parses `${{ }}` over the whole `run:` string, comments
+    # included: an empty pair of braces in a comment is an expression with
+    # nothing in it, and the reusable workflow then fails to parse at
+    # dispatch time -- every caller of semver-checks.yml got HTTP 422
+    # "(Line: 97, Col: 14): An expression was expected" on 2026-12-28 from
+    # one such comment. A real expression on a code line is fine; the scan
+    # is for comment lines only.
+    # MUT: M-RUN-COMMENT-EXPR -- putting a template expression back into a
+    # comment inside a run script reds this by file and line.
+    offenders = []
+
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        document = yaml.safe_load(path.read_text(encoding = "utf-8"))
+
+        for where, script in _run_scripts(document):
+            for number, line in enumerate(script.splitlines(), 1):
+                if line.lstrip().startswith("#") and ("${{" in line):
+                    offenders.append(f"{path.name}{where}:{number}: {line.strip()}")
+
+    assert not offenders, "GitHub parses `${{` inside run comments: " + " | ".join(offenders)
+
 def _stub_toolchain(tmp, recorder, rustup_body):
     # No Rust on the host that runs this suite: rustup / rustc / cargo / rustdoc
     # are shell stubs, and the rustup one records its argv.

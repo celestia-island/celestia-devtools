@@ -98,7 +98,7 @@ jobs:
           set -euo pipefail
           # Whitelist, fail closed. The value reaches rustup only through the
           # action's `with:` input and reaches this shell only through `env`,
-          # never through a `${{ }}` inside `run:` — so a typo or a stray
+          # never through an expression splice inside `run:` — so a typo or a stray
           # channel name is refused here, before anything is installed.
           # Two-component `1.NN` is refused on purpose: the action rewrites
           # it to a date-derived version, which floats the rustc and the
