@@ -1798,6 +1798,7 @@ def test_boundary_problems(repo: str, pr: int, head: str, *, branch: str = "", r
     for path, reason in sorted(retired.items()):
         if (path not in losses) or (losses[path].net <= 0):
             print(f"⚠️  {TEST_BOUNDARY_CATEGORY}: unused release for {path} — no test-block loss in this diff ({reason})")
+
     return [f"{TEST_BOUNDARY_CATEGORY}: {problem.removeprefix(TEST_BOUNDARY_CATEGORY + ': ')}" for problem in problems]
 
 def _needs_file_text(path: str) -> bool:

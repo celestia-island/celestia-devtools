@@ -4150,10 +4150,7 @@ class test_test_boundary_gate_on_the_merge_chain:
     def test_a_test_file_renamed_out_of_test_land_is_still_counted(self, capsys):
         # The scanner counts `-` openers on the OLD path; a new-side-only
         # pre-test printed the loud skip and PASSED the merge (adv lane S1).
-        d = ("diff --git a/packages/vue/src/useHighlight.test.ts b/docs/notes.md\n"
-             "similarity index 80%\nrename from packages/vue/src/useHighlight.test.ts\nrename to docs/notes.md\n"
-             "--- a/packages/vue/src/useHighlight.test.ts\n+++ b/docs/notes.md\n@@ -1,2 +0,0 @@\n"
-             "-  it(\"a\", () => {})\n-  it(\"b\", () => {})\n")
+        d = "diff --git a/packages/vue/src/useHighlight.test.ts b/docs/notes.md\nsimilarity index 80%\nrename from packages/vue/src/useHighlight.test.ts\nrename to docs/notes.md\n--- a/packages/vue/src/useHighlight.test.ts\n+++ b/docs/notes.md\n@@ -1,2 +0,0 @@\n-  it(\"a\", () => {})\n-  it(\"b\", () => {})\n"
         assert self._gate_diff(d) == 1
         err = capsys.readouterr().err
         assert ("net -2" in err) and ("no test-file changes" not in err)
@@ -4161,17 +4158,14 @@ class test_test_boundary_gate_on_the_merge_chain:
     def test_a_markerless_release_inside_a_docstring_is_still_judged(self, capsys):
         # The marker is REQUIRED: a bare `tests-retired:` in a Python docstring
         # is prose, not the sibling's release (adv lane S1).
-        d = ("diff --git a/tests/test_doc.py b/tests/test_doc.py\n--- a/tests/test_doc.py\n+++ b/tests/test_doc.py\n"
-             "@@ -1,2 +1,3 @@\n def test_x():\n     \"\"\"Doc.\n+tests-retired: old.test.ts - measured: catches the reload\n     \"\"\"\n")
+        d = "diff --git a/tests/test_doc.py b/tests/test_doc.py\n--- a/tests/test_doc.py\n+++ b/tests/test_doc.py\n@@ -1,2 +1,3 @@\n def test_x():\n     \"\"\"Doc.\n+tests-retired: old.test.ts - measured: catches the reload\n     \"\"\"\n"
         assert self._gate_diff(d) == 1
         assert "comment-gate:" in capsys.readouterr().err
 
     def test_an_unused_release_is_announced_not_silent(self, capsys):
         # A release naming NO loss used to be wholly silent: any claim could
         # ride there unmentioned (adv lane S1).
-        d = ("diff --git a/packages/vue/src/useHighlight.test.ts b/packages/vue/src/useHighlight.test.ts\n"
-             "--- a/packages/vue/src/useHighlight.test.ts\n+++ b/packages/vue/src/useHighlight.test.ts\n"
-             "@@ -1,1 +1,2 @@\n describe(\"gap\", () => {\n+// tests-retired: nope.test.ts \u2014 measured: this pin catches the reload\n })\n")
+        d = "diff --git a/packages/vue/src/useHighlight.test.ts b/packages/vue/src/useHighlight.test.ts\n--- a/packages/vue/src/useHighlight.test.ts\n+++ b/packages/vue/src/useHighlight.test.ts\n@@ -1,1 +1,2 @@\n describe(\"gap\", () => {\n+// tests-retired: nope.test.ts \u2014 measured: this pin catches the reload\n })\n"
         assert self._gate_diff(d) == 0
         out = capsys.readouterr().out
         assert ("unused release for nope.test.ts" in out) and ("catches the reload" in out)
@@ -4179,9 +4173,7 @@ class test_test_boundary_gate_on_the_merge_chain:
     def test_a_comment_marker_the_sibling_honours_is_exempt_here_too(self, capsys):
         # `--`/`;`/`<!--` were honoured by test_boundary and not exempted by
         # comment_gate: ONE predicate now (adv lane S3).
-        d = ("diff --git a/packages/vue/src/useHighlight.test.ts b/packages/vue/src/useHighlight.test.ts\n"
-             "--- a/packages/vue/src/useHighlight.test.ts\n+++ b/packages/vue/src/useHighlight.test.ts\n"
-             "@@ -1,2 +1,2 @@\n+-- tests-retired: packages/vue/src/useHighlight.test.ts \u2014 the gap pin moved (#3400)\n-  it(\"keeps the 8px gap\", () => {})\n })\n")
+        d = "diff --git a/packages/vue/src/useHighlight.test.ts b/packages/vue/src/useHighlight.test.ts\n--- a/packages/vue/src/useHighlight.test.ts\n+++ b/packages/vue/src/useHighlight.test.ts\n@@ -1,2 +1,2 @@\n+-- tests-retired: packages/vue/src/useHighlight.test.ts \u2014 the gap pin moved (#3400)\n-  it(\"keeps the 8px gap\", () => {})\n })\n"
         assert self._gate_diff(d) == 0
 
     def test_the_release_line_does_not_shift_the_window(self, capsys):
@@ -4189,9 +4181,7 @@ class test_test_boundary_gate_on_the_merge_chain:
         # release line stays in the walk (blanking it shifted every later
         # anchor by one — mut lane F2, only reachable when the fixture puts a
         # line after the release).
-        d = ("diff --git a/packages/vue/src/useHighlight.test.ts b/packages/vue/src/useHighlight.test.ts\n"
-             "--- a/packages/vue/src/useHighlight.test.ts\n+++ b/packages/vue/src/useHighlight.test.ts\n"
-             "@@ -1,2 +1,4 @@\n describe(\"gap\", () => {\n+// tests-retired: packages/vue/src/useHighlight.test.ts \u2014 the gap pin moved (#3400)\n+// measured: this pin catches the reload\n-  it(\"keeps the 8px gap\", () => {})\n })\n")
+        d = "diff --git a/packages/vue/src/useHighlight.test.ts b/packages/vue/src/useHighlight.test.ts\n--- a/packages/vue/src/useHighlight.test.ts\n+++ b/packages/vue/src/useHighlight.test.ts\n@@ -1,2 +1,4 @@\n describe(\"gap\", () => {\n+// tests-retired: packages/vue/src/useHighlight.test.ts \u2014 the gap pin moved (#3400)\n+// measured: this pin catches the reload\n-  it(\"keeps the 8px gap\", () => {})\n })\n"
         assert self._gate_diff(d) == 1
         err = capsys.readouterr().err
         assert "measured: this pin catches the reload" in err
@@ -4199,8 +4189,6 @@ class test_test_boundary_gate_on_the_merge_chain:
     def test_a_truncated_diff_is_refused(self, capsys):
         # GitHub truncates a large PR's diff; counting blocks in half a diff
         # would miss a real loss (false green — mut lane F3).
-        d = ("diff --git a/packages/vue/src/useHighlight.test.ts b/packages/vue/src/useHighlight.test.ts\n"
-             "--- a/packages/vue/src/useHighlight.test.ts\n+++ b/packages/vue/src/useHighlight.test.ts\n"
-             "@@ -1,2 +1,1 @@\n describe(\"gap\", () => {\n-  it(\"keeps the 8px gap\", () => {})\n[truncated 4000 lines]\n")
+        d = "diff --git a/packages/vue/src/useHighlight.test.ts b/packages/vue/src/useHighlight.test.ts\n--- a/packages/vue/src/useHighlight.test.ts\n+++ b/packages/vue/src/useHighlight.test.ts\n@@ -1,2 +1,1 @@\n describe(\"gap\", () => {\n-  it(\"keeps the 8px gap\", () => {})\n[truncated 4000 lines]\n"
         assert self._gate_diff(d) == 1
         assert "truncated" in capsys.readouterr().err

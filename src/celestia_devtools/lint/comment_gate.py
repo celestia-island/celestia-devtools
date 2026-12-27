@@ -131,7 +131,6 @@ DIRECTIVE = re.compile(r"comment-gate-ok:[ \t]*(?P<reason>.*)$", re.IGNORECASE)
 #: wiring test-boundary into the merge chain). MUT:tests-retired-is-not-prose.
 TESTS_RETIRED = re.compile(r"tests-retired:", re.IGNORECASE)
 
-
 def is_release_line(text: str) -> bool:
     """True when ``text`` is the sibling gate's release line — ONE definition.
 
