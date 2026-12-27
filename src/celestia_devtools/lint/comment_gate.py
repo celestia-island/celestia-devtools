@@ -133,14 +133,17 @@ DIRECTIVE = re.compile(r"comment-gate-ok:[ \t]*(?P<reason>.*)$", re.IGNORECASE)
 #: The declaration itself, once the comment opener is off: `tests-retired: <path>
 #: — <reason>` — path and reason non-empty, the path running to the separator so
 #: a path with a space can be named, a SPACED ASCII ` - ` accepted beside the em
-#: dash (an unspaced hyphen would cut a hyphenated path). ONE regex for BOTH
-#: gates: the sibling reads its ``(path, reason)`` from this same match, so a
-#: line exempted here is a release there and a malformed line is NEITHER — it is
-#: judged as prose (adv lane: a comment that started with the marker but carried
-#: no path or separator was exempted here, honoured by nobody, and passed both
-#: gates without a word; the substring match before it exempted any line that
-#: merely mentioned the notation — mut lane).
-RELEASE_RECORD = re.compile(r"tests-retired:\s*(?P<path>.+?)\s*(?:—|\s-\s)\s*(?P<reason>\S.*)", re.IGNORECASE)
+#: dash (an unspaced hyphen would cut a hyphenated path). The path must START
+#: with a non-space character: with `.+?` the `\s*` before it handed back one
+#: space, so `tests-retired: — <claim>` was a release whose path was `" "`,
+#: and the claim rode it (adv lane, second delta). ONE regex for BOTH gates: the
+#: sibling reads its ``(path, reason)`` from this same match, so a line exempted
+#: here is a release there and a malformed line is NEITHER — it is judged as
+#: prose (adv lane: a comment that started with the marker but carried no path
+#: or separator was exempted here, honoured by nobody, and passed both gates
+#: without a word; the substring match before it exempted any line that merely
+#: mentioned the notation — mut lane).
+RELEASE_RECORD = re.compile(r"tests-retired:\s*(?P<path>\S.*?)\s*(?:—|\s-\s)\s*(?P<reason>\S.*)", re.IGNORECASE)
 #: The comment openers :func:`comment_body` accepts, mirrored exactly (a string
 #: prefix before `"""` and not before `'''`, as there). `test_release_openers`
 #: (`tests/test_pr_gate.py`) pins the two sets together.

@@ -19,8 +19,10 @@ lines; nothing counted the REMOVED test blocks.
   tagged-template ``it.each`…` `` form, which no incident has taken) on `-`
   lines minus on `+` lines. A NET LOSS means a test block disappeared.
 - A net loss is allowed only when the SAME diff carries an explicit retirement
-  the author wrote: a `+` COMMENT line reading `tests-retired: <exact repo-relative path>
-  — <reason>`, one path per line, reason non-empty, path compared with equality.
+  the author wrote: a `+` COMMENT line whose text BEGINS with
+  `tests-retired: <exact repo-relative path> — <reason>` (the declaration is the
+  comment's first words, after its opener), one path per line, path and reason
+  non-empty, path compared with equality.
   Or the file itself deleted wholesale (`deleted file mode`). Anything else is
   the regex-ate-my-neighbour shape and is refused. MUT:release-rule /
   MUT:retired-requires-reason / MUT:retired-plus-line-only pin each clause.
@@ -34,8 +36,11 @@ lines; nothing counted the REMOVED test blocks.
 `it(` is a `-` and a `+` of the same opener), added tests, non-test files, and
 a block emptied with its opener kept (`it(` → `it.skip(` is count-neutral).
 
-*Release:* `tests-retired: packages/x/y.test.ts — <reason>` on a `+` comment line in
-ANY file of the diff (a comment in the test file is the natural home).
+*Release:* `tests-retired: packages/x/y.test.ts — <reason>` as the first words of a
+`+` comment line in ANY file of the diff (a comment in the test file is the natural
+home). A comment that only carries the declaration after other words (`// NOTE:
+tests-retired: …`) is prose, not a release — the definition is comment_gate's
+`release_records`, and the claim gate judges that line.
 A merge-chain body channel is a separate change (none today).
 
 Exit 0 clean, 1 refusal, 2 usage. `--selftest` runs the fixtures below.

@@ -4268,9 +4268,11 @@ class test_test_boundary_gate_on_the_merge_chain:
         problems = pr_gate_module.test_boundary_problems("o/r", 1, "a" * 40, runner = diff_runner(pr, d))
         assert any(("test-boundary:" in problem) and ("truncated" in problem) for problem in problems), problems
 
-    #: Every opener :func:`comment_gate.comment_body` accepts. The release
-    #: predicate's own opener set must be exactly this one: a set that drifts
-    #: silently is the seam the shared predicate exists to close.
+    #: The openers :func:`comment_gate.comment_body` accepts. The release
+    #: predicate must accept EVERY one of them when the declaration follows
+    #: directly: its own opener set is a subset of comment_body's (a comment
+    #: opener the regex does not know is still a comment, and is judged as
+    #: prose — fail-closed), never the other way round.
     #: (Mirrors :data:`comment_gate._DOCSTRING` exactly: a string prefix is
     #: accepted before `"""` and not before `'''` — the cross-check found it.)
     RELEASE_OPENERS = ("//", "/*", "/**", "*/", "*", "#", "--", ";", "<!--", "\"\"\"", "'''", "r\"\"\"")
@@ -4287,7 +4289,7 @@ class test_test_boundary_gate_on_the_merge_chain:
             # marker with no path or separator, and an ASCII ` -- ` where the
             # dash belongs (adv lane: the last two were exempted and honoured
             # by nobody — both gates silent).
-            prose_shapes = (f"{opener} measured: this pin catches the reload; tests-retired: is the notation, not an anchor", f"{opener} see tests-retired: packages/vue/src/useHighlight.test.ts \u2014 the gap pin moved", f"{opener} tests-retired: the guard catches the reload only when the cache is cold", f"{opener} tests-retired: packages/vue/src/useHighlight.test.ts -- the gap pin moved", f"{opener} tests-retired:")
+            prose_shapes = (f"{opener} measured: this pin catches the reload; tests-retired: is the notation, not an anchor", f"{opener} see tests-retired: packages/vue/src/useHighlight.test.ts \u2014 the gap pin moved", f"{opener} tests-retired: the guard catches the reload only when the cache is cold", f"{opener} tests-retired: packages/vue/src/useHighlight.test.ts -- the gap pin moved", f"{opener} tests-retired:", f"{opener} tests-retired: \u2014 the guard catches the reload", f"{opener} tests-retired:\t\u2014 the guard catches the reload")
 
             for prose in prose_shapes:
                 assert comment_gate.comment_body(prose) is not None, prose
@@ -4314,14 +4316,19 @@ class test_test_boundary_gate_on_the_merge_chain:
         assert "unused release" not in out.out, out.out
 
     def test_a_malformed_release_line_is_judged_not_exempted(self, capsys):
-        # The marker at the start of a comment with no path and no separator is
-        # prose: exempted from the claim scan before the record was shared, and
-        # honoured by nobody, it passed both gates without a word (adv lane).
-        d = "diff --git a/packages/vue/src/useHighlight.test.ts b/packages/vue/src/useHighlight.test.ts\n--- a/packages/vue/src/useHighlight.test.ts\n+++ b/packages/vue/src/useHighlight.test.ts\n@@ -1,2 +1,3 @@\n describe(\"gap\", () => {\n+// tests-retired: the guard catches the reload only when the cache is cold\n })\n"
-        assert self._gate_diff(d) == 1
-        out = capsys.readouterr()
-        assert "catches the reload" in out.err, out.err
-        assert ("released" not in out.out) and ("unused release" not in out.out), out.out
+        # A comment that starts with the marker but is not a record is prose:
+        # no separator at all, or a separator with NO path (a lone space used to
+        # be the whole path — adv lane, second delta). Exempted from the claim
+        # scan before the record was shared, and honoured by nobody, such lines
+        # passed both gates without a word.
+        for line in ("// tests-retired: the guard catches the reload only when the cache is cold", "// tests-retired: \u2014 the guard catches the reload only when the cache is cold", "// tests-retired:\t\u2014 the guard catches the reload only when the cache is cold"):
+            capsys.readouterr()
+            d = "diff --git a/packages/vue/src/useHighlight.test.ts b/packages/vue/src/useHighlight.test.ts\n--- a/packages/vue/src/useHighlight.test.ts\n+++ b/packages/vue/src/useHighlight.test.ts\n@@ -1,2 +1,3 @@\n describe(\"gap\", () => {\n+" + line + "\n })\n"
+            assert self._gate_diff(d) == 1, line
+            out = capsys.readouterr()
+            assert "catches the reload" in out.err, (line, out.err)
+            # And it is not a release on the sibling's side either: nothing to announce.
+            assert ("released" not in out.out) and ("unused release" not in out.out), (line, out.out)
 
     def test_a_release_with_the_wrong_separator_releases_nothing(self, capsys):
         # The sibling's side of the shared record: ` -- ` is not the dash, so
