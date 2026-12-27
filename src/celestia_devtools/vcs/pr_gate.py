@@ -69,9 +69,15 @@ Checks (any failure → rc 1, merge refused):
     signed ``--waiver`` file nor ``--no-body-gate`` is needed to pass an honest
     body; the only exception is the PR-body ``body-gate-waiver: <reason>``
     entry, read by the same parser as ``comment-gate-waiver:`` under its own
-    token. Three gates, one family, and their refusals all stay out of the
-    waiver split: the comment gate (test-file comments), this body gate (PR
-    prose), and the artifact gate (WIT vs bindings).
+    token. ONE FAMILY, EIGHT MEMBERS, and every refusal stays out of the waiver
+    split: the comment gate (test-file comments), this body gate (PR prose), the
+    artifact gate (WIT vs bindings), the lockfile gate (same-day pins), the
+    snapshot gate (a committed bundle whose sources moved), the JSX/Vue text
+    gate (a comment that renders), the test-boundary gate (test blocks retired
+    without a note) and the lock dual-generation gate (two generations of one
+    dependency that THIS pull request introduces — see
+    :data:`LOCK_DUAL_GENERATION_CATEGORY` for why only the increment is
+    refused).
 
 Merge (``merge`` subcommand): checks run and, only if they pass, the squash is
 issued with ``commit_title`` **pinned** to the validated title (normalised, plus
@@ -708,6 +714,21 @@ JSX_TEXT_GATE_CATEGORY = "jsx-text-gate"
 #: 4 refusals, all true positives (deliberate retirements with no note), 0
 #: false positives.
 TEST_BOUNDARY_CATEGORY = "test-boundary"
+#: The eighth member: the SAME dependency resolved in two generations inside a
+#: lockfile. 'family-versions --lock-only' already reports that shape, and its
+#: findings are warnings BY DESIGN (a transitive dependency can pin the split),
+#: so what this gate refuses is narrower than the report: only the dual
+#: generation a pull request INTRODUCES, judged by comparing the PR's base
+#: against its head. The live dual generations in this family came from
+#: crates.io — a published crate pins the older line — and no pull request in a
+#: consumer repository can move that pin, so refusing those would put master
+#: itself on red and teach the lane to pass the break-glass flag on every merge
+#: (2026-12-27 ruling). Its category is held out of the waiver split like its
+#: seven older siblings, and its one release is the break-glass
+#: --no-lock-dual-generation flag.
+LOCK_DUAL_GENERATION_CATEGORY = "lock-dual-generation"
+#: The root lockfiles this gate compares, in the order it reads them.
+LOCK_DUAL_GENERATION_FILES = ("Cargo.lock", "pnpm-lock.yaml")
 #: An indented markdown code block. The verify record refuses the same shape for
 #: the same reason: it is a template someone copied, not a decision. The rule is
 #: the RECORD's own: any tab in the lead, or a lead of four or more characters
@@ -887,7 +908,7 @@ def split_waivable(problems: list[str]) -> tuple[list[str], list[str]]:
     for problem in problems:
         # The lockfile gate joins the family R2: its refusals are as structural
         # as the comment gate's, so the signed --waiver file cannot reach them.
-        if (problem.startswith(COMMENT_GATE_CATEGORY) or problem.startswith(BODY_GATE_CATEGORY) or problem.startswith(LOCKFILE_GATE_CATEGORY) or problem.startswith(SNAPSHOT_GATE_CATEGORY) or problem.startswith(JSX_TEXT_GATE_CATEGORY) or problem.startswith(TEST_BOUNDARY_CATEGORY)):
+        if (problem.startswith(COMMENT_GATE_CATEGORY) or problem.startswith(BODY_GATE_CATEGORY) or problem.startswith(LOCKFILE_GATE_CATEGORY) or problem.startswith(SNAPSHOT_GATE_CATEGORY) or problem.startswith(JSX_TEXT_GATE_CATEGORY) or problem.startswith(TEST_BOUNDARY_CATEGORY) or problem.startswith(LOCK_DUAL_GENERATION_CATEGORY)):
             blocking.append(problem)
         elif _WAIVABLE_C3_RE.match(problem):
             waivable.append(problem)
@@ -1815,6 +1836,149 @@ def test_boundary_problems(repo: str, pr: int, head: str, *, branch: str = "", r
 
     return [f"{TEST_BOUNDARY_CATEGORY}: {problem.removeprefix(TEST_BOUNDARY_CATEGORY + ': ')}" for problem in problems]
 
+def _lock_text_at(repo: str, name: str, ref: str, *, runner = None) -> tuple[str | None, str]:
+    """``(text, problem)`` for lockfile ``name`` at commit ``ref``.
+
+    ``(None, "")`` is the one benign absence: a repository with no Rust or Node
+    side, or a base that predates the lockfile the PR adds. Every other status
+    is a problem, because an unreadable lock is not an absent one — reading the
+    second as "no findings" is exactly the green line that certifies nothing.
+
+    The file is read through the contents endpoint BY REF, so both commits are
+    judged without a checkout: the gate runs wherever the caller stands, and a
+    base commit this clone never fetched cannot read as "no lockfile here".
+    """
+    status, payload, stderr = gh_api(f"repos/{repo}/contents/{name}?ref={ref}", runner = runner, accept = "application/vnd.github.raw", raw = True)
+
+    if status == 404:
+        return None, ""
+
+    if status != 200:
+        return None, f"cannot read {name} at {ref[:12]} ({_failure_detail(status, payload, stderr)})"
+
+    # With `raw=True` the body IS the file, verbatim under `_raw`.
+    text = (payload or {}).get("_raw") if isinstance(payload, dict) else payload
+
+    if (not isinstance(text, str)) or (not text.strip()):
+        return None, f"{name} at {ref[:12]} came back empty"
+
+    return text, ""
+
+def lock_dual_generation_problems(repo: str, pr: int, base: str, head: str, *, runner = None) -> list[str]:
+    """The dual generations THIS pull request introduces, and only those.
+
+    *The ruling (2026-12-27): refuse only what the PR newly introduces.*
+    `family-versions --lock-only` can see a lockfile that links two generations
+    of one dependency, and the family decided that shape belongs in the merge
+    chain — but for the increment only: a dual generation that already exists at
+    the PR's base is REPORTED, never refused. That is not a courtesy. The live
+    dual generations in this family came from crates.io — a published crate pins
+    the older line, so every consumer inherits the split (plana 0.16.0 published
+    a `kirino-config ^0.9` dependency while the workspace moved to 0.10) — and no
+    pull request in a consumer repository can move that pin. A gate that refused
+    them would be red on `master` itself, and a gate that is red on trunk is a
+    gate the lane learns to break-glass on every merge.
+
+    *What is compared.* The same finding set at two commits — the PR's base
+    (`base.sha` from the payload) and its head. `check_pr` has already refused
+    an `--expect-head` that disagrees with the payload, so `head` is the commit
+    the merge would land. The two sets are compared by the finding itself
+    (subject + message), which is stable across the two reads because both are
+    produced by one parser from root-relative paths: a finding present at both
+    ends cancels, and a SECOND generation appearing beside a pre-existing one
+    changes the message and therefore does not.
+
+    *Scope.* The repository-root `Cargo.lock` and `pnpm-lock.yaml` — the two
+    files a cargo or pnpm invocation in the root workspace consumes. A nested
+    workspace's lock (`fuzz/Cargo.lock`) is the CLI's job
+    (`family-versions --lock-only <root>` walks the whole tree); finding nested
+    locks here would need a recursive tree listing whose size this gate cannot
+    bound, and a silently truncated listing is the failure mode this family
+    keeps paying for.
+
+    Three answers, and the third is loud: a finding at the head but not at the
+    base REFUSES by name (crate, both generations, and that this PR introduced
+    it), a finding at both is REPORTED as pre-existing, and a pair with nothing
+    at either end is a skip that says which files were compared.
+    """
+    # py-style-ok: no-block-imports: lazy, the same contract as the other gates.
+    from celestia_devtools.repo import family_versions
+
+    if not base:
+        # No `base.sha` in the payload: there is nothing to compare the head
+        # against, so there is no increment to judge. Inert, and said out loud —
+        # a fixture payload must not turn every merge in the family red.
+        print(f"⏭️  {LOCK_DUAL_GENERATION_CATEGORY}: the PR payload carries no base commit SHA — no base lockfile to compare this head against, nothing judged")
+        return []
+
+    base_locks: dict[str, str] = {}
+    head_locks: dict[str, str] = {}
+
+    for name in LOCK_DUAL_GENERATION_FILES:
+        for ref, taken in ((base, base_locks), (head, head_locks)):
+            text, problem = _lock_text_at(repo, name, ref, runner = runner)
+
+            if problem:
+                return [f"{LOCK_DUAL_GENERATION_CATEGORY}: {problem} — refusing rather than comparing a lockfile nobody read"]
+
+            if text is not None:
+                taken[name] = text
+
+    if not (base_locks or head_locks):
+        print(f"⏭️  {LOCK_DUAL_GENERATION_CATEGORY}: neither the base nor this head carries {' or '.join(LOCK_DUAL_GENERATION_FILES)} — this repository has no root lockfile to compare, nothing judged")
+        return []
+
+    # A lock present at one end only is compared against an absent one: that is
+    # the right comparison (every generation it carries IS new to this PR), but
+    # it is worth a line, so a reader is never surprised that a repository that
+    # just gained a lockfile was judged on it.
+    for name in LOCK_DUAL_GENERATION_FILES:
+        if (name in base_locks) != (name in head_locks):
+            only = "this head" if name in head_locks else "the base"
+            print(f"ℹ️ {LOCK_DUAL_GENERATION_CATEGORY}: {name} exists only at {only} — it is compared against an absent lockfile, so every generation in it counts as new")
+
+    def findings_of(locks: dict[str, str]):
+        cargo = {name: text for name, text in locks.items() if name.endswith("Cargo.lock")}
+        pnpm = {name: text for name, text in locks.items() if name.endswith("pnpm-lock.yaml")}
+
+        return family_versions.lock_findings_from_texts(cargo, pnpm)
+
+    def dual_generations(findings):
+        return [finding for finding in findings if finding.kind in family_versions.LOCK_DUAL_GENERATION_KINDS]
+
+    base_findings = findings_of(base_locks)
+    head_findings = findings_of(head_locks)
+
+    # A lockfile that did not parse produced its own warning, and comparing a set
+    # that was never read would certify nothing: that REFUSES, whatever the set
+    # difference says.
+    unreadable = [finding for finding in (*base_findings, *head_findings) if finding.kind == family_versions.LOCK_UNREADABLE]
+
+    if unreadable:
+        return [f"{LOCK_DUAL_GENERATION_CATEGORY}: {finding.record.subject}: {finding.record.message} — refusing rather than certifying a lockfile that did not parse" for finding in unreadable]
+
+    def key(finding) -> tuple[str, str]:
+        return finding.record.subject, finding.record.message
+
+    base_dual = dual_generations(base_findings)
+    head_dual = dual_generations(head_findings)
+    carried = {key(finding) for finding in base_dual}
+    fresh = [finding for finding in head_dual if key(finding) not in carried]
+
+    for finding in head_dual:
+        if key(finding) in carried:
+            print(f"ℹ️ {LOCK_DUAL_GENERATION_CATEGORY}: {finding.crate} already resolved to more than one generation at the base ({finding.record.subject}) — pre-existing, upstream-caused; reported, never refused")
+
+    if not head_dual and not base_dual:
+        compared = ", ".join(sorted(set(base_locks) | set(head_locks)))
+        print(f"⏭️  {LOCK_DUAL_GENERATION_CATEGORY}: no dependency resolves to two generations at the base or at this head ({compared}) — nothing to refuse")
+        return []
+
+    if base_dual and not head_dual:
+        print(f"ℹ️ {LOCK_DUAL_GENERATION_CATEGORY}: the dual generation(s) the base carried are gone at this head — nothing to refuse")
+
+    return [f"{LOCK_DUAL_GENERATION_CATEGORY}: this PR introduces it — {finding.crate} now resolves to more than one generation ({finding.record.subject}: {finding.record.message})" for finding in fresh]
+
 def _needs_file_text(path: str) -> bool:
     """True when judging ``path`` requires the file's text, not just the hunk.
 
@@ -2626,7 +2790,7 @@ def lockfile_waiver(body: str) -> tuple[comment_grant | None, list[str]]:
     """
     return _gate_waiver(body, "lockfile-gate-waiver")
 
-def _gate(repo: str, pr: int, expect_head: str | None, *, allow_cjk: bool, do_merge: bool, base: str = DEFAULT_BASE, runner = None, waiver: str | Path | None = None, comment_gate: bool = True, artifact_drift: bool = True, body_gate: bool = True, lockfile_gate: bool = True, snapshot_gate: bool = True, jsx_text_gate: bool = True, test_boundary_gate: bool = True) -> int:
+def _gate(repo: str, pr: int, expect_head: str | None, *, allow_cjk: bool, do_merge: bool, base: str = DEFAULT_BASE, runner = None, waiver: str | Path | None = None, comment_gate: bool = True, artifact_drift: bool = True, body_gate: bool = True, lockfile_gate: bool = True, snapshot_gate: bool = True, jsx_text_gate: bool = True, test_boundary_gate: bool = True, lock_dual_generation_gate: bool = True) -> int:
     status, data, stderr = gh_api(f"repos/{repo}/pulls/{pr}", runner = runner)
 
     if status != 200:
@@ -2827,6 +2991,20 @@ def _gate(repo: str, pr: int, expect_head: str | None, *, allow_cjk: bool, do_me
     else:
         print(f"⏭️  {TEST_BOUNDARY_CATEGORY}: SKIPPED by --no-test-boundary on #{pr} — no removed-test-block count ran")
 
+    # The eighth member: the same dependency in two generations, compared
+    # between the PR's base and its head. It rides the same channel for the same
+    # structural reason as its seven siblings — `gated` is the list
+    # `split_waivable` never sees, so the signed `--waiver` file cannot reach a
+    # dual generation this merge would introduce — and it has no PR-body entry
+    # at all: the one release is the break-glass flag below, which is louder in a
+    # merge log than a sentence nobody re-reads.
+    if lock_dual_generation_gate:
+        payload_base = (data.get("base") or {}).get("sha") or ""
+        payload_head = (data.get("head") or {}).get("sha") or ""
+        gated.extend(lock_dual_generation_problems(repo, pr, payload_base, payload_head, runner = runner))
+    else:
+        print(f"⏭️  {LOCK_DUAL_GENERATION_CATEGORY}: SKIPPED by --no-lock-dual-generation on #{pr} — no base-vs-head lock comparison ran")
+
     problems = [*problems, *gated]
 
     if problems:
@@ -3015,9 +3193,10 @@ def main(argv: list[str] | None = None) -> int:
         sp.add_argument("--no-snapshot-gate", dest = "snapshot_gate", action = "store_false", help = "skip the stale-committed-snapshot gate (break-glass: the ONLY supported exception is the PR-body `snapshot-gate-waiver: <reason>` entry, which needs no flag)")
         sp.add_argument("--no-jsx-text-gate", dest = "jsx_text_gate", action = "store_false", help = "skip the JSX/Vue rendered-comment-text gate (break-glass: the ONLY supported exception is the PR-body `jsx-text-gate-waiver: <reason>` entry, which needs no flag)")
         sp.add_argument("--no-test-boundary", dest = "test_boundary_gate", action = "store_false", help = "skip the removed-test-block gate (break-glass: the ONLY supported exception is a `+` comment line `tests-retired: <exact path> — <reason>` in the diff, which needs no flag)")
+        sp.add_argument("--no-lock-dual-generation", dest = "lock_dual_generation_gate", action = "store_false", help = "skip the newly-introduced lock dual-generation gate (break-glass: there is no waiver entry and no body channel — a pre-existing dual generation is already reported without a flag, so this flag is for a merge that must land while the increment is understood and tracked)")
 
     args = parser.parse_args(argv)
-    return _gate(args.repo, args.pr, args.expect_head, allow_cjk = args.allow_cjk, do_merge = args.cmd == "merge", base = args.base, waiver = args.waiver, comment_gate = args.comment_gate, artifact_drift = args.artifact_drift, body_gate = args.body_gate, lockfile_gate = args.lockfile_gate, snapshot_gate = args.snapshot_gate, jsx_text_gate = args.jsx_text_gate, test_boundary_gate = args.test_boundary_gate)
+    return _gate(args.repo, args.pr, args.expect_head, allow_cjk = args.allow_cjk, do_merge = args.cmd == "merge", base = args.base, waiver = args.waiver, comment_gate = args.comment_gate, artifact_drift = args.artifact_drift, body_gate = args.body_gate, lockfile_gate = args.lockfile_gate, snapshot_gate = args.snapshot_gate, jsx_text_gate = args.jsx_text_gate, test_boundary_gate = args.test_boundary_gate, lock_dual_generation_gate = args.lock_dual_generation_gate)
 
 if __name__ == "__main__":
     raise SystemExit(main())

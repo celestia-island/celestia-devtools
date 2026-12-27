@@ -540,6 +540,21 @@ class _FakeRunner:
 
             return _commits_response()
 
+        # The gates that read one file at one commit ask
+        # `/contents/<path>?ref=<sha>`. Like the diff and file-list reads, that
+        # must not consume a queued payload: the merge-path tests queue what the
+        # /pulls calls should answer. 404 is the ordinary case for a repository
+        # carrying no such file.
+        if "/contents/" in " ".join(argv):
+            self.calls.append(tuple(argv))
+
+            class _contents_response:
+                returncode = 1
+                stdout = 'HTTP/2.0 404 Not Found\n\n{"message": "Not Found"}'
+                stderr = ""
+
+            return _contents_response()
+
         self.calls.append(tuple(cmd))
 
         class _P:
@@ -3699,7 +3714,7 @@ class snapshot_runner:
             probe.stdout = "HTTP/2.0 200 OK\n\n" + json.dumps([entry if isinstance(entry, dict) else {"filename": entry} for entry in chunk])
             return probe
 
-        if "/contents/" in joined:
+        if f"/contents/{pr_gate_module.SNAPSHOT_MANIFEST}" in joined:
             # The manifest lives at the BASE commit, so the stub answers it only
             # for `ref=<base sha>`; any other ref gets the 404 a head whose copy
             # was deleted or narrowed gives. MUT:stub-ref-blind — answering
@@ -3712,6 +3727,16 @@ class snapshot_runner:
                 probe.stdout = f"HTTP/2.0 {self.manifest_status} Not Found\n\n" + json.dumps({"message": "Not Found"})
             else:
                 probe.stdout = "HTTP/2.0 200 OK\n\n" + self.manifest
+
+            return probe
+
+        if "/contents/" in joined:
+            # Any OTHER file at a ref — the merge chain also reads the root
+            # lockfiles. Answering those with this gate's manifest is how a stub
+            # lies (it made the lock gate read a TOML manifest as a pnpm lock and
+            # refuse); 404 is what a repository without them returns.
+            probe.returncode = 1
+            probe.stdout = "HTTP/2.0 404 Not Found\n\n" + json.dumps({"message": "Not Found"})
 
             return probe
 
@@ -4389,3 +4414,377 @@ class test_test_boundary_gate_on_the_merge_chain:
         out = capsys.readouterr().out
         assert "unused release for packages/vue/src/useHighlight.test.ts" in out, out
         assert "released packages/vue/src/useHighlight.test.ts" not in out, out
+
+# ── lock dual generation: refuse only what the PR introduces ─────────────────
+#
+# The 2026-12-27 ruling put `family-versions --lock-only` in the merge chain and
+# narrowed it in one breath: refuse the dual generations a pull request
+# INTRODUCES, report the ones that were already there. The second half is the
+# whole design. The live dual generations in this family come from crates.io (a
+# published crate pins the older line), so no consumer PR can clear them — and a
+# gate that refused them would be red on trunk and would teach the lane to
+# break-glass on every merge.
+#
+# What these cases pin, one mechanical claim each:
+#   * a finding at the head but NOT at the base refuses, naming the crate and
+#     BOTH generations (MUT:lock-delta-blind — refusing every head finding);
+#   * a finding at BOTH ends is reported and the merge passes (the same mutant,
+#     other direction: this is the criterion the slice exists for);
+#   * the verdict is the INCREMENT, not the head: a second crate split beside a
+#     pre-existing one refuses for the new one only, and a third generation
+#     beside a pre-existing pair is new too even though the subject is unchanged
+#     (MUT:lock-key-subject-only — keying the comparison by subject alone);
+#   * both commits are read, by ref (MUT:lock-single-ref — answering one ref
+#     for both sides makes every comparison vacuous);
+#   * both files are judged (Cargo.lock and pnpm-lock.yaml), and only the
+#     dual-generation KIND is refused (MUT:lock-kind-blind — a below-the-family-
+#     line resolution is reported by the CLI and is not this gate to refuse);
+#   * nothing at either end is a LOUD skip (MUT:lock-skip-silent), a lockfile
+#     that did not parse refuses rather than certifying an empty set
+#     (MUT:lock-unreadable-skip), and --no-lock-dual-generation says so in the
+#     log (MUT:lock-break-glass-silent);
+#   * the category is out of the waiver split (MUT:lock-waivable, exercised with
+#     a widened regex the way the body gate twin is), so the signed --waiver
+#     file cannot reach it — and there is no PR-body entry at all.
+ONE_GENERATION_CARGO = """version = 4
+
+[[package]]
+name = "kirino"
+version = "0.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+"""
+
+TWO_GENERATION_CARGO = ONE_GENERATION_CARGO + """
+[[package]]
+name = "kirino"
+version = "0.6.5"
+source = "git+https://github.com/celestia-island/kirino.git?branch=master#abc"
+"""
+
+#: The same subject as TWO_GENERATION_CARGO, one generation further out: the
+#: comparison has to notice the MESSAGE changed, not just the crate.
+THREE_GENERATION_CARGO = TWO_GENERATION_CARGO + """
+[[package]]
+name = "kirino"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+"""
+
+#: A pre-existing split in one crate plus a fresh one in another.
+PRE_EXISTING_PLUS_NEW_CARGO = TWO_GENERATION_CARGO + """
+[[package]]
+name = "plana-celestia-types"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "plana-celestia-types"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+"""
+
+ONE_GENERATION_PNPM = """lockfileVersion: '9.0'
+importers:
+  packages/webui:
+    dependencies:
+      '@celestia-island/hikari':
+        specifier: ^0.55
+        version: 0.55.603
+"""
+
+TWO_GENERATION_PNPM = """lockfileVersion: '9.0'
+importers:
+  packages/webui:
+    dependencies:
+      '@celestia-island/hikari':
+        specifier: ^0.55
+        version: 0.55.603
+  packages/legacy:
+    dependencies:
+      '@celestia-island/hikari':
+        specifier: ^0.40
+        version: 0.40.27
+"""
+
+#: Below the family line but only ONE generation: a real CLI finding, and not
+#: the shape this gate refuses.
+BELOW_LINE_PNPM = """lockfileVersion: '9.0'
+importers:
+  packages/legacy:
+    dependencies:
+      '@celestia-island/hikari':
+        specifier: ^0.40
+        version: 0.40.27
+"""
+
+def _lock_locks(*, base_cargo = None, head_cargo = None, base_pnpm = None, head_pnpm = None) -> dict:
+    pairs = {("Cargo.lock", BASE_SHA): base_cargo, ("Cargo.lock", HEAD_SHA): head_cargo, ("pnpm-lock.yaml", BASE_SHA): base_pnpm, ("pnpm-lock.yaml", HEAD_SHA): head_pnpm}
+    return {key: text for key, text in pairs.items() if text is not None}
+
+def _lock_pr(*, base_sha = BASE_SHA, head_sha = HEAD_SHA, body = None) -> dict:
+    return {"state": "open", "mergeable": True, "title": GOOD_TITLE, "head": {"sha": head_sha, "ref": "lock-dual-gate"}, "base": {"ref": "master", "sha": base_sha}, "body": body if body is not None else GOOD_BODY + GOOD_RECORD}
+
+class lock_runner:
+    """A gh stub answering the payload, the diff, the file list and the lockfiles.
+
+    The contents endpoint is keyed by PATH *and* REF, because that key is the
+    judgement: a stub that answered whatever ref it was handed would let a
+    head-side read stand in for the base read, the gate would compare one tree
+    with itself, and every case would pass for the wrong reason
+    (MUT:lock-single-ref).
+    """
+
+    def __init__(self, pr, *, locks = None, status = 200, diff = None):
+        self.pr = pr
+        #: {(path, ref): text}; a key that is missing answers 404.
+        self.locks = dict(locks or {})
+        self.status = status
+        self.diff = diff if diff is not None else _diff_for("@@ -1,1 +1,1 @@\n-x\n+y\n", filename = "packages/vue/src/useHighlight.ts")
+        self.calls: list[tuple] = []
+
+    def __call__(self, cmd, **kwargs):
+        argv = [str(part) for part in cmd]
+        accepted = ""
+
+        for index, part in enumerate(argv):
+            if (part == "-H") and ((index + 1) < len(argv)):
+                accepted = argv[index + 1]
+
+        joined = " ".join(argv)
+        self.calls.append(tuple(argv))
+
+        class _response:
+            returncode = 0
+            stdout = ""
+            stderr = ""
+
+        probe = _response()
+
+        if "/contents/" in joined:
+            path = re.search(r"/contents/([^?\s]+)", joined).group(1)
+            matched = re.search(r"(?:[?&])ref=([0-9a-f]+)", joined)
+            text = self.locks.get((path, matched.group(1) if matched else ""))
+
+            if (self.status != 200) or (text is None):
+                probe.returncode = 1
+                probe.stdout = f"HTTP/2.0 {self.status if self.status != 200 else 404} Not Found\n\n" + json.dumps({"message": "Not Found"})
+            else:
+                probe.stdout = "HTTP/2.0 200 OK\n\n" + text
+
+            return probe
+
+        if accepted and ("vnd.github.diff" in accepted):
+            probe.stdout = "HTTP/2.0 200 OK\n\n" + self.diff
+            return probe
+
+        if "/files" in joined:
+            probe.stdout = "HTTP/2.0 200 OK\n\n" + json.dumps([{"filename": "packages/vue/src/useHighlight.ts"}])
+            return probe
+
+        if "/pulls/" in joined:
+            probe.stdout = "HTTP/2.0 200 OK\n\n" + json.dumps(self.pr)
+            return probe
+
+        raise AssertionError(f"unexpected gh call: {argv}")
+
+class test_lock_dual_generation_on_the_merge_chain:
+    def _gate(self, *, base_cargo = ONE_GENERATION_CARGO, head_cargo = ONE_GENERATION_CARGO, base_pnpm = None, head_pnpm = None, status = 200, **kwargs):
+        runner = lock_runner(_lock_pr(), locks = _lock_locks(base_cargo = base_cargo, head_cargo = head_cargo, base_pnpm = base_pnpm, head_pnpm = head_pnpm), status = status)
+        return _gate("o/r", 1, HEAD_SHA, allow_cjk = False, do_merge = False, runner = runner, **kwargs), runner
+
+    def test_a_dual_generation_this_pr_adds_refuses_by_name(self, capsys):
+        # MUT:lock-delta-blind -- treating "the head has a dual generation" as
+        # the refusal reddens the pre-existing case below; this is its positive.
+        rc, _runner = self._gate(head_cargo = TWO_GENERATION_CARGO)
+        assert rc == 1
+        err = capsys.readouterr().err
+        assert "lock-dual-generation:" in err, err
+        assert "kirino" in err, err
+        # BOTH generations, read off the lock itself: a refusal that names one
+        # side of the split is a refusal a reader cannot act on.
+        assert ("0.6.5" in err) and ("0.7.2" in err), err
+        assert "this PR introduces it" in err, err
+
+    def test_a_dual_generation_the_base_already_had_is_reported_not_refused(self, capsys):
+        """THE criterion of this slice: already-there must not block a merge.
+
+        MUT:lock-delta-blind -- changing the refusal to every head finding (that
+        is, refusing what the base carries too) reddens exactly this case, and it
+        is the mutant the ruling exists to prevent: the live dual generations in
+        this family are upstream-caused.
+        """
+        rc, _runner = self._gate(base_cargo = TWO_GENERATION_CARGO, head_cargo = TWO_GENERATION_CARGO)
+        assert rc == 0
+        out = capsys.readouterr()
+        assert "pre-existing, upstream-caused" in out.out, out.out
+        assert "lock-dual-generation:" not in out.err, out.err
+
+    def test_only_the_newly_split_crate_is_refused(self, capsys):
+        # Same tree, one more split added by the PR: the pre-existing crate is
+        # still reported and the refusal names the NEW one only.
+        rc, _runner = self._gate(base_cargo = TWO_GENERATION_CARGO, head_cargo = PRE_EXISTING_PLUS_NEW_CARGO)
+        assert rc == 1
+        out = capsys.readouterr()
+        assert "plana-celestia-types" in out.err, out.err
+        assert ("0.6.1" in out.err) and ("0.7.0" in out.err), out.err
+        assert "pre-existing, upstream-caused" in out.out, out.out
+        assert "kirino now resolves" not in out.err, out.err
+
+    def test_a_third_generation_in_the_same_lock_is_new_too(self, capsys):
+        # The subject is unchanged (kirino @ Cargo.lock) and the MESSAGE is not:
+        # keying the comparison by subject alone makes this merge green.
+        # MUT:lock-key-subject-only.
+        rc, _runner = self._gate(base_cargo = TWO_GENERATION_CARGO, head_cargo = THREE_GENERATION_CARGO)
+        assert rc == 1
+        assert "0.8.0" in capsys.readouterr().err
+
+    def test_both_commits_are_read_by_ref(self, capsys):
+        # MUT:lock-single-ref -- answering one ref for both sides makes every
+        # comparison vacuous, so the two reads are pinned by name.
+        runner = lock_runner(_lock_pr(), locks = _lock_locks(base_cargo = ONE_GENERATION_CARGO, head_cargo = TWO_GENERATION_CARGO))
+        assert _gate("o/r", 1, HEAD_SHA, allow_cjk = False, do_merge = False, runner = runner) == 1
+        reads = [call for call in runner.calls if "/contents/Cargo.lock" in " ".join(call)]
+        assert any(f"ref={BASE_SHA}" in " ".join(call) for call in reads), reads
+        assert any(f"ref={HEAD_SHA}" in " ".join(call) for call in reads), reads
+        capsys.readouterr()
+
+    def test_a_lockfile_the_pr_adds_is_compared_against_nothing(self, capsys):
+        # The base has no Cargo.lock at all: every generation in the new file is
+        # new to this PR, and the log says so before the refusal.
+        rc, _runner = self._gate(base_cargo = None, head_cargo = TWO_GENERATION_CARGO)
+        assert rc == 1
+        out = capsys.readouterr()
+        assert "exists only at this head" in out.out, out.out
+        assert "lock-dual-generation:" in out.err, out.err
+
+    def test_no_dual_generation_at_either_end_is_a_loud_skip(self, capsys):
+        # NO lockfile change at all: the gate says what it compared rather than
+        # certifying silence. MUT:lock-skip-silent.
+        rc, _runner = self._gate()
+        assert rc == 0
+        out = capsys.readouterr()
+        assert "no dependency resolves to two generations" in out.out, out.out
+        assert "Cargo.lock" in out.out, out.out
+
+    def test_a_repository_with_no_root_lockfile_is_a_loud_skip(self, capsys):
+        # A Python-only repository has nothing here: inert, and said out loud, so
+        # that "no lockfile" can never read as "no dual generation".
+        rc, _runner = self._gate(base_cargo = None, head_cargo = None)
+        assert rc == 0
+        assert "no root lockfile to compare" in capsys.readouterr().out
+
+    def test_the_pnpm_lock_is_judged_too(self, capsys):
+        # The Cargo side is pinned by the cases above; a regression here would
+        # leave the Node half of every PR unjudged.
+        rc, _runner = self._gate(base_pnpm = ONE_GENERATION_PNPM, head_pnpm = TWO_GENERATION_PNPM)
+        assert rc == 1
+        err = capsys.readouterr().err
+        assert "@celestia-island/hikari" in err, err
+        # The pnpm shape speaks in LINES (the module groups lock findings by
+        # major.minor, which is the generation identity it judges), and the
+        # importers that disagree are named beside them.
+        assert ("0.40" in err) and ("0.55" in err), err
+        assert ("packages/legacy" in err) and ("packages/webui" in err), err
+
+    def test_a_below_the_line_resolution_is_not_this_gate_to_refuse(self, capsys):
+        # family-versions --lock-only reports "the lock resolves 0.40.27 while
+        # the family line is 0.55", and that is NOT a dual generation: the kind
+        # filter is what keeps the gate name true. MUT:lock-kind-blind.
+        rc, _runner = self._gate(base_pnpm = ONE_GENERATION_PNPM, head_pnpm = BELOW_LINE_PNPM)
+        assert rc == 0
+        out = capsys.readouterr()
+        assert "no dependency resolves to two generations" in out.out, out.out
+        assert "lock-dual-generation:" not in out.err, out.err
+
+    def test_a_lockfile_that_did_not_parse_refuses(self, capsys):
+        # An empty comparison is not a clean one: the text was never read.
+        # MUT:lock-unreadable-skip.
+        rc, _runner = self._gate(head_cargo = "[[package]\nname = \"kirino\"\n")
+        assert rc == 1
+        err = capsys.readouterr().err
+        assert "did not parse" in err, err
+        assert "MERGE REFUSED" in err, err
+
+    def test_an_unreadable_lockfile_refuses_blind(self, capsys):
+        # A 500 is not "the file is absent": refusing blind is the only honest
+        # answer, and it must not be dressed up as a skip.
+        rc, _runner = self._gate(status = 500)
+        assert rc == 1
+        assert "refusing rather than comparing a lockfile nobody read" in capsys.readouterr().err
+
+    def test_a_payload_without_a_base_sha_is_inert(self, capsys):
+        # A fixture payload (or an API that stopped sending base.sha) has no base
+        # to compare against: inert, and said out loud.
+        runner = lock_runner(_lock_pr(base_sha = ""), locks = _lock_locks(head_cargo = TWO_GENERATION_CARGO))
+        assert _gate("o/r", 1, HEAD_SHA, allow_cjk = False, do_merge = False, runner = runner) == 0
+        assert "carries no base commit SHA" in capsys.readouterr().out
+
+    def test_the_break_glass_flag_skips_loudly(self, capsys):
+        # MUT:lock-break-glass-silent -- dropping the printed skip line makes an
+        # unrecorded break-glass a green line that certifies nothing.
+        rc, _runner = self._gate(head_cargo = TWO_GENERATION_CARGO, lock_dual_generation_gate = False)
+        assert rc == 0
+        assert "SKIPPED by --no-lock-dual-generation" in capsys.readouterr().out
+
+    def test_a_signed_waiver_file_cannot_reach_it(self, tmp_path, capsys):
+        # The waivable set of the signed file stays c3 < 3: a dual generation
+        # this merge would introduce is not an exception anyone can buy.
+        alerts = tmp_path / "_alerts"
+        alerts.mkdir(exist_ok = True)
+        waiver = alerts / "pr-merge-waiver-r-1.md"
+        waiver.write_text(_waiver_text(), encoding = "utf-8")
+        runner = lock_runner(_lock_pr(), locks = _lock_locks(base_cargo = ONE_GENERATION_CARGO, head_cargo = TWO_GENERATION_CARGO))
+        assert _gate("o/r", 1, HEAD_SHA, allow_cjk = False, do_merge = False, runner = runner, waiver = waiver) == 1
+        assert "lock-dual-generation:" in capsys.readouterr().err
+
+    def test_the_category_is_never_waivable(self, monkeypatch):
+        # The callee-side guard, exercised the way the body gate twin is: with
+        # the regex widened so that the generic branch cannot be what blocks it,
+        # the category clause in split_waivable is the only thing left.
+        # MUT:lock-waivable -- dropping that clause reddens this pair.
+        monkeypatch.setattr(pr_gate_module, "_WAIVABLE_C3_RE", re.compile(r"^(?:verify record c3=(?P<c3>\d+) < 3|lock-dual-generation: )"))
+        stale = "lock-dual-generation: this PR introduces it — kirino now resolves to more than one generation (kirino @ Cargo.lock: the lock links 0.6.5, 0.7.2 of the same crate)"
+        blocking, waivable = pr_gate_module.split_waivable(["verify record c3=0 < 3", stale])
+        assert waivable == ["verify record c3=0 < 3"]
+        assert blocking == [stale]
+
+    def test_every_category_held_out_of_the_waiver_split_stays_blocking(self, monkeypatch):
+        """One list, so a ninth member without the callee-side clause is red here.
+
+        The regex is widened to match everything, which is the shape a sloppy
+        future edit produces; every category that rides `gated` must still come
+        back blocking. The artifact gate is left out on purpose: its refusals
+        ride `gated`, and this list is about the categories reaching `problems`.
+        """
+        monkeypatch.setattr(pr_gate_module, "_WAIVABLE_C3_RE", re.compile(r"^(?:verify record c3=(?P<c3>\d+) < 3|.*)$"))
+        categories = (pr_gate_module.COMMENT_GATE_CATEGORY, pr_gate_module.BODY_GATE_CATEGORY, pr_gate_module.LOCKFILE_GATE_CATEGORY, pr_gate_module.SNAPSHOT_GATE_CATEGORY, pr_gate_module.JSX_TEXT_GATE_CATEGORY, pr_gate_module.TEST_BOUNDARY_CATEGORY, pr_gate_module.LOCK_DUAL_GENERATION_CATEGORY)
+
+        for category in categories:
+            shaped = f"{category}: verify record c3=0 < 3"
+            blocking, waivable = pr_gate_module.split_waivable([shaped])
+            assert (blocking, waivable) == ([shaped], []), category
+
+class test_cli_accepts_the_lock_dual_generation_flag:
+    def test_both_lanes_take_the_switch(self, monkeypatch):
+        seen: dict = {}
+
+        def fake_gate(repo, pr, expect_head, **kwargs):
+            seen.update(kwargs)
+            return 0
+
+        monkeypatch.setattr(pr_gate_module, "_gate", fake_gate)
+
+        for lane in ("check", "merge"):
+            assert pr_gate_module.main([lane, "--repo", "o/r", "--pr", "1", "--expect-head", HEAD_SHA, "--no-lock-dual-generation"]) == 0
+            assert seen["lock_dual_generation_gate"] is False
+            assert seen["do_merge"] is (lane == "merge")
+
+        assert pr_gate_module.main(["check", "--repo", "o/r", "--pr", "1", "--expect-head", HEAD_SHA]) == 0
+        assert seen["lock_dual_generation_gate"] is True
+
+    def test_the_switch_is_in_the_help_text(self, capsys):
+        # A break-glass flag a human cannot find in --help is not a channel.
+        with pytest.raises(SystemExit):
+            pr_gate_module.main(["check", "--help"])
+
+        assert "--no-lock-dual-generation" in capsys.readouterr().out
