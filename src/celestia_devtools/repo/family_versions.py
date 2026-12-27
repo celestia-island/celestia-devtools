@@ -1132,6 +1132,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("repo", nargs = "?", default = ".", help = "repository root to check (default: current directory)")
     parser.add_argument("--json", action = "store_true", help = "emit a machine-readable report")
     parser.add_argument("--strict", action = "store_true", help = "treat warnings as failures too")
+    parser.add_argument(
+        "--lock-only",
+        action = "store_true",
+        help = "check only what the lockfiles resolved (no registry access): the "
+        "same-generation and cross-workspace findings, without the declaration audit. "
+        "Offline and fast — the shape a pre-merge check can afford.",
+    )
     args = parser.parse_args(argv)
     root = Path(args.repo).resolve()
 
@@ -1145,7 +1152,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"::error::family-versions: no manifest was found under {root} — " "an empty scan is not a clean repository", file = sys.stderr)
         return 2
 
-    findings = check(root)
+    # --lock-only reads the lockfiles alone: no registry, no network. The
+    # declaration half of the audit needs the index (what each family line
+    # published); the lock half needs only the tree, and it is the half that
+    # catches a workspace linking two generations of one crate — the shape
+    # that reached this session twice because nothing cheap looked for it.
+    findings = _lock_findings(root) if args.lock_only else check(root)
     violations = [f for f in findings if f.level == "violation"]
     warnings = [f for f in findings if f.level == "warning"]
     welded = [f for f in findings if f.welded_until is not None]

@@ -602,3 +602,58 @@ def test_a_nested_pnpm_lock_is_read(tmp_path):
     _write(web / "pnpm-lock.yaml", "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n" "      '@celestia-island/hikari':\n        specifier: ^0.41.0\n        version: 0.41.9\n")
     subjects = [f.subject for f in check(tmp_path)]
     assert any("web/pnpm-lock.yaml" in subject for subject in subjects), subjects
+
+
+def test_lock_only_reports_the_lock_half_without_the_registry(tmp_path, capsys):
+    # The flag exists so a pre-merge check can afford the lock half alone:
+    # the declaration audit needs the index (network), the lock half needs
+    # only the tree. Same fixture as the two-generations test above.
+    _write(tmp_path / "Cargo.lock", """
+[[package]]
+name = "kirino"
+version = "0.6.3"
+source = "git+https://github.com/celestia-island/kirino.git?branch=master#abc"
+
+[[package]]
+name = "kirino"
+version = "0.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "serde"
+version = "1.0.0"
+""")
+    _cargo(tmp_path, '[package]\nname = "x"\nversion = "0.1.0"\n[dependencies]\nkirino = "^0.6"\n')
+    rc = main(["--lock-only", "--json", str(tmp_path)])
+    assert rc == 0
+    report = json.loads(capsys.readouterr().out)
+    lock_msgs = [f["message"] for f in report["findings"]]
+    assert any("more than one generation in one binary" in m for m in lock_msgs), lock_msgs
+    # The declaration half is skipped: `^0.6` is below the family line, which
+    # the full audit reports as a violation — the lock-only run must not.
+    assert report["violations"] == 0, report
+    # And it equals exactly the lock half of the full audit.
+    full = check(tmp_path)
+    assert sorted(lock_msgs) == sorted(f.message for f in full if f.level == "warning")
+
+
+def test_lock_only_needs_no_network(tmp_path, monkeypatch, capsys):
+    # Point every egress at a closed port: the run must still complete. The
+    # full audit would fail here (it reads the index); that is the point.
+    _write(tmp_path / "Cargo.lock", """
+[[package]]
+name = "kirino"
+version = "0.7.2"
+""")
+    _cargo(tmp_path, '[package]\nname = "x"\nversion = "0.1.0"\n')
+    for var in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY"):
+        monkeypatch.setenv(var, "http://127.0.0.1:9")
+    assert main(["--lock-only", str(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    assert "violation" not in out and "warning" not in out, out
+
+
+def test_lock_only_still_refuses_an_empty_scan(tmp_path):
+    # Zero output is an error, not a clean repository — the flag keeps the
+    # empty-scan refusal the full audit has.
+    assert main(["--lock-only", str(tmp_path)]) == 2
