@@ -202,16 +202,20 @@ def _parent_is_tracked(main: str, parent: str) -> bool:
 
 
 def scan_sources(main: str) -> list[str]:
-    """node_modules (depth<=3, no internal descent, tracked parent) + target/*/deps."""
+    """node_modules at any depth (no internal descent, tracked parent) + target/*/deps.
+
+    Depth is bounded by the walk pruning ``.git`` / ``target`` / ``node_modules``
+    at every level, not by a counter: a package four levels deep
+    (``packages/a/b/webui/node_modules``) is as much a cache of this repository
+    as a root one. An earlier ``depth <= 3`` in this docstring described a guard
+    that had no effect — the loop's last statement could not stop the next
+    iteration — and is gone with the statement.
+    """
     sources: list[str] = []
-    main_depth = main.rstrip(os.sep).count(os.sep)
     for root, dirs, _files in os.walk(main):
-        depth = root.rstrip(os.sep).count(os.sep) - main_depth
         if "node_modules" in dirs and _parent_is_tracked(main, root):
             sources.append(os.path.join(root, "node_modules"))
         dirs[:] = [d for d in dirs if d not in (".git", "target", "node_modules")]
-        if depth <= 1:
-            continue
     target_dir = os.path.join(main, "target")
     if os.path.isdir(target_dir):
         for entry in sorted(os.scandir(target_dir), key=lambda e: e.name):
