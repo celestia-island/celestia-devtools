@@ -58,7 +58,7 @@ on:
         type: number
         default: 60
       only-crates:
-        description: "Comma-separated crate names to diff; empty = every publishable member. A caller whose cold run outlives the hosted runner's cut-off (plana: ~47 minutes on ubuntu-latest) calls this workflow once per crate so each job stays under it and saves its cache."
+        description: "Crate names to diff, comma- or newline-separated (a YAML literal block scalar keeps one per line; a folded one joins them with spaces and the gate refuses); empty = every publishable member. A caller whose cold run outlives the hosted runner's cut-off (plana: ~47 minutes on ubuntu-latest) calls this workflow once per crate so each job stays under it and saves its cache."
         required: false
         type: string
         default: ""
@@ -187,7 +187,11 @@ jobs:
           failed=0
           declare -A NAMED=()
           if [ -n "${ONLY_CRATES:-}" ]; then
-            IFS=',' read -r -a _names <<<"$ONLY_CRATES"
+            # `read -a` stops at the first newline, and a YAML block scalar
+            # makes one per line, so a block scalar would silently drop every
+            # name after the first. Newlines become commas here; spaces and
+            # tabs are removed per name below.
+            IFS=',' read -r -a _names <<<"${ONLY_CRATES//$'\n'/,}"
             for _n in "${_names[@]}"; do
               _n="${_n//[[:space:]]/}"
               [ -z "$_n" ] && continue
@@ -255,9 +259,12 @@ jobs:
             echo "publish=false members (out of gate scope): ${internal_skipped[*]}"
           fi
           echo "checked=$checked failed=$failed"
-          # Every name in `only-crates` must match a member it was diffed for —
-          # a typo in ONE of several names would otherwise skip that crate's gate
-          # silently while the job still exits 0. Refuse per name.
+          # Every name in `only-crates` must match a workspace member — a typo
+          # in ONE of several names would otherwise skip that crate's gate
+          # silently while the job still exits 0. Refuse per name. The mark is
+          # set before the skip gates on purpose: a named member that is
+          # publish=false, proc-macro-only or already shipped has nothing to
+          # diff, exactly as without the filter, and must not read as a typo.
           if [ "${#NAMED[@]}" -gt 0 ]; then
             _miss=()
             for _n in "${!NAMED[@]}"; do
