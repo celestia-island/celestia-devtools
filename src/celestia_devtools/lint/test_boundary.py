@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Test-block boundary gate — a deletion that eats a NEIGHBOURING `it(` is refused.
 
+*Every rule below is a row in the mutation table at the bottom of this file*
+*(the `--selftest` fixtures) and a test in tests/test_test_boundary.py; each was*
+*mutation-checked by the lead — drop the rule, exactly its row reddens.*
+
 *The incident (2026-12-26, chest #3400):* a pin was removed with a regex that
 stopped at the wrong brace and took the next `it("…")` with it — a
 pre-existing 8px-gap pin went green-dead. The same hand did it TWICE in one day
@@ -55,6 +59,7 @@ _OPENER = re.compile(r"^\s*(?:await\s+)?(?:it|test|describe)(?:\.each\b|\.skip\b
 _RETIRED = re.compile(r"tests-retired:\s*(.+?)\s*(?:—|\s-\s)\s*(\S.*)")
 
 #: Shapes the gate cannot judge — refused, never passed silent (comment_gate's policy).
+#: MUT:combined-refusal and MUT:binary-refusal pin the two refusals.
 _COMBINED = "test-boundary: this is a combined (merge) diff - the gate reads two-way diffs only and refuses rather than guess at a multi-parent hunk; feed it the two-way diff"
 
 @dataclass
@@ -79,7 +84,8 @@ def scan_diff(diff: str) -> tuple[dict[str, file_loss], dict[str, str], list[str
     rename BETWEEN two test paths is one file under its new name (an edited
     title on a moved test is not a loss).
     Test-file classification is comment_gate's `is_test_path`, so the two gates
-    never disagree about which files are tests. A combined (`--cc`) diff and a
+    never disagree about which files are tests (MUT:shared-test-path-classifier).
+    A combined (`--cc`) diff and a
     binary test file are refused rather than judged blind, as comment_gate does.
     """
     losses: dict[str, file_loss] = defaultdict(file_loss)
@@ -192,7 +198,8 @@ def default_base(*, cwd: Path | None = None) -> str | None:
     """`origin/<trunk>` via symbolic-ref, or None when the repo names no trunk ref.
 
     `git rev-parse --abbrev-ref origin/HEAD` prints `origin/HEAD` and exits 128
-    when the ref is missing, so a `.stdout or fallback` never fires; a
+    when the ref is missing, so a `.stdout or fallback` never fires
+    (MUT:symbolic-ref-branch); a
     symbolic-ref query answers the question directly.
     """
     root = cwd or Path.cwd()
@@ -237,7 +244,7 @@ def _selftest() -> int:
     check("context waiver ignored", bool(j(" // tests-retired: x.test.ts — ctx\n-  it(\"a\", () => {})\n")))
     # 6) reason required
     check("reasonless waiver ignored", bool(j("+// tests-retired: x.test.ts\n-  it(\"a\", () => {})\n")))
-    # 7) exact path: a suffix does not release another file
+    # 7) exact path: a suffix does not release another file (MUT:suffix-leak)
     d = _FIX + "+// tests-retired: x.test.ts — gone\n-  it(\"a\", () => {})\n" + _FIX.replace("x.test.ts", "y.test.ts") + "-  it(\"b\", () => {})\n"
     probs = judge(*scan_diff(d))
     check("suffix does not leak", (len(probs) == 1) and ("y.test.ts" in probs[0]))

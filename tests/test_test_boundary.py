@@ -75,7 +75,8 @@ def test_rename_out_of_test_land_still_shows_the_loss():
 
 def test_default_base_falls_back_without_origin_head(tmp_path):
     # `git rev-parse --abbrev-ref origin/HEAD` prints the name and exits 128
-    # when the ref is missing, so the old `.stdout or fallback` never fired;
+    # when the ref is missing, so the old `.stdout or fallback` never fired
+    # (MUT:symbolic-ref-branch);
     # a symbolic-ref query answers the question and the trunk list is probed.
     subprocess.run(["git", "init", "-q", str(tmp_path)], check = True)
     empty = subprocess.run(["git", "-C", str(tmp_path), "mktree"], stdin = subprocess.DEVNULL, capture_output = True, text = True, check = True).stdout.strip()
