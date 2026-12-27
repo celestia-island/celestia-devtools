@@ -1157,6 +1157,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     # `--lock-only` answers about lockfiles; a tree with none was not checked,
     # and an `ok` that read nothing is the shape this module refuses elsewhere.
+    # MUT:drop-lockfile-refusal (delete this block) reddens
+    # test_lock_only_refuses_a_tree_with_no_lockfile; MUT:refusal-stdout (drop
+    # `file = sys.stderr`) reddens it at the stream assertion, since the test
+    # never lets a diagnostic ride on stdout.
     if args.lock_only and scanned["Cargo.lock"] == 0 and scanned["pnpm-lock.yaml"] == 0:
         print(
             f"::error::family-versions --lock-only: no lockfile was found under {root} — "
