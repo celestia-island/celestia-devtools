@@ -26,7 +26,7 @@ lines; nothing counted the REMOVED test blocks.
 
 - A `MUT:` anchor on a removed opener is NOT a release. A `-` line is base
   content: the anchor was the pin's LABEL (chest carries 526 such titles, 95 %
-  in one file), never a retirement note — so honouring it would wave through
+  in one file), not a retirement note — so honouring it would wave through
   exactly the incident (an eaten neighbour that happens to be MUT-titled).
 
 *Out of scope (stated):* renames that keep the count (a moved
