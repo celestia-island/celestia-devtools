@@ -902,7 +902,15 @@ def scan_diff(diff: str, contents: Mapping[str, Sequence[str]] | None = None) ->
                 # reads that map, and blanking it there made the two roads
                 # disagree about the very line they ask the author to write
                 # (adv lane: the odd `\"\"\"` fixture refused the release).
-                kept = [(number, text) for number, text in block if not is_release_line(text)]
+                # The test reads the FILE's own text, not the marked-up section:
+                # a docstring continuation arrives here carrying DOC_CONTINUATION,
+                # and reading that sentinel as the comment marker exempted a line
+                # the walker had already counted as prose — the two roads
+                # disagreeing about one line is the exact failure this shared
+                # predicate exists to prevent (measured on a `tests-retired:`
+                # sentence inside a docstring: refused as "zero behaviour-claim
+                # hits" instead of judged).
+                kept = [(number, text) for number, text in block if not is_release_line(shown_lines.get(path, {}).get(number, text))]
                 numbers = [number for number, _ in kept]
                 texts = [text for _, text in kept]
                 block_claims, block_hits = scan_comment_block(texts, path, numbers)

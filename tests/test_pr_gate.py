@@ -1597,6 +1597,35 @@ class diff_runner(_FakeRunner):
 def _diff_for(patch: str, filename: str = "packages/vue/src/useHighlight.test.ts") -> str:
     return f"diff --git a/{filename} b/{filename}\n--- a/{filename}\n+++ b/{filename}\n{patch}"
 
+def _repo_with_change(tmp_path: Path, path: str, before: str, after: str) -> tuple[Path, str, str]:
+    """A throwaway repository whose two commits give ``(repo, head, real diff)``.
+
+    The merge-chain cases that must make the gate JUDGE a Python diff (rather
+    than refuse it for want of a checkout) need a tree that contains the PR
+    head: the docstring state lives in the WHOLE file. ``git diff`` also means
+    every hunk header and line number is real, which a hand-written patch
+    cannot promise — tests/test_comment_gate.py has the scanner-level helper of
+    the same name, and this is its merge-chain twin.
+    """
+    repo = tmp_path / "repo"
+    module = repo / path
+    module.parent.mkdir(parents = True, exist_ok = True)
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check = True, capture_output = True)
+
+    # A throwaway tree under /tmp is still inside the workspace's hook scope.
+    for key, value in (("core.hooksPath", "/dev/null"), ("user.email", "gate@example.invalid"), ("user.name", "gate")):
+        subprocess.run(["git", "-C", str(repo), "config", key, value], check = True, capture_output = True)
+
+    for text, message in ((before, "base"), (after, "change")):
+        module.write_text(text, encoding = "utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "-A"], check = True, capture_output = True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-qm", message], check = True, capture_output = True)
+
+    head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check = True, capture_output = True, encoding = "utf-8").stdout.strip()
+    diff = subprocess.run(["git", "-C", str(repo), "diff", "-U3", "--no-color", "HEAD~1", "HEAD"], check = True, capture_output = True, encoding = "utf-8").stdout
+
+    return repo, head, diff
+
 def _comment_gate_refusal(diff: str) -> str:
     """The first comment-gate problem string the real scanner yields for this diff."""
     report = comment_gate.check_diff(diff)
@@ -4114,6 +4143,10 @@ class test_test_boundary_gate_on_the_merge_chain:
         # ONE printer: the scanner announces it, the wrapper does not repeat
         # it (the merge chain showed the line twice — seam lane).
         assert len([line for line in out.splitlines() if "released packages/vue/src/useHighlight.test.ts" in line]) == 1
+        # And an HONOURED release is not also announced as unused: the wrapper's
+        # guard is what tells the two apart, and a log that says both is a log a
+        # reader cannot trust (mut lane: dropping the guard was invisible).
+        assert "unused release" not in out, out
 
     def test_no_test_file_change_is_a_loud_skip(self, capsys):
         pr, diff = _comment_pr("@@ -1,1 +1,1 @@\n-x\n+y\n", filename = "packages/vue/src/useHighlight.ts")
@@ -4155,12 +4188,38 @@ class test_test_boundary_gate_on_the_merge_chain:
         err = capsys.readouterr().err
         assert ("net -2" in err) and ("no test-file changes" not in err)
 
-    def test_a_markerless_release_inside_a_docstring_is_still_judged(self, capsys):
-        # The marker is REQUIRED: a bare `tests-retired:` in a Python docstring
-        # is prose, not the sibling's release (adv lane S1).
-        d = "diff --git a/tests/test_doc.py b/tests/test_doc.py\n--- a/tests/test_doc.py\n+++ b/tests/test_doc.py\n@@ -1,2 +1,3 @@\n def test_x():\n     \"\"\"Doc.\n+tests-retired: old.test.ts - measured: catches the reload\n     \"\"\"\n"
-        assert self._gate_diff(d) == 1
-        assert "comment-gate:" in capsys.readouterr().err
+    def test_a_markerless_release_inside_a_docstring_is_still_judged(self, tmp_path, monkeypatch, capsys):
+        """A bare `tests-retired:` in a Python docstring is PROSE, not a release.
+
+        The marker is part of the predicate: with `comment_body` optional this
+        line became a suppression channel neither gate honours — the comment
+        gate skipped it and the test-boundary gate never even read it as a
+        retirement. The docstring state lives in the whole file, so the case
+        runs on a REAL commit: with a stub head the gate refuses for want of a
+        checkout and says nothing about the line, which is how the first
+        revision of this case passed for the wrong reason.
+
+        MUT:markerless-release-is-not-a-release -- dropping the
+        `comment_body(text) is not None` conjunct from `is_release_line` turns
+        this diff into "nothing to judge" (0 scanned, 0 re-counted) and the
+        gate green.
+        """
+        before = 'def test_x():\n    """Doc.\n\n    Placeholder prose.\n    """\n\n    assert 1 == 1\n'
+        after = before.replace("    Placeholder prose.\n", "    Placeholder prose.\ntests-retired: old.test.ts - measured: catches the reload\n")
+        repo, head, diff = _repo_with_change(tmp_path, "tests/test_doc.py", before, after)
+        # The gate resolves its checkout from the working directory, so the case
+        # runs where the commit it must read actually lives.
+        monkeypatch.chdir(repo)
+        # The verify record names the SAME tree this diff was cut from; a record
+        # pinned to another commit is refused before the comment gate is reached.
+        record = GOOD_RECORD.replace("head=aaaaaaaaaaaaa", f"head={head[:13]}")
+        pr, _stub = _comment_pr("", body = GOOD_BODY + record, head = {"sha": head})
+        assert _gate("o/r", 1, head, allow_cjk = False, do_merge = False, runner = diff_runner(pr, diff)) == 1
+        err = capsys.readouterr().err
+        # The refusal is the CLAIM, not the missing-checkout one: this line is
+        # prose the comment gate judged, and nothing in the diff anchors it.
+        assert "catches the reload" in err, err
+        assert "cannot judge this diff's file text" not in err, err
 
     def test_an_unused_release_is_announced_not_silent(self, capsys):
         # A release naming NO loss used to be wholly silent: any claim could
@@ -4184,6 +4243,10 @@ class test_test_boundary_gate_on_the_merge_chain:
         d = "diff --git a/packages/vue/src/useHighlight.test.ts b/packages/vue/src/useHighlight.test.ts\n--- a/packages/vue/src/useHighlight.test.ts\n+++ b/packages/vue/src/useHighlight.test.ts\n@@ -1,2 +1,4 @@\n describe(\"gap\", () => {\n+// tests-retired: packages/vue/src/useHighlight.test.ts \u2014 the gap pin moved (#3400)\n+// measured: this pin catches the reload\n-  it(\"keeps the 8px gap\", () => {})\n })\n"
         assert self._gate_diff(d) == 1
         err = capsys.readouterr().err
+        # The LINE, not just the text: blanking the release line out of the
+        # window shifted every later anchor by one and the text alone could not
+        # see it (mut lane F2). The claim is the third line of the new file.
+        assert "useHighlight.test.ts:3" in err, err
         assert "measured: this pin catches the reload" in err
 
     def test_a_truncated_diff_is_refused(self, capsys):
@@ -4192,3 +4255,9 @@ class test_test_boundary_gate_on_the_merge_chain:
         d = "diff --git a/packages/vue/src/useHighlight.test.ts b/packages/vue/src/useHighlight.test.ts\n--- a/packages/vue/src/useHighlight.test.ts\n+++ b/packages/vue/src/useHighlight.test.ts\n@@ -1,2 +1,1 @@\n describe(\"gap\", () => {\n-  it(\"keeps the 8px gap\", () => {})\n[truncated 4000 lines]\n"
         assert self._gate_diff(d) == 1
         assert "truncated" in capsys.readouterr().err
+        # This gate's OWN guard, asked directly: the chain-level assertion above
+        # cannot see it, because the comment gate reads the same diff and refuses
+        # it too — deleting this guard kept that case green (F3).
+        pr, _stub = _comment_pr("", body = GOOD_BODY + GOOD_RECORD)
+        problems = pr_gate_module.test_boundary_problems("o/r", 1, "a" * 40, runner = diff_runner(pr, d))
+        assert any(("test-boundary:" in problem) and ("truncated" in problem) for problem in problems), problems
