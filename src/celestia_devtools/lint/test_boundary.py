@@ -55,7 +55,7 @@ _OPENER = re.compile(r"^\s*(?:await\s+)?(?:it|test|describe)(?:\.each\b|\.skip\b
 _RETIRED = re.compile(r"tests-retired:\s*(.+?)\s*(?:—|\s-\s)\s*(\S.*)")
 
 #: Shapes the gate cannot judge — refused, never passed silent (comment_gate's policy).
-_COMBINED = "this is a combined (merge) diff - the gate reads two-way diffs only and refuses rather than guess at a multi-parent hunk; feed it the two-way diff"
+_COMBINED = "test-boundary: this is a combined (merge) diff - the gate reads two-way diffs only and refuses rather than guess at a multi-parent hunk; feed it the two-way diff"
 
 @dataclass
 class file_loss:
@@ -75,7 +75,7 @@ def scan_diff(diff: str) -> tuple[dict[str, file_loss], dict[str, str], list[str
     :func:`comment_gate._section_paths`, which folds a `/dev/null` side onto the
     other, so a deletion names its file. A RENAME is judged on both sides: the
     old path counts the `-` lines, the new path the `+` lines, so a test file
-    renamed out of test-land (`x.test.ts` -> `docs.md`) still shows its loss; a
+    renamed out of test-land (`x.test.ts` -> `docs.md`) shows its loss when the diff carries hunks (a 100 %-similarity rename has none and passes silently); a
     rename BETWEEN two test paths is one file under its new name (an edited
     title on a moved test is not a loss).
     Test-file classification is comment_gate's `is_test_path`, so the two gates
@@ -88,7 +88,9 @@ def scan_diff(diff: str) -> tuple[dict[str, file_loss], dict[str, str], list[str
     problems: list[str] = []
 
     if any(line.startswith(("@@@ ", "diff --cc ", "diff --combined ")) for line in diff.split(chr(10))):
-        problems.append(_COMBINED)
+        # The multi-parent body would also yield a bogus per-file refusal;
+        # the combined verdict is the whole answer.
+        return {}, {}, [_COMBINED]
 
     for section in comment_gate.split_diff_sections(diff):
         old, new = comment_gate._section_paths(section)
@@ -97,7 +99,7 @@ def scan_diff(diff: str) -> tuple[dict[str, file_loss], dict[str, str], list[str
             continue
 
         if any(line.startswith(("Binary files ", "GIT binary patch")) for line in section) and is_test_path(new) and ((old is None) or is_test_path(old)):
-            problems.append(f"{new}: a test file changed in a way the diff does not print (binary) - the gate cannot judge it; refusing")
+            problems.append(f"test-boundary: {new}: a test file changed in a way the diff does not print (binary) - the gate cannot judge it; refusing")
 
         # A rename between two test paths: both sides are ONE file (its new
         # name); the `-` openers are the moved blocks, not a loss.
@@ -144,9 +146,9 @@ def scan_diff(diff: str) -> tuple[dict[str, file_loss], dict[str, str], list[str
 
     return dict(losses), retired, problems
 
-def judge(losses: dict[str, file_loss], retired: dict[str, str], problems: list[str] | None = None) -> list[str]:
+def judge(losses: dict[str, file_loss], retired: dict[str, str], problems: list[str]) -> list[str]:
     """The refusals: a net loss with no explicit, reasoned retirement of that path, plus the cannot-judge shapes."""
-    problems = list(problems or [])
+    problems = list(problems)
 
     for path in sorted(losses):
         fl = losses[path]
@@ -237,13 +239,13 @@ def _selftest() -> int:
     check("reasonless waiver ignored", bool(j("+// tests-retired: x.test.ts\n-  it(\"a\", () => {})\n")))
     # 7) exact path: a suffix does not release another file
     d = _FIX + "+// tests-retired: x.test.ts — gone\n-  it(\"a\", () => {})\n" + _FIX.replace("x.test.ts", "y.test.ts") + "-  it(\"b\", () => {})\n"
-    probs = judge(*scan_diff(d)[:2])
+    probs = judge(*scan_diff(d))
     check("suffix does not leak", (len(probs) == 1) and ("y.test.ts" in probs[0]))
     # 8) rename / move: one gone, one added → net 0 → allowed
     check("rename passes", j("-  it(\"a\", () => {})\n+  it(\"a renamed\", () => {})\n") == [])
     # 9) whole-file deletion is not a loss
     d = "diff --git a/old.test.ts b/old.test.ts\ndeleted file mode 100644\n--- a/old.test.ts\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-  it(\"a\", () => {})\n"
-    check("deleted file passes", judge(*scan_diff(d)[:2]) == [])
+    check("deleted file passes", judge(*scan_diff(d)) == [])
     # 10) non-test file with it( lines is ignored
     d = "diff --git a/src/x.ts b/src/x.ts\n--- a/src/x.ts\n+++ b/src/x.ts\n@@ -1,1 +0,0 @@\n-  it(\"a\", () => {})\n"
     check("non-test ignored", scan_diff(d)[0] == {})
@@ -255,11 +257,11 @@ def _selftest() -> int:
     check("mid-line string ignored", l.get("x.test.ts") is None)
     # 13) quoted path is seen (the hardened splitter)
     d = 'diff --git "a/x y.test.ts" "b/x y.test.ts"\n--- "a/x y.test.ts"\t2026-01-01\n+++ "b/x y.test.ts"\t2026-01-01\n@@ -1,1 +0,0 @@\n-  it("a", () => {})\n'
-    probs = judge(*scan_diff(d)[:2])
+    probs = judge(*scan_diff(d))
     check("quoted path seen", (len(probs) == 1) and ("x y.test.ts" in probs[0]))
     # 14) rename out of test-land still shows the loss
     d = 'diff --git a/x.test.ts b/docs.md\nsimilarity index 80%\nrename from x.test.ts\nrename to docs.md\n--- a/x.test.ts\n+++ b/docs.md\n@@ -1,2 +0,0 @@\n-  it("a", () => {})\n-  it("b", () => {})\n'
-    probs = judge(*scan_diff(d)[:2])
+    probs = judge(*scan_diff(d))
     check("rename-out loss seen", (len(probs) == 1) and ("net -2" in probs[0]))
 
     print(f"test-boundary selftest: {'OK' if not fails else f'{fails} FAILED'}")
