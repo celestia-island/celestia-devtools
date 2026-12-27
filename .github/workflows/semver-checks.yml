@@ -29,7 +29,7 @@ name: Semver API diff
 #     feature-flags: '{"plana-tauri": "--only-explicit-features"}'
 #     runs-on-json: '["ubuntu-latest"]'
 #     cache-prefix: semver
-#     toolchain: 1.100.1   # pin the rustc that owns the warm cache (see the
+#     toolchain: 1.100.1   # pin the rustc the gate runs, checkout included (see
 #                         # `toolchain` input below); omitted = stable
 #
 # `toolchain` is applied twice on purpose. dtolnay/rust-toolchain installs it

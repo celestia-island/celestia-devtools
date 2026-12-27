@@ -126,15 +126,17 @@ def test_semver_callee_pins_its_toolchain_through_a_validated_input():
     declared = re.search(r"^\s*re='(.+)'\s*$", text, re.MULTILINE)
     assert declared, filename
     pattern = declared.group(1)
-    accepted = ("stable", "beta", "nightly", "nightly-2026-05-01", "1.100.1", "1.101.0")
+    accepted = ("stable", "beta", "nightly", "nightly-2026-05-01", "1.100.1", "1.101.0", "1.100.1-alpha.1")
 
     for value in accepted:
         assert _bash_matches(pattern, value), value
 
     # Two-component `1.NN` floats: the action rewrites it to a date-derived
-    # version. Channel arithmetic floats the same way. Everything else here is
-    # a typo, a prefix, or shell/workflow-command syntax.
-    rejected = ("", "1.100", "1.101", "v1.100.1", "latest", "1.100.1 ", " nightly", "stable minus 2 releases", "stable 2 weeks ago", "nightly-latest", "1.100.1; echo pwned", "1.100.1\n::warning::pwned", "$(whoami)", "1.100.1/targets")
+    # version. Channel arithmetic floats the same way. The rest are malformed
+    # (`.` / `1..1` / `1.100.` keep every `[0-9]+` on its leash: loosened to
+    # `[0-9]*` they pass and reach rustup), a typo, a prefix, a dangling
+    # prerelease separator, or shell/workflow-command syntax.
+    rejected = ("", "1.100", "1.101", "v1.100.1", "latest", "1.100.1 ", " nightly", "stable minus 2 releases", "stable 2 weeks ago", "nightly-latest", "1.100.1; echo pwned", "1.100.1\n::warning::pwned", "$(whoami)", "1.100.1/targets", ".", "1..1", "1.100.", "1.100.1-")
 
     for value in rejected:
         assert not _bash_matches(pattern, value), value
