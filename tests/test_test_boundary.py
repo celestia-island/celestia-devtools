@@ -14,7 +14,8 @@ from celestia_devtools.lint import test_boundary  # noqa: E402
 FIX = "diff --git a/x.test.ts b/x.test.ts\nindex 0..1 100644\n--- a/x.test.ts\n+++ b/x.test.ts\n@@ -1,3 +1,2 @@\n"
 
 def judge(body: str):
-    return test_boundary.judge(*test_boundary.scan_diff(FIX + body))
+    losses, retired, problems = test_boundary.scan_diff(FIX + body)
+    return test_boundary.judge(losses, retired, problems)
 
 def test_the_incident_shape_is_refused():
     problems = judge("-  it(\"keeps the gap\", () => {\n   const x = 1;\n-  });\n")
@@ -40,7 +41,7 @@ def test_reasonless_waiver_releases_nothing():
 
 def test_waiver_path_is_exact_not_suffix():
     d = FIX + "+// tests-retired: x.test.ts — gone\n-  it(\"a\", () => {})\n" + FIX.replace("x.test.ts", "y.test.ts") + "-  it(\"b\", () => {})\n"
-    problems = test_boundary.judge(*test_boundary.scan_diff(d))
+    problems = test_boundary.judge(*test_boundary.scan_diff(d)[:2])
     assert (len(problems) == 1) and ("y.test.ts" in problems[0])
 
 def test_rename_keeps_the_count():
@@ -48,28 +49,28 @@ def test_rename_keeps_the_count():
 
 def test_whole_file_deletion_is_not_a_loss():
     d = "diff --git a/old.test.ts b/old.test.ts\ndeleted file mode 100644\n--- a/old.test.ts\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-  it(\"a\", () => {})\n"
-    assert test_boundary.judge(*test_boundary.scan_diff(d)) == []
+    assert test_boundary.judge(*test_boundary.scan_diff(d)[:2]) == []
 
 def test_non_test_files_are_ignored():
     d = "diff --git a/src/x.ts b/src/x.ts\n--- a/src/x.ts\n+++ b/src/x.ts\n@@ -1,1 +0,0 @@\n-  it(\"a\", () => {})\n"
     assert test_boundary.scan_diff(d)[0] == {}
 
 def test_each_describe_only_await_forms_count():
-    losses, _ = test_boundary.scan_diff(FIX + "-  it.each([1])(\"a\", (n) => {})\n-  describe(\"b\", () => {})\n-  test.only(\"c\", () => {})\n-  await it(\"d\", async () => {})\n")
+    losses, _, _ = test_boundary.scan_diff(FIX + "-  it.each([1])(\"a\", (n) => {})\n-  describe(\"b\", () => {})\n-  test.only(\"c\", () => {})\n-  await it(\"d\", async () => {})\n")
     assert losses["x.test.ts"].removed == 4
 
 def test_opener_inside_a_string_is_not_counted():
-    losses, _ = test_boundary.scan_diff(FIX + "-  console.log(\"it( is not a block\");\n")
+    losses, _, _ = test_boundary.scan_diff(FIX + "-  console.log(\"it( is not a block\");\n")
     assert losses == {}
 
 def test_quoted_path_with_a_space_is_seen():
     d = 'diff --git "a/x y.test.ts" "b/x y.test.ts"\n--- "a/x y.test.ts"\t2026-01-01\n+++ "b/x y.test.ts"\t2026-01-01\n@@ -1,1 +0,0 @@\n-  it("a", () => {})\n'
-    problems = test_boundary.judge(*test_boundary.scan_diff(d))
+    problems = test_boundary.judge(*test_boundary.scan_diff(d)[:2])
     assert (len(problems) == 1) and ("x y.test.ts" in problems[0])
 
 def test_rename_out_of_test_land_still_shows_the_loss():
     d = 'diff --git a/x.test.ts b/docs.md\nsimilarity index 80%\nrename from x.test.ts\nrename to docs.md\n--- a/x.test.ts\n+++ b/docs.md\n@@ -1,2 +0,0 @@\n-  it("a", () => {})\n-  it("b", () => {})\n'
-    problems = test_boundary.judge(*test_boundary.scan_diff(d))
+    problems = test_boundary.judge(*test_boundary.scan_diff(d)[:2])
     assert (len(problems) == 1) and ("x.test.ts" in problems[0]) and ("net -2" in problems[0])
 
 def test_default_base_falls_back_without_origin_head(tmp_path):
@@ -92,3 +93,31 @@ def test_default_base_prefers_the_symbolic_origin_head(tmp_path):
 
 def test_selftest_command_exits_zero():
     assert test_boundary.main(["--selftest"]) == 0
+
+def test_rename_between_test_paths_is_one_file():
+    # a.test.ts -> b.test.ts with an edited title: one file under its new name.
+    d = 'diff --git a/a.test.ts b/b.test.ts\nsimilarity index 90%\nrename from a.test.ts\nrename to b.test.ts\n--- a/a.test.ts\n+++ b/b.test.ts\n@@ -1,1 +1,1 @@\n-  it("old title", () => {})\n+  it("new title", () => {})\n'
+    assert test_boundary.judge(*test_boundary.scan_diff(d)[:2]) == []
+
+def test_a_release_spelled_in_code_releases_nothing():
+    # A string literal or a test title that happens to carry the marker is code.
+    body = '+  const NOTE = "tests-retired: x.test.ts — retired";\n-  it("a", () => {})\n'
+    assert len(judge(body)) == 1
+    body = '+  describe("tests-retired: x.test.ts — retired", () => {})\n-  it("a", () => {})\n-  it("b", () => {})\n'
+    # (a describe that carries the marker is an opener, not a release; the
+    # net is -1 and nothing releases it)
+    assert len(judge(body)) == 1
+
+def test_combined_diff_is_refused_not_misparsed():
+    d = 'diff --cc x.test.ts\nindex 0..1\n@@@ -1,1 -1,1 +1,0 @@\n-  it("a", () => {})\n'
+    _, _, problems = test_boundary.scan_diff(d)
+    assert any("combined" in p for p in problems)
+
+def test_binary_test_file_is_refused():
+    d = 'diff --git a/x.test.ts b/x.test.ts\nindex 0..1 100644\nBinary files a/x.test.ts and b/x.test.ts differ\n'
+    _, _, problems = test_boundary.scan_diff(d)
+    assert any("binary" in p for p in problems)
+
+def test_a_path_with_a_space_can_be_released():
+    d = 'diff --git "a/x y.test.ts" "b/x y.test.ts"\n--- "a/x y.test.ts"\t2026-01-01\n+++ "b/x y.test.ts"\t2026-01-01\n@@ -1,1 +0,0 @@\n+// tests-retired: x y.test.ts — moved\n-  it("a", () => {})\n'
+    assert test_boundary.judge(*test_boundary.scan_diff(d)[:2]) == []

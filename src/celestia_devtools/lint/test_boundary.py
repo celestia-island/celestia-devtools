@@ -50,7 +50,12 @@ from celestia_devtools.lint.comment_gate import _HUNK_HEADER, is_test_path
 #: A test-block opener at the start of the statement (after indentation and
 #: the optional `await`), in the Vitest/Jest call spellings.
 _OPENER = re.compile(r"^\s*(?:await\s+)?(?:it|test|describe)(?:\.each\b|\.skip\b|\.only\b|\.todo\b|\.concurrent\b|\.fails\b|\.runIf\b|\.skipIf\b)*\s*\(")
-_RETIRED = re.compile(r"tests-retired:\s*(\S+)\s*(?:—|-)\s*(\S.*)")
+#: `tests-retired: <path> — <reason>`; the path runs to the reason separator so a
+#: path with a space can be named. A bare ` - ` is accepted beside the em dash.
+_RETIRED = re.compile(r"tests-retired:\s*(.+?)\s*(?:—|-)\s*(\S.*)")
+
+#: Shapes the gate cannot judge — refused, never passed silent (comment_gate's policy).
+_COMBINED = "this is a combined (merge) diff - the gate reads two-way diffs only and refuses rather than guess at a multi-parent hunk; feed it the two-way diff"
 
 @dataclass
 class file_loss:
@@ -61,8 +66,8 @@ class file_loss:
     def net(self) -> int:
         return self.removed - self.added
 
-def scan_diff(diff: str) -> tuple[dict[str, file_loss], dict[str, str]]:
-    """Walk a unified diff; return ``(per-test-file loss, retired path → reason)``.
+def scan_diff(diff: str) -> tuple[dict[str, file_loss], dict[str, str], list[str]]:
+    """Walk a unified diff; return ``(per-test-file loss, retired path -> reason, refusals)``.
 
     The diff is cut into file sections by :func:`comment_gate.split_diff_sections`
     — the one hardened splitter (quoted and mnemonic paths, GNU `diff -ruN`
@@ -70,19 +75,33 @@ def scan_diff(diff: str) -> tuple[dict[str, file_loss], dict[str, str]]:
     :func:`comment_gate._section_paths`, which folds a `/dev/null` side onto the
     other, so a deletion names its file. A RENAME is judged on both sides: the
     old path counts the `-` lines, the new path the `+` lines, so a test file
-    renamed out of test-land (`x.test.ts` → `docs.md`) still shows its loss.
+    renamed out of test-land (`x.test.ts` -> `docs.md`) still shows its loss; a
+    rename BETWEEN two test paths is one file under its new name (an edited
+    title on a moved test is not a loss).
     Test-file classification is comment_gate's `is_test_path`, so the two gates
-    never disagree about which files are tests.
+    never disagree about which files are tests. A combined (`--cc`) diff and a
+    binary test file are refused rather than judged blind, as comment_gate does.
     """
     losses: dict[str, file_loss] = defaultdict(file_loss)
     retired: dict[str, str] = {}
     deleted: set[str] = set()
+    problems: list[str] = []
+
+    if any(line.startswith(("@@@ ", "diff --cc ", "diff --combined ")) for line in diff.split(chr(10))):
+        problems.append(_COMBINED)
 
     for section in comment_gate.split_diff_sections(diff):
         old, new = comment_gate._section_paths(section)
 
         if new is None:
             continue
+
+        if any(line.startswith(("Binary files ", "GIT binary patch")) for line in section) and is_test_path(new) and ((old is None) or is_test_path(old)):
+            problems.append(f"{new}: a test file changed in a way the diff does not print (binary) - the gate cannot judge it; refusing")
+
+        # A rename between two test paths: both sides are ONE file (its new
+        # name); the `-` openers are the moved blocks, not a loss.
+        renamed_test = (old is not None) and (old != new) and is_test_path(old) and is_test_path(new)
 
         for raw in section[1:]:
             if _HUNK_HEADER.match(raw):
@@ -98,16 +117,17 @@ def scan_diff(diff: str) -> tuple[dict[str, file_loss], dict[str, str]]:
             prefix, body = raw[:1], raw[1:]
 
             # A retirement is a statement the AUTHOR made in this diff, so only
-            # `+` lines grant it. A `-` line is base content: a retracted old
-            # waiver must not release anything.
-            if prefix == "+":
+            # `+` COMMENT lines grant it. A `-` line is base content (a
+            # retracted old waiver releases nothing), and a string literal or a
+            # test title that happens to spell the marker is code, not a release.
+            if (prefix == "+") and (comment_gate.comment_body(body) is not None):
                 for m in _RETIRED.finditer(body):
                     retired[m.group(1)] = m.group(2).strip()
 
             if not _OPENER.match(body):
                 continue
 
-            side = old if prefix == "-" else new
+            side = new if (renamed_test or (prefix == "+")) else old
 
             if (side is None) or not is_test_path(side):
                 continue
@@ -122,11 +142,11 @@ def scan_diff(diff: str) -> tuple[dict[str, file_loss], dict[str, str]]:
     for p in deleted:
         losses.pop(p, None)
 
-    return dict(losses), retired
+    return dict(losses), retired, problems
 
-def judge(losses: dict[str, file_loss], retired: dict[str, str]) -> list[str]:
-    """The refusals: a net loss with no explicit, reasoned retirement of that path."""
-    problems: list[str] = []
+def judge(losses: dict[str, file_loss], retired: dict[str, str], problems: list[str] | None = None) -> list[str]:
+    """The refusals: a net loss with no explicit, reasoned retirement of that path, plus the cannot-judge shapes."""
+    problems = list(problems or [])
 
     for path in sorted(losses):
         fl = losses[path]
@@ -153,8 +173,8 @@ def check(base: str, *, cwd: Path | None = None) -> int:
         print(f"test-boundary: cannot read git diff {base}...HEAD ({exc.stderr.strip()[:200]}) — pass --base <rev>", file = sys.stderr)
         return 2
 
-    losses, retired = scan_diff(diff)
-    problems = judge(losses, retired)
+    losses, retired, problems = scan_diff(diff)
+    problems = judge(losses, retired, problems)
 
     if not problems:
         print(f"test-boundary: clean over {base}...HEAD ({len(losses)} test file(s) with block changes)")
@@ -200,7 +220,8 @@ def _selftest() -> int:
             fails += 1
 
     def j(body: str):
-        return judge(*scan_diff(_FIX + body))
+        losses, retired, problems = scan_diff(_FIX + body)
+        return judge(losses, retired, problems)
 
     # 1) the incident: one it( gone, nothing added → refused
     check("incident shape is refused", bool(j("-  it(\"keeps the gap\", () => {\n   const x = 1;\n-  });\n")))
@@ -216,29 +237,29 @@ def _selftest() -> int:
     check("reasonless waiver ignored", bool(j("+// tests-retired: x.test.ts\n-  it(\"a\", () => {})\n")))
     # 7) exact path: a suffix does not release another file
     d = _FIX + "+// tests-retired: x.test.ts — gone\n-  it(\"a\", () => {})\n" + _FIX.replace("x.test.ts", "y.test.ts") + "-  it(\"b\", () => {})\n"
-    probs = judge(*scan_diff(d))
+    probs = judge(*scan_diff(d)[:2])
     check("suffix does not leak", (len(probs) == 1) and ("y.test.ts" in probs[0]))
     # 8) rename / move: one gone, one added → net 0 → allowed
     check("rename passes", j("-  it(\"a\", () => {})\n+  it(\"a renamed\", () => {})\n") == [])
     # 9) whole-file deletion is not a loss
     d = "diff --git a/old.test.ts b/old.test.ts\ndeleted file mode 100644\n--- a/old.test.ts\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-  it(\"a\", () => {})\n"
-    check("deleted file passes", judge(*scan_diff(d)) == [])
+    check("deleted file passes", judge(*scan_diff(d)[:2]) == [])
     # 10) non-test file with it( lines is ignored
     d = "diff --git a/src/x.ts b/src/x.ts\n--- a/src/x.ts\n+++ b/src/x.ts\n@@ -1,1 +0,0 @@\n-  it(\"a\", () => {})\n"
     check("non-test ignored", scan_diff(d)[0] == {})
     # 11) it.each / describe / test.only / await forms count
-    l, _ = scan_diff(_FIX + "-  it.each([1])(\"a\", (n) => {})\n-  describe(\"b\", () => {})\n-  test.only(\"c\", () => {})\n-  await it(\"d\", async () => {})\n")
+    l, _, _ = scan_diff(_FIX + "-  it.each([1])(\"a\", (n) => {})\n-  describe(\"b\", () => {})\n-  test.only(\"c\", () => {})\n-  await it(\"d\", async () => {})\n")
     check("each/describe/only/await counted", l.get("x.test.ts").removed == 4)
     # 12) a removed console.log whose text contains `it(` is not a block
-    l, _ = scan_diff(_FIX + "-  console.log(\"it( is not a block\");\n")
+    l, _, _ = scan_diff(_FIX + "-  console.log(\"it( is not a block\");\n")
     check("mid-line string ignored", l.get("x.test.ts") is None)
     # 13) quoted path is seen (the hardened splitter)
     d = 'diff --git "a/x y.test.ts" "b/x y.test.ts"\n--- "a/x y.test.ts"\t2026-01-01\n+++ "b/x y.test.ts"\t2026-01-01\n@@ -1,1 +0,0 @@\n-  it("a", () => {})\n'
-    probs = judge(*scan_diff(d))
+    probs = judge(*scan_diff(d)[:2])
     check("quoted path seen", (len(probs) == 1) and ("x y.test.ts" in probs[0]))
     # 14) rename out of test-land still shows the loss
     d = 'diff --git a/x.test.ts b/docs.md\nsimilarity index 80%\nrename from x.test.ts\nrename to docs.md\n--- a/x.test.ts\n+++ b/docs.md\n@@ -1,2 +0,0 @@\n-  it("a", () => {})\n-  it("b", () => {})\n'
-    probs = judge(*scan_diff(d))
+    probs = judge(*scan_diff(d)[:2])
     check("rename-out loss seen", (len(probs) == 1) and ("net -2" in probs[0]))
 
     print(f"test-boundary selftest: {'OK' if not fails else f'{fails} FAILED'}")
@@ -261,7 +282,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"test-boundary: cannot read {args.diff!r} ({exc.strerror})", file = sys.stderr)
             return 2
 
-        problems = judge(*scan_diff(text))
+        losses, retired, problems = scan_diff(text)
+        problems = judge(losses, retired, problems)
 
         for p in problems:
             print(p)
