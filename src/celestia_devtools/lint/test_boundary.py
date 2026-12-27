@@ -123,8 +123,6 @@ def judge(losses: dict[str, file_loss], retired: set[str]) -> list[str]:
         if (path in retired) or any(r.endswith(path) or path.endswith(r) for r in retired):
             continue
 
-        unanchored = fl.net - (fl.anchored_removed if fl.anchored_removed <= fl.net else fl.net)
-
         if fl.anchored_removed >= fl.net:
             continue
 
@@ -197,9 +195,13 @@ def _selftest() -> int:
     l, r = scan_diff(d)
     check("partial anchor refused", bool(judge(l, r)))
     # 8) it.each / test.each / describe forms count
-    d = _FIX + "-  it.each([1])(\"a\", (n) => {})\n-  describe(\"b\", () => {})\n-  test.only(\"c\", () => {})\n"
+    d = _FIX + "-  it.each([1])(\"a\", (n) => {})\n-  describe(\"b\", () => {})\n-  test.only(\"c\", () => {})\n-  await it(\"d\", async () => {})\n"
     l, r = scan_diff(d)
-    check("each/describe/only counted", l.get("x.test.ts").removed == 3)
+    check("each/describe/only/await counted", l.get("x.test.ts").removed == 4)
+    # 9) a removed console.log whose text contains `it(` is not a block
+    d = _FIX + "-  console.log(\"it( is not a block\");\n"
+    l, r = scan_diff(d)
+    check("mid-line string ignored", l.get("x.test.ts") is None)
 
     print(f"test-boundary selftest: {'OK' if not fails else f'{fails} FAILED'}")
     return 0 if not fails else 1
