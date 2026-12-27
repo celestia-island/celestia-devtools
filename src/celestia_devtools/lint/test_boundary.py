@@ -11,19 +11,19 @@ nothing counted the REMOVED test blocks.
 *What this gate judges* — a two-way diff (`git diff <base>...HEAD` or a file):
 
 - For every test file, the number of test-block openers (`it(`, `test(`,
-  `describe(`, and the `it.each`/`test.each`/`describe.each` forms) on `-`
+  `describe(`, with their `.each/.skip/.only/.todo/.concurrent/.fails/.runIf/.skipIf` modifiers, after an optional `await`) on `-`
   lines minus on `+` lines. A NET LOSS means a test block disappeared.
 - A net loss is allowed only when the SAME diff carries the retirement
-  explicitly: a `-` line with a `MUT:`/`mutate:` anchor (the pin was retired
-  with its id), OR a `+` line with `tests-retired:` naming the file, OR the
+  explicitly: a `-` opener line with a `MUT:`/`mutate:` anchor (the pin was retired
+  with its id), OR any `+`/`-` line with `tests-retired:` naming the file, OR the
   file itself deleted wholesale (`deleted file mode`). Anything else is the
   regex-ate-my-neighbour shape and is refused.
 
 *What it deliberately does NOT judge:* renames that keep the count (a moved
 `it(` is a `-` and a `+` of the same opener), added tests, and non-test files.
 
-*Release:* `tests-retired: <path> — <reason>` on a `+` line (a comment in the
-test file, or any committed text in the diff) covers that path. The merge
+*Release:* `tests-retired: <path> — <reason>` on a `+` or `-` line (a comment in the
+test file; context lines are not scanned) covers that path. The merge
 chain may also carry it in the PR body.
 
 Exit 0 clean, 1 refusal, 2 usage. `--selftest` runs the fixtures below.
@@ -37,9 +37,12 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Sequence
+from celestia_devtools.lint import comment_gate
+from celestia_devtools.lint.comment_gate import _HUNK_HEADER
 
 #: A test-block opener at the start of the statement (after indentation and
-#: the optional `await`/`*`), in the Vitest/Jest/Playwright spellings.
+#: the optional `await`), in the Vitest/Jest/Playwright call spellings (not the
+#: tagged-template `it.each``…`` form, which no incident has taken).
 _OPENER = re.compile(r"^\s*(?:await\s+)?(?:it|test|describe)(?:\.each\b|\.skip\b|\.only\b|\.todo\b|\.concurrent\b|\.fails\b|\.runIf\b|\.skipIf\b)*\s*\(")
 _TEST_PATH = re.compile(r"(\.(test|spec)\.[cm]?[jt]sx?$|/__tests__/|/tests?/[^/]+\.(test|spec)\.)")
 _ANCHOR = re.compile(r"(?:MUT|MUTATE):\s*[A-Za-z0-9._-]{1,64}", re.IGNORECASE)
@@ -61,41 +64,56 @@ def _is_test_path(path: str) -> bool:
     return bool(_TEST_PATH.search(path))
 
 def scan_diff(diff: str) -> tuple[dict[str, file_loss], set[str]]:
-    """Walk a unified diff; return ``(per-test-file loss, retired paths)``."""
+    """Walk a unified diff; return ``(per-test-file loss, retired paths)``.
+
+    The diff is cut into file sections by :func:`comment_gate.split_diff_sections`
+    — the one hardened splitter (quoted and mnemonic paths, GNU `diff -ruN`
+    labels, a `diff --git` quoted in a commit message, CRLF). Paths come from
+    :func:`comment_gate._section_paths`, which folds a `/dev/null` side onto the
+    other, so a deletion names its file. A RENAME is judged on both sides: the
+    old path counts the `-` lines, the new path the `+` lines, so a test file
+    renamed out of test-land (`x.test.ts` → `docs.md`) still shows its loss.
+    """
     losses: dict[str, file_loss] = defaultdict(lambda: file_loss(""))
     retired: set[str] = set()
-    path: str | None = None
     deleted: set[str] = set()
 
-    for raw in diff.split("\n"):
-        if raw.startswith("diff --git "):
-            m = re.match(r"diff --git a/(.*?) b/(.*?)$", raw)
-            path = m.group(2) if m else None
+    for section in comment_gate.split_diff_sections(diff):
+        old, new = comment_gate._section_paths(section)
+
+        if new is None:
             continue
 
-        if path is None:
-            continue
+        for raw in section[1:]:
+            if _HUNK_HEADER.match(raw):
+                continue
 
-        if raw.startswith("deleted file mode "):
-            deleted.add(path)
-            continue
+            if raw.startswith("deleted file mode") or raw.startswith("new file mode") or raw.startswith("index ") or raw.startswith("similarity") or raw.startswith("rename ") or raw.startswith("copy ") or raw.startswith("--- ") or raw.startswith("+++ ") or raw.startswith("Binary files") or raw.startswith("old mode") or raw.startswith("new mode") or raw.startswith("GIT binary patch"):
+                if raw.startswith("deleted file mode"):
+                    deleted.add(new)
 
-        if raw.startswith("new file mode") or raw.startswith("@@") or raw.startswith("index ") or raw.startswith("---") or raw.startswith("+++") or raw.startswith("similarity") or raw.startswith("rename "):
-            continue
+                continue
 
-        prefix, body = raw[:1], raw[1:]
+            prefix, body = raw[:1], raw[1:]
 
-        if prefix not in ("+", "-"):
-            continue
+            if prefix not in ("+", "-"):
+                continue
 
-        for m in _RETIRED.finditer(body):
-            retired.add(m.group(1))
+            for m in _RETIRED.finditer(body):
+                retired.add(m.group(1))
 
-        if not _is_test_path(path):
-            continue
+            is_opener = _OPENER.match(body) is not None
 
-        if _OPENER.match(body):
-            fl = losses[path]
+            if not is_opener:
+                continue
+
+            # `-` lines belong to the old path, `+` lines to the new one.
+            side = old if prefix == "-" else new
+
+            if (side is None) or not _is_test_path(side):
+                continue
+
+            fl = losses[side]
 
             if prefix == "-":
                 fl.removed += 1

@@ -54,3 +54,26 @@ def test_opener_inside_a_string_is_not_counted():
 
 def test_selftest_command_exits_zero():
     assert test_boundary.main(["--selftest"]) == 0
+
+def test_quoted_path_with_a_space_is_seen():
+    # comment_gate's splitter unquotes `"a/x y.test.ts"`; a naive regex does not.
+    d = 'diff --git "a/x y.test.ts" "b/x y.test.ts"\n--- "a/x y.test.ts"\t2026-01-01\n+++ "b/x y.test.ts"\t2026-01-01\n@@ -1,1 +0,0 @@\n-  it("a", () => {})\n'
+    problems = test_boundary.judge(*test_boundary.scan_diff(d))
+    assert (len(problems) == 1) and ("x y.test.ts" in problems[0])
+
+def test_rename_out_of_test_land_still_shows_the_loss():
+    # x.test.ts → docs.md losing its blocks: the old side counts the `-` lines.
+    d = 'diff --git a/x.test.ts b/docs.md\nsimilarity index 80%\nrename from x.test.ts\nrename to docs.md\n--- a/x.test.ts\n+++ b/docs.md\n@@ -1,2 +0,0 @@\n-  it("a", () => {})\n-  it("b", () => {})\n'
+    problems = test_boundary.judge(*test_boundary.scan_diff(d))
+    assert (len(problems) == 1) and ("x.test.ts" in problems[0]) and ("net -2" in problems[0])
+
+def test_a_retired_marker_on_a_minus_line_also_releases():
+    # The code scans `+` AND `-` lines for the marker (fail-safe: the author
+    # may have replaced a block with its retirement note).
+    body = "-// tests-retired: x.test.ts — gone\n-  it(\"a\", () => {})\n"
+    assert judge(body) == []
+
+def test_context_lines_do_not_release():
+    # A `tests-retired:` that is only CONTEXT (a space prefix) is not read.
+    d = FIX + " // tests-retired: x.test.ts — only context\n-  it(\"a\", () => {})\n"
+    assert len(test_boundary.judge(*test_boundary.scan_diff(d))) == 1
