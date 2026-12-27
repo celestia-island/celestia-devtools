@@ -180,6 +180,8 @@ def test_semver_toolchain_pin_and_drop_steps_run_rustup_override_as_written():
     # the workspace -- never the cwd the step happens to start in -- must
     # carry the validated input, must stop the step when rustup fails, and
     # the drop step must unset the same path.
+    # MUT: M-PIN-PATH -- `--path "$PWD"` instead of the workspace reds this;
+    # MUT: M-DROP-PATH -- `unset "$PWD"` reds this (both rows in the PR body).
     text = (WORKFLOWS / "semver-checks.yml").read_text(encoding = "utf-8")
     document = yaml.safe_load(text)
     steps = document["jobs"]["semver"]["steps"]
