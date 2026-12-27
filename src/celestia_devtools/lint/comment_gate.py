@@ -77,6 +77,7 @@ import os
 import re
 import subprocess
 import sys
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Iterator, Mapping, Sequence
@@ -144,10 +145,22 @@ DIRECTIVE = re.compile(r"comment-gate-ok:[ \t]*(?P<reason>.*)$", re.IGNORECASE)
 #: without a word; the substring match before it exempted any line that merely
 #: mentioned the notation — mut lane).
 RELEASE_RECORD = re.compile(r"tests-retired:\s*(?P<path>\S.*?)\s*(?:—|\s-\s)\s*(?P<reason>\S.*)", re.IGNORECASE)
-#: The comment openers :func:`comment_body` accepts, mirrored exactly (a string
-#: prefix before `"""` and not before `'''`, as there). `test_release_openers`
-#: (`tests/test_pr_gate.py`) pins the two sets together.
+#: The comment openers :func:`comment_body` accepts, as a SUBSET of them (a
+#: string prefix before `"""` and not before `'''`, as there): every opener it
+#: knows is accepted when the declaration follows directly; one it does not know
+#: is still a comment and is judged as prose. `test_release_openers`
+#: (`tests/test_pr_gate.py`) pins the first half.
 _RELEASE_OPENER = re.compile(r"^\s*(?://|/\*\*?|\*/|\*|#(?!\[)|--|;|<!--|[rRuUbBfF]{0,2}\"\"\"|''')\s*", re.IGNORECASE)
+#: Code-point classes that cannot stand in a file name a reader can see: format
+#: controls (Cf — the zero-width family, the soft hyphen), combining marks
+#: (Mn/Me) and controls (Cc). `\S` only rules out whitespace, so a path made of
+#: U+200B was a record (adv lane, third delta). Judged by class, never by a list
+#: of code points — a list always has a next entry.
+_UNNAMEABLE = frozenset({"Cf", "Mn", "Me", "Cc"})
+
+def _names_a_file(path: str) -> bool:
+    """True when ``path`` carries at least one character a reader can see."""
+    return any(((not ch.isspace()) and (unicodedata.category(ch) not in _UNNAMEABLE)) for ch in path)
 
 def release_records(text: str) -> list[tuple[str, str]]:
     """Every ``(path, reason)`` the comment ``text`` declares — else ``[]``.
@@ -157,7 +170,9 @@ def release_records(text: str) -> list[tuple[str, str]]:
     Three shapes are prose, not a release, and the comment gate judges them as
     such: a line that merely mentions the notation, a line with no comment
     opener at all (a Python docstring continuation — the marker is REQUIRED),
-    and a line that starts with the marker but names no path or no reason.
+    and a line that starts with the marker but names no path or no reason — a
+    path has to carry a visible character (:func:`_names_a_file`), so a path
+    made of zero-width marks is not a path.
     The exemption here and the release in the sibling gate are the SAME match
     (:data:`RELEASE_RECORD`), so the two sets cannot drift apart.
     """
@@ -175,7 +190,13 @@ def release_records(text: str) -> list[tuple[str, str]]:
     if RELEASE_RECORD.match(rest) is None:
         return []
 
-    return [(found.group("path"), found.group("reason").strip()) for found in RELEASE_RECORD.finditer(rest)]
+    records = [(found.group("path"), found.group("reason").strip()) for found in RELEASE_RECORD.finditer(rest)]
+
+    for path, _reason in records:
+        if not _names_a_file(path):
+            return []
+
+    return records
 
 def is_release_line(text: str) -> bool:
     """True when ``text`` is the sibling gate's release line — ONE definition.

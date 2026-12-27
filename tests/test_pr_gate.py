@@ -4289,7 +4289,7 @@ class test_test_boundary_gate_on_the_merge_chain:
             # marker with no path or separator, and an ASCII ` -- ` where the
             # dash belongs (adv lane: the last two were exempted and honoured
             # by nobody — both gates silent).
-            prose_shapes = (f"{opener} measured: this pin catches the reload; tests-retired: is the notation, not an anchor", f"{opener} see tests-retired: packages/vue/src/useHighlight.test.ts \u2014 the gap pin moved", f"{opener} tests-retired: the guard catches the reload only when the cache is cold", f"{opener} tests-retired: packages/vue/src/useHighlight.test.ts -- the gap pin moved", f"{opener} tests-retired:", f"{opener} tests-retired: \u2014 the guard catches the reload", f"{opener} tests-retired:\t\u2014 the guard catches the reload")
+            prose_shapes = (f"{opener} measured: this pin catches the reload; tests-retired: is the notation, not an anchor", f"{opener} see tests-retired: packages/vue/src/useHighlight.test.ts \u2014 the gap pin moved", f"{opener} tests-retired: the guard catches the reload only when the cache is cold", f"{opener} tests-retired: packages/vue/src/useHighlight.test.ts -- the gap pin moved", f"{opener} tests-retired:", f"{opener} tests-retired: \u2014 the guard catches the reload", f"{opener} tests-retired:\t\u2014 the guard catches the reload", f"{opener} tests-retired: \u200b\u2014 the guard catches the reload", f"{opener} tests-retired: \u00ad \u2014 the guard catches the reload")
 
             for prose in prose_shapes:
                 assert comment_gate.comment_body(prose) is not None, prose
@@ -4303,6 +4303,16 @@ class test_test_boundary_gate_on_the_merge_chain:
         bare = "tests-retired: packages/vue/src/useHighlight.test.ts \u2014 the gap pin moved (#3400)"
         assert comment_gate.comment_body(bare) is None
         assert not comment_gate.is_release_line(bare)
+
+        # The path has to NAME something a reader can see: judged by code-point
+        # class, so the whole zero-width family is out at once, while a real
+        # name that merely carries a mark (a decomposed accent, an emoji ZWJ)
+        # still names a file.
+        for invisible in ("\u200b", "\u00ad", "\u0300", "\u2060"):
+            assert not comment_gate._names_a_file(invisible), repr(invisible)
+
+        for named in ("a\u200b", "e\u0301", "\U0001f469\u200d\U0001f4bb.test.ts", "x"):
+            assert comment_gate._names_a_file(named), repr(named)
 
     def test_a_comment_that_only_mentions_the_notation_is_still_judged(self, capsys):
         # The release exemption is for the declaration, not for the words: a
@@ -4321,7 +4331,7 @@ class test_test_boundary_gate_on_the_merge_chain:
         # be the whole path — adv lane, second delta). Exempted from the claim
         # scan before the record was shared, and honoured by nobody, such lines
         # passed both gates without a word.
-        for line in ("// tests-retired: the guard catches the reload only when the cache is cold", "// tests-retired: \u2014 the guard catches the reload only when the cache is cold", "// tests-retired:\t\u2014 the guard catches the reload only when the cache is cold"):
+        for line in ("// tests-retired: the guard catches the reload only when the cache is cold", "// tests-retired: \u2014 the guard catches the reload only when the cache is cold", "// tests-retired:\t\u2014 the guard catches the reload only when the cache is cold", "// tests-retired: \u200b\u2014 the guard catches the reload only when the cache is cold", "// tests-retired: \u00ad \u2014 the guard catches the reload only when the cache is cold"):
             capsys.readouterr()
             d = "diff --git a/packages/vue/src/useHighlight.test.ts b/packages/vue/src/useHighlight.test.ts\n--- a/packages/vue/src/useHighlight.test.ts\n+++ b/packages/vue/src/useHighlight.test.ts\n@@ -1,2 +1,3 @@\n describe(\"gap\", () => {\n+" + line + "\n })\n"
             assert self._gate_diff(d) == 1, line
