@@ -57,6 +57,11 @@ on:
         required: false
         type: number
         default: 60
+      only-crates:
+        description: "Comma-separated crate names to diff; empty = every publishable member. A caller whose cold run outlives the hosted runner's cut-off (plana: ~47 minutes on ubuntu-latest) calls this workflow once per crate so each job stays under it and saves its cache."
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -85,6 +90,7 @@ jobs:
       - name: API-diff every publishable crate against its crates.io baseline
         env:
           FEATURE_FLAGS_JSON: ${{ inputs.feature-flags }}
+          ONLY_CRATES: ${{ inputs.only-crates }}
         run: |
           set -euo pipefail
 
@@ -179,6 +185,15 @@ jobs:
           internal_skipped=()
           checked=0
           failed=0
+          declare -A NAMED=()
+          if [ -n "${ONLY_CRATES:-}" ]; then
+            IFS=',' read -r -a _names <<<"$ONLY_CRATES"
+            for _n in "${_names[@]}"; do
+              _n="${_n//[[:space:]]/}"
+              [ -z "$_n" ] && continue
+              NAMED["$_n"]=0
+            done
+          fi
 
           for manifest in Cargo.toml packages/*/Cargo.toml crates/*/Cargo.toml; do
             # Three layouts live in the org: single-crate repos keep their
@@ -196,6 +211,16 @@ jobs:
               }' "$manifest")
             if [ -z "$crate" ]; then
               continue
+            fi
+            # `only-crates` narrows the loop to the named members; anything not
+            # named is reported as skipped so a typo cannot pass silently.
+            if [ "${#NAMED[@]}" -gt 0 ]; then
+              if [ -n "${NAMED[$crate]+x}" ]; then
+                NAMED["$crate"]=1
+              else
+                echo "semver gate: $crate not in only-crates — skipped"
+                continue
+              fi
             fi
             if ! manifest_publishable "$manifest"; then
               internal_skipped+=("$crate")
@@ -230,4 +255,17 @@ jobs:
             echo "publish=false members (out of gate scope): ${internal_skipped[*]}"
           fi
           echo "checked=$checked failed=$failed"
+          # Every name in `only-crates` must match a member it was diffed for —
+          # a typo in ONE of several names would otherwise skip that crate's gate
+          # silently while the job still exits 0. Refuse per name.
+          if [ "${#NAMED[@]}" -gt 0 ]; then
+            _miss=()
+            for _n in "${!NAMED[@]}"; do
+              [ "${NAMED[$_n]}" = 1 ] || _miss+=("$_n")
+            done
+            if [ "${#_miss[@]}" -gt 0 ]; then
+              echo "::error::semver gate: only-crates names matched no diffed member: ${_miss[*]}"
+              exit 1
+            fi
+          fi
           [ "$failed" -eq 0 ]
