@@ -32,6 +32,16 @@ name: Semver API diff
 #     toolchain: 1.100.1   # pin the rustc that owns the warm cache (see the
 #                         # `toolchain` input below); omitted = stable
 #
+# `toolchain` is applied twice on purpose. dtolnay/rust-toolchain installs it
+# and runs `rustup default` — but a rust-toolchain.toml in the caller's repo
+# outranks the default, and rustup resolves by the process cwd, not by the
+# manifest path. So the workflow also sets a rustup directory override on the
+# checkout. cargo-semver-checks inherits it: it runs a plain `cargo doc` from
+# this directory with RUSTC_BOOTSTRAP=1 (never `+nightly`), so the input wins
+# over the caller's own toolchain file and is the rustdoc the gate indexes.
+# `RUSTUP_TOOLCHAIN` would win too, but rust-cache hashes every RUST* variable
+# into its key, so it is deliberately not used.
+#
 # All inputs optional; defaults fit the org self-hosted lane. Pin the ref
 # (H14 determinism): a caller that names an exact ref gets judged by the
 # exact CLI/workflow it anchored to.
@@ -65,7 +75,7 @@ on:
         type: string
         default: ""
       toolchain:
-        description: "Rust toolchain for dtolnay/rust-toolchain: stable, beta, nightly, nightly-YYYY-MM-DD or an exact X.Y.Z. Pins the rustc version so rust-cache's environment hash keeps matching the warm cache: a rustc upgrade changes the restore key, and a cold run has to finish before there is a cache to save. Omitted = the floating stable channel."
+        description: "Rust toolchain for dtolnay/rust-toolchain: stable, beta, nightly, nightly-YYYY-MM-DD or an exact X.Y.Z. Installed, made the default, then pinned onto the checkout with a rustup directory override, so it outranks the caller's rust-toolchain.toml and is the rustc/cargo/rustdoc that cargo-semver-checks inherits — its rustdoc JSON is what the gate indexes, and a channel bump can change it under the gate. rust-cache's environment hash follows the installed toolchains too: a rustc bump changes the key, and a cold run has to finish before there is a cache to save. Omitted = stable."
         required: false
         type: string
         default: stable
@@ -102,6 +112,19 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ inputs.toolchain }}
+      - name: Pin the toolchain inside the checkout
+        env:
+          SEMVER_TOOLCHAIN: ${{ inputs.toolchain }}
+        run: |
+          set -euo pipefail
+          # A rust-toolchain.toml in the caller's checkout outranks the
+          # `rustup default` the previous step ran, and rustup picks the
+          # toolchain by the process cwd, not by the manifest path. A
+          # directory override outranks the file; cargo-semver-checks runs a
+          # plain `cargo doc` from this directory (RUSTC_BOOTSTRAP=1, no
+          # `+toolchain`, no RUSTUP_TOOLCHAIN), so it inherits the pin.
+          rustup override set --path "$GITHUB_WORKSPACE" "$SEMVER_TOOLCHAIN"
+          cd "$GITHUB_WORKSPACE" && rustc --version && cargo --version && rustdoc --version
       - uses: Swatinem/rust-cache@v2
         with:
           prefix-key: ${{ inputs.cache-prefix }}
@@ -296,3 +319,10 @@ jobs:
             fi
           fi
           [ "$failed" -eq 0 ]
+      # The override lives in the runner's rustup settings, not in this job:
+      # harmless on an ephemeral hosted runner, sticky on the self-hosted lane
+      # (every later job in the same checkout path would silently get this
+      # toolchain). Unset it whatever way the job ends.
+      - name: Drop the checkout's toolchain override
+        if: always()
+        run: rustup override unset --path "$GITHUB_WORKSPACE"

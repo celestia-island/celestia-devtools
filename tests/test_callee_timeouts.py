@@ -10,6 +10,8 @@ from __future__ import annotations
 from pathlib import Path
 import re
 import subprocess
+import pathlib
+import tempfile
 import yaml
 
 WORKFLOWS = Path(__file__).resolve().parent.parent / ".github" / "workflows"
@@ -91,10 +93,34 @@ def test_semver_callee_pins_its_toolchain_through_a_validated_input():
     assert installs[0]["with"]["toolchain"] == "${{ inputs.toolchain }}", filename
     assert all("${{ inputs.toolchain" not in step.get("run", "") for step in steps), filename
 
-    guards = [step for step in steps if "SEMVER_TOOLCHAIN" in step.get("env", {})]
+    guards = [step for step in steps if step.get("name") == "Validate the toolchain input"]
     assert len(guards) == 1, filename
     assert guards[0]["env"]["SEMVER_TOOLCHAIN"] == "${{ inputs.toolchain }}", filename
     assert steps.index(guards[0]) < steps.index(installs[0]), filename
+
+    # `rustup default` loses to a rust-toolchain.toml in the checkout, so the
+    # pin is re-applied as a directory override after the install and before
+    # the cache step reads the environment. RUSTUP_TOOLCHAIN is refused by the
+    # test because rust-cache hashes every RUST* variable into its key.
+    # MUT: M-PIN-STEP -- deleting the step reds this; M-PIN-ENV -- moving the
+    # value into the script text reds the `run:` scan; M-PIN-ORDER -- moving
+    # it after rust-cache reds the ordering.
+    pins = [step for step in steps if step.get("name") == "Pin the toolchain inside the checkout"]
+    assert len(pins) == 1, filename
+    assert pins[0]["env"]["SEMVER_TOOLCHAIN"] == "${{ inputs.toolchain }}", filename
+    assert 'rustup override set --path "$GITHUB_WORKSPACE" "$SEMVER_TOOLCHAIN"' in pins[0]["run"], filename
+    # ... and nothing exports it to the job (no RUST* env key, no GITHUB_ENV).
+    assert all(not any(str(key).startswith("RUST") for key in step.get("env", {})) for step in steps), filename
+    assert all("GITHUB_ENV" not in step.get("run", "") for step in steps), filename
+    caches = [step for step in steps if step.get("uses") == "Swatinem/rust-cache@v2"]
+    assert len(caches) == 1, filename
+    assert steps.index(installs[0]) < steps.index(pins[0]) < steps.index(caches[0]), filename
+    # The override outlives the job on a persistent runner; it is dropped on
+    # every exit path, after the diff step.
+    drops = [step for step in steps if step.get("name") == "Drop the checkout's toolchain override"]
+    assert (len(drops) == 1) and (steps[-1] is drops[0]), filename
+    assert drops[0]["if"] == "always()", filename
+    assert 'rustup override unset --path "$GITHUB_WORKSPACE"' in drops[0]["run"], filename
 
     # The whitelist is the one in the file, run by the shell that will run it.
     declared = re.search(r"^\s*re='(.+)'\s*$", text, re.MULTILINE)
@@ -127,3 +153,59 @@ def test_semver_toolchain_whitelist_step_fails_closed_as_written():
     forged = run("1.100.1\n::warning::forged")
     assert forged.returncode == 1
     assert (forged.stdout.count("\n") == 1) and forged.stdout.startswith("::error::semver gate: toolchain '1.100.1::warning::forged'")
+
+def _stub_toolchain(tmp, recorder, rustup_body):
+    # No Rust on the host that runs this suite: rustup / rustc / cargo / rustdoc
+    # are shell stubs, and the rustup one records its argv.
+    binaries = tmp / "bin"
+    binaries.mkdir(exist_ok = True)
+
+    def write(name, body):
+        path = binaries / name
+        path.write_text("#!/bin/sh\n" + body, encoding = "utf-8")
+        path.chmod(0o755)
+
+    write("rustup", f'printf "%s\\n" "$@" >> {recorder}\n{rustup_body}')
+
+    for name in ("rustc", "cargo", "rustdoc"):
+        write(name, f'echo "{name} 1.100.1 (stub)"\n')
+
+    return binaries
+
+def test_semver_toolchain_pin_and_drop_steps_run_rustup_override_as_written():
+    # The wiring above is text; this runs the two steps' own scripts against
+    # stub binaries (the suite's host has no Rust). The override must target
+    # the workspace -- never the cwd the step happens to start in -- must
+    # carry the validated input, must stop the step when rustup fails, and
+    # the drop step must unset the same path.
+    text = (WORKFLOWS / "semver-checks.yml").read_text(encoding = "utf-8")
+    document = yaml.safe_load(text)
+    steps = document["jobs"]["semver"]["steps"]
+    pin = next(step for step in steps if step.get("name") == "Pin the toolchain inside the checkout")
+    drop = next(step for step in steps if step.get("name") == "Drop the checkout's toolchain override")
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix = "semver-pin-"))
+    workspace = tmp / "checkout"
+    (workspace / "packages" / "deep").mkdir(parents = True)
+    recorder = tmp / "rustup-argv"
+    binaries = _stub_toolchain(tmp, recorder, 'echo "stub rustup $2"\n')
+    env = {"PATH": f"{binaries}:/usr/bin:/bin", "GITHUB_WORKSPACE": str(workspace), "SEMVER_TOOLCHAIN": "1.100.1", "HOME": str(tmp)}
+
+    # Launched from a subdirectory, as a `run:` step nested under the
+    # checkout would be: the override path must still be the workspace.
+    pinned = subprocess.run(["/bin/bash", "-c", pin["run"]], env = env, cwd = workspace / "packages" / "deep", capture_output = True, text = True)
+    assert pinned.returncode == 0, pinned.stderr
+    assert pinned.stdout.endswith("rustdoc 1.100.1 (stub)\n"), pinned.stdout
+    assert recorder.read_text(encoding = "utf-8").splitlines() == ["override", "set", "--path", str(workspace), "1.100.1"]
+    assert 'rustup override set --path "$GITHUB_WORKSPACE"' in pin["run"]
+
+    recorder.unlink()
+    dropped = subprocess.run(["/bin/bash", "-c", drop["run"]], env = env, capture_output = True, text = True)
+    assert dropped.returncode == 0, dropped.stderr
+    assert recorder.read_text(encoding = "utf-8").splitlines() == ["override", "unset", "--path", str(workspace)]
+
+    # Fail closed: a rustup that cannot set the override fails the step before
+    # the version lines print.
+    recorder.unlink()
+    _stub_toolchain(tmp, recorder, 'echo "stub rustup failure" >&2\nexit 3\n')
+    failed = subprocess.run(["/bin/bash", "-c", pin["run"]], env = env, capture_output = True, text = True)
+    assert (failed.returncode == 3) and (failed.stdout == ""), failed
