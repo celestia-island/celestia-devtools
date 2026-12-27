@@ -1778,17 +1778,26 @@ def test_boundary_problems(repo: str, pr: int, head: str, *, branch: str = "", r
     if _DIFF_TRUNCATED_RE.search(diff_text):
         return [f"{TEST_BOUNDARY_CATEGORY}: GitHub truncated the PR diff for a large PR — refusing to count blocks in a diff the API cut short; split the PR"]
 
-    if not any(comment_gate.is_test_path(path) for path in _diff_paths(diff_text)):
+    # BOTH sides of every path: the scanner counts `-` openers on the OLD path,
+    # so a test file renamed OUT of test-land (x.test.ts -> docs.md) losing its
+    # blocks is refused by the scanner while a new-side-only pre-test printed
+    # the loud skip and PASSED the merge (adv lane: a silent bypass).
+    touched = [side for old, new in comment_gate.iter_diff_files(diff_text) for side in (old, new) if side]
+
+    if not any(comment_gate.is_test_path(path) for path in touched):
         print(f"⏭️  {TEST_BOUNDARY_CATEGORY}: no test-file changes in #{pr} — nothing to count")
         return []
 
     losses, retired, cannot_judge = test_boundary.scan_diff(diff_text)
     problems = test_boundary.judge(losses, retired, cannot_judge)
 
+    # `judge()` prints each release it honours; this adds only what it cannot
+    # know: a note that names NO loss is stale, and staying silent about it made
+    # an unbacked `tests-retired:` line a cheaper anchor-free hatch than
+    # `comment-gate-ok:` — any claim could ride there unmentioned (adv lane).
     for path, reason in sorted(retired.items()):
-        if path in losses:
-            print(f"🔓 {TEST_BOUNDARY_CATEGORY}: released {path} — {reason}")
-
+        if (path not in losses) or (losses[path].net <= 0):
+            print(f"⚠️  {TEST_BOUNDARY_CATEGORY}: unused release for {path} — no test-block loss in this diff ({reason})")
     return [f"{TEST_BOUNDARY_CATEGORY}: {problem.removeprefix(TEST_BOUNDARY_CATEGORY + ': ')}" for problem in problems]
 
 def _needs_file_text(path: str) -> bool:

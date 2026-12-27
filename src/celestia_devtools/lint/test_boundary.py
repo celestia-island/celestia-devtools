@@ -128,7 +128,10 @@ def scan_diff(diff: str) -> tuple[dict[str, file_loss], dict[str, str], list[str
             # `+` COMMENT lines grant it. A `-` line is base content (a
             # retracted old waiver releases nothing), and a string literal or a
             # test title that happens to spell the marker is code, not a release.
-            if (prefix == "+") and (comment_gate.comment_body(body) is not None):
+            # ONE release predicate, shared with comment_gate: it requires the
+            # comment marker, so the two gates exempt exactly the same lines
+            # (adv lane: `--` / `;` / `<!--` were honoured here and not there).
+            if (prefix == "+") and comment_gate.is_release_line(body):
                 for m in _RETIRED.finditer(body):
                     retired[m.group(1)] = m.group(2).strip()
 

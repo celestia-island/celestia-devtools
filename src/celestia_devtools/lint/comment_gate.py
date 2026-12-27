@@ -129,7 +129,22 @@ DIRECTIVE = re.compile(r"comment-gate-ok:[ \t]*(?P<reason>.*)$", re.IGNORECASE)
 #: counting it made a retirement-only diff trip the zero-hit self-check and
 #: refuse the very line the other gate asks the author to write (found while
 #: wiring test-boundary into the merge chain). MUT:tests-retired-is-not-prose.
-TESTS_RETIRED = re.compile(r"^[ \t]*(?://|#|/\*|\*)?[ \t]*tests-retired:", re.IGNORECASE)
+TESTS_RETIRED = re.compile(r"tests-retired:", re.IGNORECASE)
+
+
+def is_release_line(text: str) -> bool:
+    """True when ``text`` is the sibling gate's release line — ONE definition.
+
+    A release is a `tests-retired: <path> — <reason>` line that is a COMMENT (or
+    a doc line, the marker set :func:`comment_body` accepts). The marker is
+    REQUIRED: a bare `tests-retired:` inside a Python docstring is prose the
+    comment gate must still judge (adv lane — an optional marker turned it into
+    a suppression channel the sibling does not even honour). Both gates call
+    THIS predicate, so the set of lines exempted here is exactly the set the
+    scanner honours there: `--`, `;` and `<!--` used to be honoured by one and
+    not the other, which left the seam this function closes.
+    """
+    return (comment_body(text) is not None) and bool(TESTS_RETIRED.search(text))
 
 #: A mutation-table row. TWO shapes, both mechanical enough that a statement
 #: writer cannot satisfy them by accident, which is the whole point — a plain
@@ -798,16 +813,6 @@ def scan_diff(diff: str, contents: Mapping[str, Sequence[str]] | None = None) ->
                 if current_path and is_test_path(current_path):
                     content = _content(body)
 
-                    if TESTS_RETIRED.match(content):
-                        # The sibling gate's release line: a record, not prose.
-                        # The LINE stays (the window arithmetic must still see
-                        # every line of the hunk); only its TEXT is blanked,
-                        # so no classifier reads a claim into it.
-                        shown_lines.setdefault(current_path, {})[cursor] = ""
-                        add(cursor, "")
-                        cursor += 1
-                        continue
-
                     shown_lines.setdefault(current_path, {})[cursor] = content
                     # Classification is deferred: whether this line is prose depends
                     # on the file's docstring state, which needs lines this hunk may
@@ -875,6 +880,12 @@ def scan_diff(diff: str, contents: Mapping[str, Sequence[str]] | None = None) ->
 
         continuation = comment_body(DOC_CONTINUATION + content)
 
+        # A release line is a record, not a claim candidate: it is neither
+        # scanned nor counted (the recount skips it by the same predicate, so
+        # the two roads cannot disagree about it).
+        if is_release_line(content):
+            continue
+
         if (comment_body(content) is not None) or (marked and (continuation is not None)):
             # Count each LINE once: an extended header can repeat one.
             seen = scanned_numbers.setdefault(path, set())
@@ -886,8 +897,15 @@ def scan_diff(diff: str, contents: Mapping[str, Sequence[str]] | None = None) ->
     for path, file_sections in per_file:
         for section_lines in file_sections:
             for block in _split_on_spacers(section_lines):
-                numbers = [number for number, _ in block]
-                texts = [text for _, text in block]
+                # The sibling gate's release line is a RECORD, not prose: it is
+                # excluded from the classification (so no claim is read into it)
+                # but its TEXT stays in `shown_lines` — the docstring state walk
+                # reads that map, and blanking it there made the two roads
+                # disagree about the very line they ask the author to write
+                # (adv lane: the odd `\"\"\"` fixture refused the release).
+                kept = [(number, text) for number, text in block if not is_release_line(text)]
+                numbers = [number for number, _ in kept]
+                texts = [text for _, text in kept]
                 block_claims, block_hits = scan_comment_block(texts, path, numbers)
                 claims.extend(block_claims)
                 hits += block_hits
@@ -1433,10 +1451,10 @@ def _recount_added_comment_lines(diff: str) -> int:
             if prefix != "+":
                 continue
 
-            # The sibling gate's release line is a record, not prose: the
-            # walker skips it, so this recount must skip it too — the two
-            # roads count by ONE rule or their agreement means nothing.
-            if TESTS_RETIRED.match(content):
+            # The walker skips a release line (a record, not prose); this
+            # recount must skip the same lines — ONE predicate, or their
+            # agreement means nothing.
+            if is_release_line(content):
                 continue
 
             if (comment_body(content) is not None) or was_inside:
