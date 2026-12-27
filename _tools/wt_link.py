@@ -72,7 +72,7 @@ Modes
                       a warning that ``--strict`` upgrades. Only ``verify`` reports these:
                       wt_new's creation step and a manual call; ``sweep`` and
                       the post-checkout hook link caches and never verify.
-  selftest            offline assertions on a throwaway fixture (353; the
+  selftest            offline assertions on a throwaway fixture (358; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
@@ -178,17 +178,44 @@ def classify_worktree(path: str) -> tuple[str | None, str]:
     return None, f"common dir {gitcd} is not a workspace main .git (expected under {MAIN_ROOT} or its bind alias)"
 
 
+def _parent_is_tracked(main: str, parent: str) -> bool:
+    """Is *parent* a directory git knows — the root, or one with tracked files?
+
+    A ``node_modules`` under a directory the tree does not track at all is an
+    orphan left by an old install (akivili's ``packages/npm/`` carried nothing
+    but a real node_modules for weeks). Linking it into a worktree creates an
+    untracked directory the worktree's ``git status`` reports as noise, and
+    a cache nobody resolves against. Skip it: a tracked parent is what makes a
+    node_modules a cache of THIS repository.
+    """
+    if os.path.abspath(parent) == os.path.abspath(main):
+        return True
+    rel = os.path.relpath(parent, main)
+    listed = run_git(["ls-files", "--", rel], main)
+    if listed is None:
+        # git did not answer (not: it answered "nothing tracked"). Treat that as
+        # tracked so a broken git never silently shrinks the source set; the
+        # link count in `verify` then reports the oddity instead of hiding it.
+        print(f"⚠️ wt-link: git ls-files failed for {rel!r} under {main} — treating its node_modules as a source", file = sys.stderr)
+        return True
+    return bool(listed)
+
+
 def scan_sources(main: str) -> list[str]:
-    """node_modules (depth<=3, no internal descent) + target/*/deps."""
+    """node_modules at any depth (no internal descent, tracked parent) + target/*/deps.
+
+    Depth is bounded by the walk pruning ``.git`` / ``target`` / ``node_modules``
+    at every level, not by a counter: a package four levels deep
+    (``packages/a/b/webui/node_modules``) is as much a cache of this repository
+    as a root one. An earlier ``depth <= 3`` in this docstring described a guard
+    that had no effect — the loop's last statement could not stop the next
+    iteration — and is gone with the statement.
+    """
     sources: list[str] = []
-    main_depth = main.rstrip(os.sep).count(os.sep)
     for root, dirs, _files in os.walk(main):
-        depth = root.rstrip(os.sep).count(os.sep) - main_depth
-        if "node_modules" in dirs:
+        if "node_modules" in dirs and _parent_is_tracked(main, root):
             sources.append(os.path.join(root, "node_modules"))
         dirs[:] = [d for d in dirs if d not in (".git", "target", "node_modules")]
-        if depth <= 1:
-            continue
     target_dir = os.path.join(main, "target")
     if os.path.isdir(target_dir):
         for entry in sorted(os.scandir(target_dir), key=lambda e: e.name):
@@ -2774,10 +2801,16 @@ def cmd_selftest() -> int:
         Path(os.path.join(main, "pnpm-lock.yaml")).write_text("lockfileMarker: 1\n")
         Path(os.path.join(main, "Cargo.lock")).write_text("cargo-lock-marker\n")
         Path(os.path.join(main, "README.md")).write_text("base\n")
+        # packages/webui is a real package: its package.json is tracked, so
+        # its node_modules is a cache of THIS repository (a node_modules under
+        # an untracked directory is an orphan and is skipped — see the
+        # orphan check below).
+        Path(os.path.join(main, "packages", "webui", "package.json")).write_text('{"name":"webui"}\n')
+        os.makedirs(os.path.join(main, "packages", "orphan", "node_modules"), exist_ok = True)
         # commit ONLY the tracked files: the cache farm stays untracked in
         # the fixture main (a real farm is never in git), so the worktree
         # checkout leaves the link destinations free for symlinks.
-        _g(["add", "README.md", "pnpm-lock.yaml", "Cargo.lock"], main)
+        _g(["add", "README.md", "pnpm-lock.yaml", "Cargo.lock", "packages/webui/package.json"], main)
         _g(["commit", "-q", "-m", "✨ Add fixture."], main)
         wt = os.path.join(run, "base", "mainrepo", "slug1")
         _g(["worktree", "add", "-q", "-b", "slug1", wt], main)
@@ -2805,6 +2838,26 @@ def cmd_selftest() -> int:
                     "target/debug/deps"):
             check(os.path.islink(os.path.join(wt, rel)), f"missing link {rel}")
         check(total == 3 and not linked, f"total={total} linked={linked}")
+        # an orphan node_modules (untracked parent) is NOT a source and is NOT linked
+        check(not os.path.exists(os.path.join(wt, "packages", "orphan")),
+              "orphan node_modules must not be linked into the worktree")
+        check(os.path.join(main, "packages", "orphan", "node_modules") not in scan_sources(main),
+              "scan_sources must skip a node_modules whose parent is untracked")
+        # the two checks above are vacuous if the fixture loses this directory
+        check(os.path.isdir(os.path.join(main, "packages", "orphan", "node_modules")),
+              "fixture: the orphan node_modules must exist, or the checks above prove nothing")
+        # a git that does not answer must not shrink the source set: fail open.
+        _saved_run_git = run_git
+        globals()["run_git"] = lambda _args, _cwd: None
+        _se = io.StringIO()
+        try:
+            with redirect_stderr(_se):
+                _fail_open = _parent_is_tracked(main, os.path.join(main, "packages", "orphan"))
+        finally:
+            globals()["run_git"] = _saved_run_git
+        check(_fail_open, "a git failure must fail open (parent counted as tracked), not shrink")
+        check("git ls-files failed" in _se.getvalue(),
+              f"a git failure must warn on stderr: {_se.getvalue()!r}")
 
         # 5-6: fingerprint recorded with the real lockfile hashes
         fp = os.path.join(wt, FINGERPRINT_NAME)
