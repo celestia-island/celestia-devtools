@@ -638,8 +638,10 @@ version = "1.0.0"
 
 
 def test_lock_only_needs_no_network(tmp_path, monkeypatch, capsys):
-    # Point every egress at a closed port: the run must still complete. The
-    # full audit would fail here (it reads the index); that is the point.
+    # Point every egress at a closed port: the run must still complete. (The
+    # full audit completes too — family_layers.toml is checked in, so nothing
+    # in this module reads the network. What distinguishes the flag is scope,
+    # not connectivity; this test only pins that a closed port changes nothing.)
     _write(tmp_path / "Cargo.lock", """
 [[package]]
 name = "kirino"
@@ -657,3 +659,17 @@ def test_lock_only_still_refuses_an_empty_scan(tmp_path):
     # Zero output is an error, not a clean repository — the flag keeps the
     # empty-scan refusal the full audit has.
     assert main(["--lock-only", str(tmp_path)]) == 2
+
+def test_lock_only_refuses_a_tree_with_no_lockfile(tmp_path):
+    # A manifest but no lock: the flag read nothing it can judge, so `ok`
+    # would be the shape this module refuses everywhere else.
+    _cargo(tmp_path, '[package]\nname = "x"\nversion = "0.1.0"\n')
+    assert main(["--lock-only", str(tmp_path)]) == 2
+
+
+def test_lock_only_accepts_a_pnpm_lock_alone(tmp_path):
+    # The lock half is not Cargo-only: a tree whose sole lock is pnpm's is
+    # checkable and must not hit the no-lockfile refusal.
+    _write(tmp_path / "package.json", '{"name": "x", "version": "0.1.0"}\n')
+    _write(tmp_path / "pnpm-lock.yaml", "lockfileVersion: '9.0'\n")
+    assert main(["--lock-only", str(tmp_path)]) == 0

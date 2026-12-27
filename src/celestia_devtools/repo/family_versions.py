@@ -1135,9 +1135,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--lock-only",
         action = "store_true",
-        help = "check only what the lockfiles resolved (no registry access): the "
-        "same-generation and cross-workspace findings, without the declaration audit. "
-        "Offline and fast — the shape a pre-merge check can afford.",
+        help = "judge only what the lockfiles resolved: one crate resolved in two "
+        "generations inside one binary, workspaces in this repository splitting on a "
+        "line, a lock below the family line, a lock splitting across importers. The "
+        "declaration half (`family_layers.toml` against each manifest) is skipped, so "
+        "this is a narrower judgement, not an offline one — the full audit reads no "
+        "network either. It refuses a tree with no lockfile.",
     )
     args = parser.parse_args(argv)
     root = Path(args.repo).resolve()
@@ -1148,14 +1151,25 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     scanned = _scanned_counts(root)
 
+    # `--lock-only` answers about lockfiles; a tree with none was not checked,
+    # and an `ok` that read nothing is the shape this module refuses elsewhere.
+    if args.lock_only and scanned["Cargo.lock"] == 0 and scanned["pnpm-lock.yaml"] == 0:
+        print(
+            f"::error::family-versions --lock-only: no lockfile was found under {root} — "
+            "a module that read no lockfile has nothing to call ok; run the full audit "
+            "or point --lock-only at the workspace root."
+        )
+        return 2
+
     if not any(scanned.values()):
         print(f"::error::family-versions: no manifest was found under {root} — " "an empty scan is not a clean repository", file = sys.stderr)
         return 2
 
-    # --lock-only reads the lockfiles alone: no registry, no network. The
-    # declaration half of the audit needs the index (what each family line
-    # published); the lock half needs only the tree, and it is the half that
-    # catches a workspace linking two generations of one crate — the shape
+    # --lock-only judges the lockfiles alone. The full audit already reads no
+    # network (family_layers.toml is checked in); what the flag drops is the
+    # declaration half — the manifest-vs-line comparison — so the reading is
+    # smaller and needs no family_layers refresh. It keeps the half that
+    # catches a workspace linking two generations of one crate, the shape
     # that reached this session twice because nothing cheap looked for it.
     findings = _lock_findings(root) if args.lock_only else check(root)
     violations = [f for f in findings if f.level == "violation"]
