@@ -22,7 +22,8 @@ lines; nothing counted the REMOVED test blocks.
   the author wrote: a `+` COMMENT line reading `tests-retired: <exact repo-relative path>
   — <reason>`, one path per line, reason non-empty, path compared with equality.
   Or the file itself deleted wholesale (`deleted file mode`). Anything else is
-  the regex-ate-my-neighbour shape and is refused.
+  the regex-ate-my-neighbour shape and is refused. MUT:release-rule /
+  MUT:retired-requires-reason / MUT:retired-plus-line-only pin each clause.
 
 - A `MUT:` anchor on a removed opener is NOT a release. A `-` line is base
   content: the anchor was the pin's LABEL (chest carries 526 such titles, 95 %
@@ -34,8 +35,8 @@ lines; nothing counted the REMOVED test blocks.
 a block emptied with its opener kept (`it(` → `it.skip(` is count-neutral).
 
 *Release:* `tests-retired: packages/x/y.test.ts — <reason>` on a `+` comment line in
-ANY file of the diff (a comment in the test file is the natural home). The
-a merge-chain body channel is a separate change (none today).
+ANY file of the diff (a comment in the test file is the natural home).
+A merge-chain body channel is a separate change (none today).
 
 Exit 0 clean, 1 refusal, 2 usage. `--selftest` runs the fixtures below.
 """
