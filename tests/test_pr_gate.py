@@ -544,7 +544,7 @@ class _FakeRunner:
         # `/contents/<path>?ref=<sha>`. Like the diff and file-list reads, that
         # must not consume a queued payload: the merge-path tests queue what the
         # /pulls calls should answer. 404 is the ordinary case for a repository
-        # that does not carry the file at all.
+        # carrying no such file.
         if "/contents/" in " ".join(argv):
             self.calls.append(tuple(argv))
 
@@ -4753,8 +4753,8 @@ class test_lock_dual_generation_on_the_merge_chain:
 
         The regex is widened to match everything, which is the shape a sloppy
         future edit produces; every category that rides `gated` must still come
-        back blocking. The artifact gate is absent on purpose — its refusals
-        never reach `problems`, they ride `gated`, so the split never sees them.
+        back blocking. The artifact gate is left out on purpose: its refusals
+        ride `gated`, and this list is about the categories reaching `problems`.
         """
         monkeypatch.setattr(pr_gate_module, "_WAIVABLE_C3_RE", re.compile(r"^(?:verify record c3=(?P<c3>\d+) < 3|.*)$"))
         categories = (pr_gate_module.COMMENT_GATE_CATEGORY, pr_gate_module.BODY_GATE_CATEGORY, pr_gate_module.LOCKFILE_GATE_CATEGORY, pr_gate_module.SNAPSHOT_GATE_CATEGORY, pr_gate_module.JSX_TEXT_GATE_CATEGORY, pr_gate_module.TEST_BOUNDARY_CATEGORY, pr_gate_module.LOCK_DUAL_GENERATION_CATEGORY)
