@@ -660,11 +660,15 @@ def test_lock_only_still_refuses_an_empty_scan(tmp_path):
     # empty-scan refusal the full audit has.
     assert main(["--lock-only", str(tmp_path)]) == 2
 
-def test_lock_only_refuses_a_tree_with_no_lockfile(tmp_path):
+def test_lock_only_refuses_a_tree_with_no_lockfile(tmp_path, capsys):
     # A manifest but no lock: the flag read nothing it can judge, so `ok`
     # would be the shape this module refuses everywhere else.
     _cargo(tmp_path, '[package]\nname = "x"\nversion = "0.1.0"\n')
     assert main(["--lock-only", str(tmp_path)]) == 2
+    # Diagnostics go to stderr: stdout carries one JSON document at most.
+    captured = capsys.readouterr()
+    assert "no lockfile was found" in captured.err, captured
+    assert captured.out == "", captured
 
 
 def test_lock_only_accepts_a_pnpm_lock_alone(tmp_path):

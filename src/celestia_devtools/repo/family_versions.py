@@ -1151,26 +1151,29 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     scanned = _scanned_counts(root)
 
+    if not any(scanned.values()):
+        print(f"::error::family-versions: no manifest was found under {root} — " "an empty scan is not a clean repository", file = sys.stderr)
+        return 2
+
     # `--lock-only` answers about lockfiles; a tree with none was not checked,
     # and an `ok` that read nothing is the shape this module refuses elsewhere.
     if args.lock_only and scanned["Cargo.lock"] == 0 and scanned["pnpm-lock.yaml"] == 0:
         print(
             f"::error::family-versions --lock-only: no lockfile was found under {root} — "
-            "a module that read no lockfile has nothing to call ok; run the full audit "
-            "or point --lock-only at the workspace root."
+            "a run that read no lockfile has nothing to call ok; run the full audit "
+            "or point --lock-only at the workspace root.",
+            file = sys.stderr,
         )
-        return 2
-
-    if not any(scanned.values()):
-        print(f"::error::family-versions: no manifest was found under {root} — " "an empty scan is not a clean repository", file = sys.stderr)
         return 2
 
     # --lock-only judges the lockfiles alone. The full audit already reads no
     # network (family_layers.toml is checked in); what the flag drops is the
-    # declaration half — the manifest-vs-line comparison — so the reading is
-    # smaller and needs no family_layers refresh. It keeps the half that
-    # catches a workspace linking two generations of one crate, the shape
-    # that reached this session twice because nothing cheap looked for it.
+    # declaration half — the manifest-vs-line comparison. It keeps the half
+    # that catches a workspace linking two generations of one crate, the
+    # shape that reached this session twice because nothing cheap looked for
+    # it. `family_layers.toml` still supplies membership and the canonical
+    # names here, so a refresh still moves these findings — it just no longer
+    # has to agree with every manifest.
     findings = _lock_findings(root) if args.lock_only else check(root)
     violations = [f for f in findings if f.level == "violation"]
     warnings = [f for f in findings if f.level == "warning"]
