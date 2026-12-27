@@ -605,9 +605,12 @@ def test_a_nested_pnpm_lock_is_read(tmp_path):
 
 
 def test_lock_only_reports_the_lock_half_without_the_registry(tmp_path, capsys):
-    # The flag exists so a pre-merge check can afford the lock half alone:
-    # the declaration audit needs the index (network), the lock half needs
-    # only the tree. Same fixture as the two-generations test above.
+    # The flag narrows the judgement to the lock half: the declaration audit
+    # compares every manifest against family_layers.toml, and this skips it.
+    # Same fixture as the two-generations test above. MUT:lock-only-runs-full
+    # (make the flag call check(root)) reddens the violations assertion below,
+    # because the `^0.6` declaration is a violation the full audit never
+    # misses and the lock half must never report.
     _write(tmp_path / "Cargo.lock", """
 [[package]]
 name = "kirino"
@@ -665,7 +668,9 @@ def test_lock_only_refuses_a_tree_with_no_lockfile(tmp_path, capsys):
     # would be the shape this module refuses everywhere else.
     _cargo(tmp_path, '[package]\nname = "x"\nversion = "0.1.0"\n')
     assert main(["--lock-only", str(tmp_path)]) == 2
-    # Diagnostics go to stderr: stdout carries one JSON document at most.
+    # Diagnostics go to stderr: stdout carries one JSON document at most, so a
+    # stream revert is caught here. MUT:refusal-stdout (drop file=sys.stderr)
+    # reddens the out-empty assertion below.
     captured = capsys.readouterr()
     assert "no lockfile was found" in captured.err, captured
     assert captured.out == "", captured
