@@ -2001,21 +2001,22 @@ def lock_dual_generation_problems(repo: str, pr: int, base: str, head: str, *, r
 
     return [f"{LOCK_DUAL_GENERATION_CATEGORY}: this PR introduces it — {finding.crate} now resolves to more than one generation ({finding.record.subject}: {finding.record.message})" for finding in fresh]
 
-def merged_check_declarations(body: str) -> tuple[list[tuple[str, str]], list[str]]:
-    """Prose `merged-check:` declaration lines in ``body``; ``(entries, problems)``.
+def merged_check_declaration(body: str) -> tuple[str, str] | None:
+    """The first prose `merged-check:` declaration in ``body``, or ``None``.
 
     Same surface family as the waiver entries (:func:`_gate_entry_re` under its
     own token `merged-check`) with one deliberate difference: this is a record of
-    where the head-merged-onto-master tree was compiled, not a permission, so the
+    where the head-merged-onto-target tree was compiled, not a permission, so the
     reason is held to NON-EMPTY (zero-width stripped first) rather than the
-    waiver's 20-character floor. Fenced blocks are templates and indented lines
-    are templates, exactly as the waiver parser treats them; each entry is one
-    physical line, so a reason is single-line by construction.
+    waiver's 20-character floor. The FIRST non-indented, non-fenced prose line
+    matching the entry shape is the declaration; fenced blocks and indented lines
+    are templates and are ignored — an unrelated unclosed fence or an indented
+    mention elsewhere in the body must not reject a valid declaration in the
+    prose (review 450 S2-3). Each entry is one physical line, so a reason is
+    single-line by construction.
     """
     entry_re = _gate_entry_re("merged-check")
-    fenced, prose, unclosed = _split_fences(body)
-    entries: list[tuple[str, str]] = []
-    indented: list[str] = []
+    _fenced, prose, _unclosed = _split_fences(body)
 
     for raw_line in prose:
         stripped = raw_line.strip()
@@ -2028,24 +2029,16 @@ def merged_check_declarations(body: str) -> tuple[list[tuple[str, str]], list[st
         lead = raw_line[: len(raw_line) - len(raw_line.lstrip())]
 
         if ("\t" in lead) or (len(lead) >= 4):
-            indented.append(stripped)
+            # An indented mention is a template, not a declaration.
             continue
 
         match = entry_re.match(raw_line)
 
         if match:
             reason = _visible_len_text(_strip_decoration(match.group("reason").strip()))
-            entries.append((stripped, reason))
+            return stripped, reason
 
-    problems: list[str] = []
-
-    if unclosed and any(entry_re.match(line) for line in [*fenced, *prose]):
-        problems.append("`merged-check:` sits in an unclosed code fence — an unfinished template must not become a compile declaration")
-
-    if indented:
-        problems.append(f"`merged-check:` appears as an indented code block ({indented[0]!r}) — that reads as a template, not a compile declaration")
-
-    return entries, problems
+    return None
 
 def merged_check_problems(repo: str, pr: int, base_sha: str, head_sha: str, body: str, *, base: str = DEFAULT_BASE, runner = None) -> list[str]:
     """Require a `merged-check:` declaration when this PR's base lags the target branch.
@@ -2085,10 +2078,14 @@ def merged_check_problems(repo: str, pr: int, base_sha: str, head_sha: str, body
     as `body-gate-ok:` / `comment-gate-waiver:` (fenced and indented lines are
     templates, not declarations; each line is single-line by construction, and
     the reason must be non-empty — no wording is prescribed, though the command
-    and tree are the natural content). A missing or empty declaration refuses
-    with the lag count; an API failure or a response without an integer
-    `behind_by` refuses blind (fail-closed) so an unread compare cannot read
-    as "base is current".
+    and tree are the natural content). The FIRST prose declaration is the one
+    used; fenced blocks and indented mentions anywhere in the body are ignored
+    rather than treated as malformed declarations (review 450 S2-3). A missing
+    or empty declaration refuses with the lag count; an API failure or a
+    response without an integer `behind_by` refuses blind (fail-closed) so an
+    unread compare cannot read as "base is current". A non-2xx HTTP answer
+    carries `API_REFUSED` so the caller retries a jittering API (a 404 Not
+    Found is the `--base` configuration error and says so instead).
     """
     if not base_sha:
         # Same inert lane as the lock-dual gate: a fixture payload (or an API
@@ -2100,7 +2097,10 @@ def merged_check_problems(repo: str, pr: int, base_sha: str, head_sha: str, body
     status, payload, stderr = gh_api(f"repos/{repo}/compare/{base}...{base_sha}", runner = runner)
 
     if status != 200:
-        return [f"{MERGED_CHECK_CATEGORY}: cannot compare the PR base {base_sha[:12]} against {base} through the GitHub API ({_failure_detail(status, payload, stderr)}) — refusing blind rather than assuming the base is current"]
+        if (status == 404) and ("Not Found" in json.dumps(payload)):
+            return [f"{MERGED_CHECK_CATEGORY}: the GitHub compare API answered 404 Not Found comparing {base} with the PR base {base_sha[:12]} — the comparison branch {base!r} does not exist in this repository (or the base commit is unknown); check --base — refusing blind rather than assuming the base is current"]
+
+        return [f"{MERGED_CHECK_CATEGORY}: cannot compare the PR base {base_sha[:12]} against {base} through the GitHub API ({_failure_detail(status, payload, stderr)}) [API_REFUSED] — refusing blind rather than assuming the base is current"]
 
     behind_by = payload.get("behind_by") if isinstance(payload, dict) else None
 
@@ -2112,23 +2112,18 @@ def merged_check_problems(repo: str, pr: int, base_sha: str, head_sha: str, body
         print(f"⏭️  {MERGED_CHECK_CATEGORY}: the PR base {base_sha[:12]} is not behind {base} (behind_by=0) — no merged-check declaration required on #{pr}")
         return []
 
-    entries, shape_problems = merged_check_declarations(body)
+    declaration = merged_check_declaration(body)
     behind = f"the PR base is {behind_by} commit(s) behind {base}"
 
-    if shape_problems:
-        return [f"{MERGED_CHECK_CATEGORY}: {behind} and {shape_problems[0]} — merge-tree clean is not compile evidence (L14688); compile the head merged onto current {base} and record it"]
-
-    if not entries:
+    if declaration is None:
         return [f"{MERGED_CHECK_CATEGORY}: {behind} and the body carries no 'merged-check:' entry — merge-tree clean is not compile evidence (L14688); compile the head merged onto current {base} and record it"]
 
-    empty = [entry for entry, reason in entries if _visible_len(reason) == 0]
+    entry, reason = declaration
 
-    if empty:
-        return [f"{MERGED_CHECK_CATEGORY}: {behind} and the body's 'merged-check:' entry is empty ({empty[0]!r}) — merge-tree clean is not compile evidence (L14688); compile the head merged onto current {base} and record it"]
+    if _visible_len(reason) == 0:
+        return [f"{MERGED_CHECK_CATEGORY}: {behind} and the body's 'merged-check:' entry is empty ({entry!r}) — merge-tree clean is not compile evidence (L14688); compile the head merged onto current {base} and record it"]
 
-    for entry, reason in entries:
-        print(f"ℹ️ {MERGED_CHECK_CATEGORY}: {behind} (head {head_sha[:12]}); body declares {entry!r} — {reason}")
-
+    print(f"ℹ️ {MERGED_CHECK_CATEGORY}: {behind} (head {head_sha[:12]}); body declares {entry!r} — {reason}")
     return []
 
 def _needs_file_text(path: str) -> bool:

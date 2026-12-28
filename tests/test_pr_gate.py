@@ -4836,13 +4836,14 @@ class merged_runner:
     like GitHub does for a branch the repository does not have.
     """
 
-    def __init__(self, pr, *, behind = 0, compare_status = 200, compare_payload = None, transport_error = False, base = "master"):
+    def __init__(self, pr, *, behind = 0, compare_status = 200, compare_payload = None, transport_error = False, base = "master", error_message = "boom"):
         self.pr = pr
         self.base = base
         self.behind = behind
         self.compare_status = compare_status
         self.compare_payload = compare_payload
         self.transport_error = transport_error
+        self.error_message = error_message
         self.calls: list[tuple] = []
 
     def __call__(self, cmd, **kwargs):
@@ -4884,7 +4885,7 @@ class merged_runner:
 
             if self.compare_status != 200:
                 probe.returncode = 1
-                probe.stdout = f"HTTP/2.0 {self.compare_status} Error\n\n" + json.dumps({"message": "boom"})
+                probe.stdout = f"HTTP/2.0 {self.compare_status} Error\n\n" + json.dumps({"message": self.error_message})
                 return probe
 
             if self.compare_payload is not None:
@@ -4977,30 +4978,45 @@ class test_merged_check_gate_on_the_merge_chain:
         assert self._gate(runner) == 1
         assert "empty" in capsys.readouterr().err
 
-    def test_an_indented_declaration_is_a_template(self, capsys):
-        # MUT:merged-check-fenced-template -- accepting an indented code block as
-        # a declaration lets a copied template stand in for a compile.
+    def test_only_an_indented_mention_refuses(self, capsys):
+        # MUT:merged-check-indented-accepted -- counting an indented template line
+        # as a declaration lets a copied template stand in for a compile.
         runner = merged_runner(merged_payload(body = GOOD_BODY + "    merged-check: `cargo check` on the merged tree\n" + GOOD_RECORD), behind = 2)
         assert self._gate(runner) == 1
-        assert "indented code block" in capsys.readouterr().err
+        assert "no 'merged-check:' entry" in capsys.readouterr().err
 
     def test_a_fenced_declaration_is_a_template(self, capsys):
-        # MUT:merged-check-fenced-template -- a fenced code block is a template,
+        # MUT:merged-check-fenced-accepted -- a fenced code block is a template,
         # not evidence the merged tree was compiled.
         runner = merged_runner(merged_payload(body = GOOD_BODY + "```\nmerged-check: `cargo check` on the merged tree\n```\n" + GOOD_RECORD), behind = 2)
         assert self._gate(runner) == 1
         assert "no 'merged-check:' entry" in capsys.readouterr().err
 
-    def test_multiple_declarations_are_all_echoed(self, capsys):
-        # MUT:merged-check-multi-rejected -- refusing more than one declaration
-        # line would reject a PR that records both the backend and the frontend
-        # compile.
+    def test_a_declaration_with_an_unrelated_unclosed_fence_passes(self, capsys):
+        # MUT:merged-check-fence-naive -- an 'in body' substring scan or a refusal
+        # whenever the fence is unclosed rejects this valid declaration.
+        body = GOOD_BODY + MERGED_DECL + GOOD_RECORD + "```\nunclosed aside\n"
+        runner = merged_runner(merged_payload(body = body), behind = 2)
+        assert self._gate(runner) == 0
+        assert "body declares" in capsys.readouterr().out
+
+    def test_a_declaration_with_an_indented_mention_passes(self, capsys):
+        # MUT:merged-check-indented-reject -- an indented mention is not a
+        # declaration; refusing because one appears rejects this valid declaration.
+        body = GOOD_BODY + MERGED_DECL + "    merged-check: this is a template mention\n" + GOOD_RECORD
+        runner = merged_runner(merged_payload(body = body), behind = 2)
+        assert self._gate(runner) == 0
+        assert "body declares" in capsys.readouterr().out
+
+    def test_the_first_prose_declaration_is_used(self, capsys):
+        # MUT:merged-check-last-entry-used -- taking the last declaration instead
+        # of the first changes which compile is reported for this body.
         second = "merged-check: `npx vue-tsc --noEmit` on master@base+head\n"
         runner = merged_runner(merged_payload(body = GOOD_BODY + MERGED_DECL + second + GOOD_RECORD), behind = 4)
         assert self._gate(runner) == 0
         out = capsys.readouterr().out
         assert "cargo check --workspace --tests" in out, out
-        assert "vue-tsc" in out, out
+        assert "vue-tsc" not in out, out
 
     def test_a_current_base_needs_no_declaration(self, capsys):
         # MUT:merged-check-always-demand -- demanding the declaration even when
@@ -5014,12 +5030,27 @@ class test_merged_check_gate_on_the_merge_chain:
     def test_an_api_failure_refuses_blind(self, capsys):
         # MUT:merged-check-api-skip -- treating a non-2xx compare as "no lag"
         # would turn a failing endpoint into a green gate.
+        # MUT:merged-check-http-500-not-retryable -- dropping API_REFUSED from the
+        # HTTP failure message blinds the caller's retry regex to this transient failure.
         runner = merged_runner(merged_payload(), behind = 1, compare_status = 500)
         assert self._gate(runner) == 1
         err = capsys.readouterr().err
         assert "merged-check-gate:" in err, err
         assert "API" in err, err
         assert "refusing blind" in err, err
+        assert "API_REFUSED" in err, err
+        assert re.search(r"transport failure|connection reset|timeout|TLS handshake|ImportError|API_REFUSED", err), err
+
+    def test_a_404_not_found_names_the_base_flag(self, capsys):
+        # MUT:merged-check-404-generic -- sending a 404 Not Found through the
+        # generic API_REFUSED message hides that a missing compare branch is a
+        # --base configuration error.
+        runner = merged_runner(merged_payload(), behind = 1, compare_status = 404, error_message = "Not Found")
+        assert self._gate(runner) == 1
+        err = capsys.readouterr().err
+        assert "404 Not Found" in err, err
+        assert "does not exist" in err, err
+        assert "check --base" in err, err
 
     def test_a_transport_failure_carries_the_retry_marker(self, capsys):
         # MUT:merged-check-api-skip -- dropping the transport text from the
