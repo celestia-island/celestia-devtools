@@ -69,15 +69,18 @@ Checks (any failure → rc 1, merge refused):
     signed ``--waiver`` file nor ``--no-body-gate`` is needed to pass an honest
     body; the only exception is the PR-body ``body-gate-waiver: <reason>``
     entry, read by the same parser as ``comment-gate-waiver:`` under its own
-    token. ONE FAMILY, EIGHT MEMBERS, and every refusal stays out of the waiver
+    token. ONE FAMILY, NINE MEMBERS, and every refusal stays out of the waiver
     split: the comment gate (test-file comments), this body gate (PR prose), the
     artifact gate (WIT vs bindings), the lockfile gate (same-day pins), the
     snapshot gate (a committed bundle whose sources moved), the JSX/Vue text
     gate (a comment that renders), the test-boundary gate (test blocks retired
-    without a note) and the lock dual-generation gate (two generations of one
+    without a note), the lock dual-generation gate (two generations of one
     dependency that THIS pull request introduces — see
     :data:`LOCK_DUAL_GENERATION_CATEGORY` for why only the increment is
-    refused).
+    refused) and the merged-check gate (a PR whose base lags master must carry a
+    `merged-check: <reason>` declaration that the head merged onto current
+    master was compiled — see :data:`MERGED_CHECK_CATEGORY` for why a signature
+    cannot substitute for that compile).
 
 Merge (``merge`` subcommand): checks run and, only if they pass, the squash is
 issued with ``commit_title`` **pinned** to the validated title (normalised, plus
@@ -729,6 +732,23 @@ TEST_BOUNDARY_CATEGORY = "test-boundary"
 LOCK_DUAL_GENERATION_CATEGORY = "lock-dual-generation"
 #: The root lockfiles this gate compares, in the order it reads them.
 LOCK_DUAL_GENERATION_FILES = ("Cargo.lock", "pnpm-lock.yaml")
+#: The ninth member: a pull request whose base lags master and whose body carries
+#: no `merged-check: <reason>` declaration that the head merged onto current
+#: master was compiled (L14688 — entelecheia #1118 gave
+#: `ServerState::handle_agent_report_reply` a fifth parameter, #1119 still called
+#: it with four, the two PRs had different bases, and GitHub merge-tree's "no
+#: conflict" answer only proved the TEXT merged: master's lib-test failed E0061
+#: after both landed). Merge-tree clean is not compile evidence. Why no waiver:
+#: the refusal asks for evidence that someone compiled the merged tree, which is
+#: a fact about a run, not a permission a signature can grant — a signed
+#: `--waiver` file cannot substitute for that compile, so its category is held
+#: out of the waiver split like its eight older siblings and there is no
+#: PR-body waiver entry either. Its break-glass is --no-merged-check for when the
+#: compare endpoint is unavailable. This gate reads the declaration only; it never
+#: runs cargo or vue-tsc.
+MERGED_CHECK_CATEGORY = "merged-check-gate"
+#: The branch the merged-check gate compares the PR base against.
+MERGED_CHECK_BRANCH = "master"
 #: An indented markdown code block. The verify record refuses the same shape for
 #: the same reason: it is a template someone copied, not a decision. The rule is
 #: the RECORD's own: any tab in the lead, or a lead of four or more characters
@@ -887,9 +907,10 @@ def read_waiver(path: str | Path, *, repo: str, pr: int, head: str, prefix: str 
 def split_waivable(problems: list[str]) -> tuple[list[str], list[str]]:
     """Split ``(blocking, waivable)``; the only waivable refusal is ``c3<3``.
 
-    A refusal carrying the comment-gate, body-gate, lockfile-gate or
-    snapshot-gate category is NEVER waivable, whatever ``_WAIVABLE_C3_RE``
-    happens to say. That check lives HERE
+    A refusal carrying any gated-category prefix (comment-gate, body-gate,
+    lockfile-gate, snapshot-gate, jsx-text-gate, test-boundary,
+    lock-dual-generation, merged-check-gate) is NEVER waivable, whatever
+    ``_WAIVABLE_C3_RE`` happens to say. That check lives HERE
     rather than at the call site on purpose: review rounds 3 and 4 each broke
     the guarantee by editing the CALLER (widen the regex, move one statement,
     and the signed ``--waiver`` file suppressed an unanchored claim). A property
@@ -908,7 +929,9 @@ def split_waivable(problems: list[str]) -> tuple[list[str], list[str]]:
     for problem in problems:
         # The lockfile gate joins the family R2: its refusals are as structural
         # as the comment gate's, so the signed --waiver file cannot reach them.
-        if (problem.startswith(COMMENT_GATE_CATEGORY) or problem.startswith(BODY_GATE_CATEGORY) or problem.startswith(LOCKFILE_GATE_CATEGORY) or problem.startswith(SNAPSHOT_GATE_CATEGORY) or problem.startswith(JSX_TEXT_GATE_CATEGORY) or problem.startswith(TEST_BOUNDARY_CATEGORY) or problem.startswith(LOCK_DUAL_GENERATION_CATEGORY)):
+        # The merged-check gate joins the family last: its refusal asks for evidence
+        # of a compile, not permission, so the signed --waiver file cannot reach it.
+        if (problem.startswith(COMMENT_GATE_CATEGORY) or problem.startswith(BODY_GATE_CATEGORY) or problem.startswith(LOCKFILE_GATE_CATEGORY) or problem.startswith(SNAPSHOT_GATE_CATEGORY) or problem.startswith(JSX_TEXT_GATE_CATEGORY) or problem.startswith(TEST_BOUNDARY_CATEGORY) or problem.startswith(LOCK_DUAL_GENERATION_CATEGORY) or problem.startswith(MERGED_CHECK_CATEGORY)):
             blocking.append(problem)
         elif _WAIVABLE_C3_RE.match(problem):
             waivable.append(problem)
@@ -1979,6 +2002,129 @@ def lock_dual_generation_problems(repo: str, pr: int, base: str, head: str, *, r
 
     return [f"{LOCK_DUAL_GENERATION_CATEGORY}: this PR introduces it — {finding.crate} now resolves to more than one generation ({finding.record.subject}: {finding.record.message})" for finding in fresh]
 
+def merged_check_declarations(body: str) -> tuple[list[tuple[str, str]], list[str]]:
+    """Prose `merged-check:` declaration lines in ``body``; ``(entries, problems)``.
+
+    Same surface family as the waiver entries (:func:`_gate_entry_re` under its
+    own token `merged-check`) with one deliberate difference: this is a record of
+    where the head-merged-onto-master tree was compiled, not a permission, so the
+    reason is held to NON-EMPTY (zero-width stripped first) rather than the
+    waiver's 20-character floor. Fenced blocks are templates and indented lines
+    are templates, exactly as the waiver parser treats them; each entry is one
+    physical line, so a reason is single-line by construction.
+    """
+    entry_re = _gate_entry_re("merged-check")
+    fenced, prose, unclosed = _split_fences(body)
+    entries: list[tuple[str, str]] = []
+    indented: list[str] = []
+
+    for raw_line in prose:
+        stripped = raw_line.strip()
+
+        # Cheap prefix test first: the loose pattern matches too much for a scan
+        # that runs over every line of every PR body.
+        if re.search("merged-check", stripped, re.IGNORECASE) is None:
+            continue
+
+        lead = raw_line[: len(raw_line) - len(raw_line.lstrip())]
+
+        if ("\t" in lead) or (len(lead) >= 4):
+            indented.append(stripped)
+            continue
+
+        match = entry_re.match(raw_line)
+
+        if match:
+            reason = _visible_len_text(_strip_decoration(match.group("reason").strip()))
+            entries.append((stripped, reason))
+
+    problems: list[str] = []
+
+    if unclosed and any(entry_re.match(line) for line in [*fenced, *prose]):
+        problems.append("`merged-check:` sits in an unclosed code fence — an unfinished template must not become a compile declaration")
+
+    if indented:
+        problems.append(f"`merged-check:` appears as an indented code block ({indented[0]!r}) — that reads as a template, not a compile declaration")
+
+    return entries, problems
+
+def merged_check_problems(repo: str, pr: int, base_sha: str, head_sha: str, body: str, *, runner = None) -> list[str]:
+    """Require a `merged-check:` declaration when this PR's base lags master.
+
+    *Why (L14688).* entelecheia #1118 added a fifth parameter to
+    `ServerState::handle_agent_report_reply`; #1119 still called it with four.
+    The two pull requests had different bases and were merged adjacent, each one
+    green on its own gate — GitHub's merge-tree answer "no conflict" only proves
+    the TEXT merged, not that the merged tree compiles. The lesson the ledger
+    recorded: the later PR must compile its head merged onto current master
+    (at least `cargo check --tests` / `vue-tsc`) before the merge gate. This
+    gate makes the DECLARATION of that run mandatory; it is read-only and never
+    runs cargo or vue-tsc itself (running a build inside the merge gate would
+    make the gate the compiler, not the witness).
+
+    *Direction of the compare (verified against the live API).* GitHub's
+    `ahead_by` / `behind_by` are relative to the compare's HEAD: for
+    `compare/master...<base>` the `behind_by` is the number of commits master
+    has that the base lacks — the lag of the PR base behind master. The reversed
+    `compare/<base>...master` answers `behind_by == 0` whenever the base is an
+    ancestor of master (observed: `parent...head` -> `ahead_by=1, behind_by=0`;
+    `head...parent` -> `behind_by=1`), so reading `behind_by` from that
+    direction would leave this gate silently dead in exactly the L14688 shape.
+    The endpoint used below is therefore `compare/master...<base_sha>` and
+    `behind_by` is the lag.
+
+    *What is required.* When `behind_by == 0` (base is master, or master has not
+    moved since the base) -> no declaration needed. When `behind_by >= 1` the
+    PR body must carry at least one prose line `merged-check: <reason>`, parsed
+    by the same :func:`_gate_entry_re` family as `body-gate-ok:` /
+    `comment-gate-waiver:` (fenced and indented lines are templates, not
+    declarations; each line is single-line by construction, and the reason must
+    be non-empty — no wording is prescribed, though the command and tree are the
+    natural content). A missing or empty declaration refuses with the lag count;
+    an API failure or a response without an integer `behind_by` refuses blind
+    (fail-closed) so an unread compare can never read as "base is current".
+    """
+    if not base_sha:
+        # Same inert lane as the lock-dual gate: a fixture payload (or an API
+        # that stopped sending base.sha) has no base to compare, so there is no
+        # lag to judge. Said out loud so it never reads as "base is current".
+        print(f"⏭️  {MERGED_CHECK_CATEGORY}: the PR payload carries no base commit SHA — no base-vs-master compare to judge on #{pr}, nothing checked")
+        return []
+
+    status, payload, stderr = gh_api(f"repos/{repo}/compare/{MERGED_CHECK_BRANCH}...{base_sha}", runner = runner)
+
+    if status != 200:
+        return [f"{MERGED_CHECK_CATEGORY}: cannot compare the PR base {base_sha[:12]} against {MERGED_CHECK_BRANCH} through the GitHub API ({_failure_detail(status, payload, stderr)}) — refusing blind rather than assuming the base is current"]
+
+    behind_by = payload.get("behind_by") if isinstance(payload, dict) else None
+
+    if isinstance(behind_by, bool) or not isinstance(behind_by, int):
+        shown = json.dumps(payload)[:120] if isinstance(payload, dict) else repr(payload)[:120]
+        return [f"{MERGED_CHECK_CATEGORY}: the GitHub compare API answer for the base-vs-master lag carried no integer behind_by ({shown}) — refusing blind rather than assuming the base is current (0 would disable this gate)"]
+
+    if behind_by == 0:
+        print(f"⏭️  {MERGED_CHECK_CATEGORY}: the PR base {base_sha[:12]} is not behind {MERGED_CHECK_BRANCH} (behind_by=0) — no merged-check declaration required on #{pr}")
+        return []
+
+    entries, shape_problems = merged_check_declarations(body)
+    behind = f"the PR base is {behind_by} commit(s) behind {MERGED_CHECK_BRANCH}"
+
+    if shape_problems:
+        return [f"{MERGED_CHECK_CATEGORY}: {behind} and {shape_problems[0]} — merge-tree clean is not compile evidence (L14688); compile the head merged onto current {MERGED_CHECK_BRANCH} and record it"]
+
+    if not entries:
+        return [f"{MERGED_CHECK_CATEGORY}: {behind} and the body carries no 'merged-check:' entry — merge-tree clean is not compile evidence (L14688); compile the head merged onto current {MERGED_CHECK_BRANCH} and record it"]
+
+    empty = [entry for entry, reason in entries if _visible_len(reason) == 0]
+
+    if empty:
+        return [f"{MERGED_CHECK_CATEGORY}: {behind} and the body's 'merged-check:' entry is empty ({empty[0]!r}) — merge-tree clean is not compile evidence (L14688); compile the head merged onto current {MERGED_CHECK_BRANCH} and record it"]
+
+    for entry, reason in entries:
+        print(f"ℹ️ {MERGED_CHECK_CATEGORY}: {behind} (head {head_sha[:12]}); body declares {entry!r} — {reason}")
+
+    return []
+
 def _needs_file_text(path: str) -> bool:
     """True when judging ``path`` requires the file's text, not just the hunk.
 
@@ -2790,7 +2936,7 @@ def lockfile_waiver(body: str) -> tuple[comment_grant | None, list[str]]:
     """
     return _gate_waiver(body, "lockfile-gate-waiver")
 
-def _gate(repo: str, pr: int, expect_head: str | None, *, allow_cjk: bool, do_merge: bool, base: str = DEFAULT_BASE, runner = None, waiver: str | Path | None = None, comment_gate: bool = True, artifact_drift: bool = True, body_gate: bool = True, lockfile_gate: bool = True, snapshot_gate: bool = True, jsx_text_gate: bool = True, test_boundary_gate: bool = True, lock_dual_generation_gate: bool = True) -> int:
+def _gate(repo: str, pr: int, expect_head: str | None, *, allow_cjk: bool, do_merge: bool, base: str = DEFAULT_BASE, runner = None, waiver: str | Path | None = None, comment_gate: bool = True, artifact_drift: bool = True, body_gate: bool = True, lockfile_gate: bool = True, snapshot_gate: bool = True, jsx_text_gate: bool = True, test_boundary_gate: bool = True, lock_dual_generation_gate: bool = True, merged_check_gate: bool = True) -> int:
     status, data, stderr = gh_api(f"repos/{repo}/pulls/{pr}", runner = runner)
 
     if status != 200:
@@ -3005,6 +3151,21 @@ def _gate(repo: str, pr: int, expect_head: str | None, *, allow_cjk: bool, do_me
     else:
         print(f"⏭️  {LOCK_DUAL_GENERATION_CATEGORY}: SKIPPED by --no-lock-dual-generation on #{pr} — no base-vs-head lock comparison ran")
 
+    # The ninth member: a pull request whose base lags master must carry a
+    # `merged-check:` declaration that the head merged onto current master was
+    # compiled (L14688). It rides the same channel as its eight siblings — `gated`
+    # is the list `split_waivable` never sees, so the signed --waiver file cannot
+    # reach it — and its declaration is NOT a waiver: it is the evidence the gate
+    # requires before the product of the merge can be known to compile. The gate
+    # reads the declaration only; it never runs cargo or vue-tsc.
+    if merged_check_gate:
+        payload_base = (data.get("base") or {}).get("sha") or ""
+        payload_head = (data.get("head") or {}).get("sha") or ""
+        payload_body = data.get("body") or ""
+        gated.extend(merged_check_problems(repo, pr, payload_base, payload_head, payload_body, runner = runner))
+    else:
+        print(f"⏭️  {MERGED_CHECK_CATEGORY}: SKIPPED by --no-merged-check on #{pr} — no base-vs-master compile declaration check ran")
+
     problems = [*problems, *gated]
 
     if problems:
@@ -3194,9 +3355,10 @@ def main(argv: list[str] | None = None) -> int:
         sp.add_argument("--no-jsx-text-gate", dest = "jsx_text_gate", action = "store_false", help = "skip the JSX/Vue rendered-comment-text gate (break-glass: the ONLY supported exception is the PR-body `jsx-text-gate-waiver: <reason>` entry, which needs no flag)")
         sp.add_argument("--no-test-boundary", dest = "test_boundary_gate", action = "store_false", help = "skip the removed-test-block gate (break-glass: the ONLY supported exception is a `+` comment line `tests-retired: <exact path> — <reason>` in the diff, which needs no flag)")
         sp.add_argument("--no-lock-dual-generation", dest = "lock_dual_generation_gate", action = "store_false", help = "skip the newly-introduced lock dual-generation gate (break-glass: there is no waiver entry and no body channel — a pre-existing dual generation is already reported without a flag, so this flag is for a merge that must land while the increment is understood and tracked)")
+        sp.add_argument("--no-merged-check", dest = "merged_check_gate", action = "store_false", help = "skip the merged-check declaration gate (break-glass: only when the base-vs-master compare endpoint is unavailable — the normal channel is the PR-body `merged-check: <reason>` declaration, which needs no flag)")
 
     args = parser.parse_args(argv)
-    return _gate(args.repo, args.pr, args.expect_head, allow_cjk = args.allow_cjk, do_merge = args.cmd == "merge", base = args.base, waiver = args.waiver, comment_gate = args.comment_gate, artifact_drift = args.artifact_drift, body_gate = args.body_gate, lockfile_gate = args.lockfile_gate, snapshot_gate = args.snapshot_gate, jsx_text_gate = args.jsx_text_gate, test_boundary_gate = args.test_boundary_gate, lock_dual_generation_gate = args.lock_dual_generation_gate)
+    return _gate(args.repo, args.pr, args.expect_head, allow_cjk = args.allow_cjk, do_merge = args.cmd == "merge", base = args.base, waiver = args.waiver, comment_gate = args.comment_gate, artifact_drift = args.artifact_drift, body_gate = args.body_gate, lockfile_gate = args.lockfile_gate, snapshot_gate = args.snapshot_gate, jsx_text_gate = args.jsx_text_gate, test_boundary_gate = args.test_boundary_gate, lock_dual_generation_gate = args.lock_dual_generation_gate, merged_check_gate = args.merged_check_gate)
 
 if __name__ == "__main__":
     raise SystemExit(main())

@@ -492,9 +492,10 @@ class _FakeRunner:
     their response lists unchanged.
     """
 
-    def __init__(self, responses, commits = None):
+    def __init__(self, responses, commits = None, compare = None):
         self.responses = list(responses)
         self.commits = commits
+        self.compare = compare if compare is not None else {"status": "identical", "behind_by": 0, "ahead_by": 0}
         self.calls: list[tuple] = []
 
     def __call__(self, cmd, **kwargs):
@@ -554,6 +555,18 @@ class _FakeRunner:
                 stderr = ""
 
             return _contents_response()
+
+        # The merged-check gate asks `/compare/master...<base>`; like the other
+        # side reads it must not consume a queued payload.
+        if "/compare/" in " ".join(argv):
+            self.calls.append(tuple(argv))
+
+            class _compare_response:
+                returncode = 0
+                stdout = "HTTP/2.0 200 OK\n\n" + json.dumps(self.compare)
+                stderr = ""
+
+            return _compare_response()
 
         self.calls.append(tuple(cmd))
 
@@ -3658,12 +3671,13 @@ class snapshot_runner:
     ``manifest`` is the raw text the contents endpoint answers.
     """
 
-    def __init__(self, pr, files, *, manifest = None, manifest_status = None, page_size = 100):
+    def __init__(self, pr, files, *, manifest = None, manifest_status = None, page_size = 100, compare = None):
         self.pr = pr
         self.files = list(files)
         self.manifest = manifest
         self.manifest_status = manifest_status if manifest_status is not None else (200 if manifest is not None else 404)
         self.page_size = page_size
+        self.compare = compare if compare is not None else {"status": "identical", "behind_by": 0, "ahead_by": 0}
         self.calls: list[tuple] = []
 
     def __call__(self, cmd, **kwargs):
@@ -3738,6 +3752,13 @@ class snapshot_runner:
             probe.returncode = 1
             probe.stdout = "HTTP/2.0 404 Not Found\n\n" + json.dumps({"message": "Not Found"})
 
+            return probe
+
+        if "/compare/" in joined:
+            # The merged-check gate compares master...<base>; default "identical"
+            # means every snapshot test that does not opt in has no lag to judge
+            # (MUT:merged-check-stub-default-identical).
+            probe.stdout = "HTTP/2.0 200 OK\n\n" + json.dumps(self.compare)
             return probe
 
         if "/pulls/" in joined:
@@ -4534,12 +4555,13 @@ class lock_runner:
     (MUT:lock-single-ref).
     """
 
-    def __init__(self, pr, *, locks = None, status = 200, diff = None):
+    def __init__(self, pr, *, locks = None, status = 200, diff = None, compare = None):
         self.pr = pr
         #: {(path, ref): text}; a key that is missing answers 404.
         self.locks = dict(locks or {})
         self.status = status
         self.diff = diff if diff is not None else _diff_for("@@ -1,1 +1,1 @@\n-x\n+y\n", filename = "packages/vue/src/useHighlight.ts")
+        self.compare = compare if compare is not None else {"status": "identical", "behind_by": 0, "ahead_by": 0}
         self.calls: list[tuple] = []
 
     def __call__(self, cmd, **kwargs):
@@ -4579,6 +4601,10 @@ class lock_runner:
 
         if "/files" in joined:
             probe.stdout = "HTTP/2.0 200 OK\n\n" + json.dumps([{"filename": "packages/vue/src/useHighlight.ts"}])
+            return probe
+
+        if "/compare/" in joined:
+            probe.stdout = "HTTP/2.0 200 OK\n\n" + json.dumps(self.compare)
             return probe
 
         if "/pulls/" in joined:
@@ -4749,7 +4775,7 @@ class test_lock_dual_generation_on_the_merge_chain:
         assert blocking == [stale]
 
     def test_every_category_held_out_of_the_waiver_split_stays_blocking(self, monkeypatch):
-        """One list, so a ninth member without the callee-side clause is red here.
+        """One list, so a member without the callee-side clause is red here.
 
         The regex is widened to match everything, which is the shape a sloppy
         future edit produces; every category that rides `gated` must still come
@@ -4757,7 +4783,7 @@ class test_lock_dual_generation_on_the_merge_chain:
         ride `gated`, and this list is about the categories reaching `problems`.
         """
         monkeypatch.setattr(pr_gate_module, "_WAIVABLE_C3_RE", re.compile(r"^(?:verify record c3=(?P<c3>\d+) < 3|.*)$"))
-        categories = (pr_gate_module.COMMENT_GATE_CATEGORY, pr_gate_module.BODY_GATE_CATEGORY, pr_gate_module.LOCKFILE_GATE_CATEGORY, pr_gate_module.SNAPSHOT_GATE_CATEGORY, pr_gate_module.JSX_TEXT_GATE_CATEGORY, pr_gate_module.TEST_BOUNDARY_CATEGORY, pr_gate_module.LOCK_DUAL_GENERATION_CATEGORY)
+        categories = (pr_gate_module.COMMENT_GATE_CATEGORY, pr_gate_module.BODY_GATE_CATEGORY, pr_gate_module.LOCKFILE_GATE_CATEGORY, pr_gate_module.SNAPSHOT_GATE_CATEGORY, pr_gate_module.JSX_TEXT_GATE_CATEGORY, pr_gate_module.TEST_BOUNDARY_CATEGORY, pr_gate_module.LOCK_DUAL_GENERATION_CATEGORY, pr_gate_module.MERGED_CHECK_CATEGORY)
 
         for category in categories:
             shaped = f"{category}: verify record c3=0 < 3"
@@ -4788,3 +4814,273 @@ class test_cli_accepts_the_lock_dual_generation_flag:
             pr_gate_module.main(["check", "--help"])
 
         assert "--no-lock-dual-generation" in capsys.readouterr().out
+
+#: A declaration line the body gate also accepts (the inline-code command is its
+#: source). Used by the merged-check gate tests as the clean, declared body.
+MERGED_DECL = "merged-check: `cargo check --workspace --tests` on master@base+head\n"
+
+def merged_payload(body = None, *, base_sha = BASE_SHA, head = HEAD_SHA):
+    body_text = body if body is not None else GOOD_BODY + MERGED_DECL + GOOD_RECORD
+    return {"state": "open", "mergeable": True, "title": GOOD_TITLE, "head": {"sha": head, "ref": "merged-check-gate"}, "base": {"ref": "master", "sha": base_sha}, "body": body_text}
+
+class merged_runner:
+    """A gh stub answering the payload, diff/files/contents reads and the compare.
+
+    The compare answer is DIRECTION-SENSITIVE like the real API: comparing
+    ``master...<base>`` answers ``behind_by == behind`` while the reversed
+    ``<base>...master`` answers ``ahead_by == behind, behind_by == 0``. A gate
+    that reverts the operand order and still reads ``behind_by`` therefore sees
+    lag 0 and goes green — the exact silence this test forbids
+    (MUT:merged-check-compare-direction).
+    """
+
+    def __init__(self, pr, *, behind = 0, compare_status = 200, compare_payload = None, transport_error = False):
+        self.pr = pr
+        self.behind = behind
+        self.compare_status = compare_status
+        self.compare_payload = compare_payload
+        self.transport_error = transport_error
+        self.calls: list[tuple] = []
+
+    def __call__(self, cmd, **kwargs):
+        argv = [str(part) for part in cmd]
+        accepted = ""
+
+        for index, part in enumerate(argv):
+            if (part == "-H") and ((index + 1) < len(argv)):
+                accepted = argv[index + 1]
+
+        joined = " ".join(argv)
+        self.calls.append(tuple(argv))
+
+        class _response:
+            returncode = 0
+            stdout = ""
+            stderr = ""
+
+        probe = _response()
+
+        if accepted and ("vnd.github.diff" in accepted):
+            probe.stdout = "HTTP/2.0 200 OK\n\n" + NEUTRAL_DIFF
+            return probe
+
+        if "/files" in joined:
+            probe.stdout = "HTTP/2.0 200 OK\n\n" + json.dumps([{"filename": "docs/readme.md"}])
+            return probe
+
+        if "/contents/" in joined:
+            probe.returncode = 1
+            probe.stdout = "HTTP/2.0 404 Not Found\n\n" + json.dumps({"message": "Not Found"})
+            return probe
+
+        if "/compare/" in joined:
+            if self.transport_error:
+                probe.returncode = 1
+                probe.stderr = "Get https://api.github.com: TLS handshake timeout"
+                return probe
+
+            if self.compare_status != 200:
+                probe.returncode = 1
+                probe.stdout = f"HTTP/2.0 {self.compare_status} Error\n\n" + json.dumps({"message": "boom"})
+                return probe
+
+            if self.compare_payload is not None:
+                probe.stdout = "HTTP/2.0 200 OK\n\n" + json.dumps(self.compare_payload)
+                return probe
+
+            if f"/compare/{pr_gate_module.MERGED_CHECK_BRANCH}...{BASE_SHA}" in joined:
+                answer = {"status": "behind" if self.behind else "identical", "ahead_by": 0, "behind_by": self.behind}
+            elif f"/compare/{BASE_SHA}...{pr_gate_module.MERGED_CHECK_BRANCH}" in joined:
+                answer = {"status": "ahead" if self.behind else "identical", "ahead_by": self.behind, "behind_by": 0}
+            else:
+                raise AssertionError(f"unexpected compare endpoint: {joined}")
+
+            probe.stdout = "HTTP/2.0 200 OK\n\n" + json.dumps(answer)
+            return probe
+
+        if "/pulls/" in joined:
+            probe.stdout = "HTTP/2.0 200 OK\n\n" + json.dumps(self.pr)
+            return probe
+
+        raise AssertionError(f"unexpected gh call: {argv}")
+
+class test_merged_check_gate_on_the_merge_chain:
+    def _gate(self, runner, **kwargs):
+        return _gate("o/r", 1, HEAD_SHA, allow_cjk = False, do_merge = False, runner = runner, **kwargs)
+
+    def test_a_lagging_base_without_a_declaration_refuses(self, capsys):
+        # MUT:merged-check-behind-ignored -- treating behind_by 1 as "no lag"
+        # (behind_by <= 1) makes this lagging base with no declaration green.
+        runner = merged_runner(merged_payload(body = GOOD_BODY + GOOD_RECORD), behind = 1)
+        assert self._gate(runner) == 1
+        err = capsys.readouterr().err
+        assert "merged-check-gate:" in err, err
+        assert "behind" in err, err
+        assert "1 commit(s)" in err, err
+        assert "merged-check:" in err, err
+        assert "L14688" in err, err
+
+    def test_the_compare_direction_matches_the_real_api_semantics(self, capsys):
+        # MUT:merged-check-compare-direction -- flipping the URL to
+        # `<base>...master` while still reading behind_by makes the runner answer
+        # behind_by 0 and this refusal green.
+        runner = merged_runner(merged_payload(body = GOOD_BODY + GOOD_RECORD), behind = 1)
+        assert self._gate(runner) == 1
+        capsys.readouterr()
+        compares = [call for call in runner.calls if "/compare/" in " ".join(call)]
+        assert any(f"compare/{pr_gate_module.MERGED_CHECK_BRANCH}...{BASE_SHA}" in " ".join(call) for call in compares), compares
+
+    def test_a_declared_merged_tree_compile_passes(self, capsys):
+        # MUT:merged-check-declaration-ignored -- a gate that never accepts the
+        # declaration (or demands an exact wording) reddens this accepted body.
+        runner = merged_runner(merged_payload(), behind = 3)
+        assert self._gate(runner) == 0
+        out = capsys.readouterr().out
+        assert "3 commit(s) behind" in out, out
+        assert "body declares" in out, out
+        assert "merged-check:" in out, out
+
+    def test_an_empty_declaration_refuses(self, capsys):
+        # MUT:merged-check-empty-accepted -- counting an empty merged-check line
+        # as a declaration leaves the merged tree uncompiled yet green.
+        runner = merged_runner(merged_payload(body = GOOD_BODY + "merged-check:\n" + GOOD_RECORD), behind = 2)
+        assert self._gate(runner) == 1
+        err = capsys.readouterr().err
+        assert "empty" in err, err
+        assert "behind" in err, err
+        assert "L14688" in err, err
+
+    def test_a_zero_width_only_declaration_refuses(self, capsys):
+        # MUT:merged-check-empty-accepted -- zero-width characters are invisible,
+        # so a reason of only them must be empty to the declaration check.
+        runner = merged_runner(merged_payload(body = GOOD_BODY + "merged-check: \u200b\n" + GOOD_RECORD), behind = 2)
+        assert self._gate(runner) == 1
+        assert "empty" in capsys.readouterr().err
+
+    def test_an_indented_declaration_is_a_template(self, capsys):
+        # MUT:merged-check-fenced-template -- accepting an indented code block as
+        # a declaration lets a copied template stand in for a compile.
+        runner = merged_runner(merged_payload(body = GOOD_BODY + "    merged-check: `cargo check` on the merged tree\n" + GOOD_RECORD), behind = 2)
+        assert self._gate(runner) == 1
+        assert "indented code block" in capsys.readouterr().err
+
+    def test_a_fenced_declaration_is_a_template(self, capsys):
+        # MUT:merged-check-fenced-template -- a fenced code block is a template,
+        # not evidence the merged tree was compiled.
+        runner = merged_runner(merged_payload(body = GOOD_BODY + "```\nmerged-check: `cargo check` on the merged tree\n```\n" + GOOD_RECORD), behind = 2)
+        assert self._gate(runner) == 1
+        assert "no 'merged-check:' entry" in capsys.readouterr().err
+
+    def test_multiple_declarations_are_all_echoed(self, capsys):
+        # MUT:merged-check-multi-rejected -- refusing more than one declaration
+        # line would reject a PR that records both the backend and the frontend
+        # compile.
+        second = "merged-check: `npx vue-tsc --noEmit` on master@base+head\n"
+        runner = merged_runner(merged_payload(body = GOOD_BODY + MERGED_DECL + second + GOOD_RECORD), behind = 4)
+        assert self._gate(runner) == 0
+        out = capsys.readouterr().out
+        assert "cargo check --workspace --tests" in out, out
+        assert "vue-tsc" in out, out
+
+    def test_a_current_base_needs_no_declaration(self, capsys):
+        # MUT:merged-check-always-demand -- demanding the declaration even when
+        # the base is level with master reddens this clean run.
+        runner = merged_runner(merged_payload(body = GOOD_BODY + GOOD_RECORD), behind = 0)
+        assert self._gate(runner) == 0
+        out = capsys.readouterr().out
+        assert "not behind" in out, out
+        assert "behind_by=0" in out, out
+
+    def test_an_api_failure_refuses_blind(self, capsys):
+        # MUT:merged-check-api-skip -- treating a non-2xx compare as "no lag"
+        # would turn a failing endpoint into a green gate.
+        runner = merged_runner(merged_payload(), behind = 1, compare_status = 500)
+        assert self._gate(runner) == 1
+        err = capsys.readouterr().err
+        assert "merged-check-gate:" in err, err
+        assert "API" in err, err
+        assert "refusing blind" in err, err
+
+    def test_a_transport_failure_carries_the_retry_marker(self, capsys):
+        # MUT:merged-check-api-skip -- dropping the transport text from the
+        # refusal blinds the caller's retry regex to this transient failure.
+        runner = merged_runner(merged_payload(), behind = 1, transport_error = True)
+        assert self._gate(runner) == 1
+        err = capsys.readouterr().err
+        assert "merged-check-gate:" in err, err
+        assert re.search(r"transport failure|connection reset|timeout|TLS handshake|ImportError", err), err
+
+    @pytest.mark.parametrize("payload", [{}, {"status": "behind"}, {"behind_by": "3"}, {"behind_by": True}, {"behind_by": None}])
+    def test_a_compare_answer_without_an_integer_behind_by_refuses_blind(self, capsys, payload):
+        # MUT:merged-check-missing-field-zero -- defaulting a missing or non-int
+        # behind_by to 0 silently disables the gate on a malformed API answer.
+        runner = merged_runner(merged_payload(), behind = 1, compare_payload = payload)
+        assert self._gate(runner) == 1
+        err = capsys.readouterr().err
+        assert "no integer behind_by" in err, err
+        assert "refusing blind" in err, err
+
+    def test_a_payload_without_a_base_sha_is_inert_not_red(self, capsys):
+        # MUT:merged-check-empty-base-refused -- refusing an absent base.sha turns
+        # fixture payloads red instead of loudly inert.
+        pr = merged_payload()
+        del pr["base"]["sha"]
+        runner = merged_runner(pr, behind = 1)
+        assert self._gate(runner) == 0
+        out = capsys.readouterr().out
+        assert "no base commit SHA" in out, out
+
+    def test_the_break_glass_flag_skips_loudly(self, capsys):
+        # MUT:merged-check-break-glass-silent -- dropping the printed skip line
+        # makes an unrecorded break-glass a green line that certifies nothing.
+        runner = merged_runner(merged_payload(body = GOOD_BODY + GOOD_RECORD), behind = 1)
+        assert self._gate(runner, merged_check_gate = False) == 0
+        assert "SKIPPED by --no-merged-check" in capsys.readouterr().out
+
+    def test_a_signed_waiver_file_cannot_reach_it(self, tmp_path, capsys):
+        # MUT:merged-check-waivable -- the waivable set of the signed file stays
+        # c3 < 3: evidence of a compile is not an exception anyone can buy.
+        alerts = tmp_path / "_alerts"
+        alerts.mkdir(exist_ok = True)
+        waiver = alerts / "pr-merge-waiver-r-1.md"
+        waiver.write_text(_waiver_text(), encoding = "utf-8")
+        runner = merged_runner(merged_payload(body = GOOD_BODY + GOOD_RECORD), behind = 1)
+        assert self._gate(runner, waiver = waiver) == 1
+        assert "merged-check-gate:" in capsys.readouterr().err
+
+    def test_the_category_is_never_waivable(self, monkeypatch):
+        # MUT:merged-check-waivable -- dropping the category clause in
+        # split_waivable reddens this pair once the regex is widened.
+        monkeypatch.setattr(pr_gate_module, "_WAIVABLE_C3_RE", re.compile(r"^(?:verify record c3=(?P<c3>\d+) < 3|merged-check-gate: )"))
+        refusal = "merged-check-gate: the PR base is 1 commit(s) behind master and the body carries no 'merged-check:' entry — merge-tree clean is not compile evidence (L14688); compile the head merged onto current master and record it"
+        blocking, waivable = pr_gate_module.split_waivable(["verify record c3=0 < 3", refusal])
+        assert waivable == ["verify record c3=0 < 3"]
+        assert blocking == [refusal]
+
+class test_cli_accepts_the_merged_check_flag:
+    def test_both_lanes_take_the_switch(self, monkeypatch):
+        # MUT:merged-check-flag-unwired -- a parsed flag that never reaches
+        # _gate reddens this wiring check.
+        seen: dict = {}
+
+        def fake_gate(repo, pr, expect_head, **kwargs):
+            seen.update(kwargs)
+            return 0
+
+        monkeypatch.setattr(pr_gate_module, "_gate", fake_gate)
+
+        for lane in ("check", "merge"):
+            assert pr_gate_module.main([lane, "--repo", "o/r", "--pr", "1", "--expect-head", HEAD_SHA, "--no-merged-check"]) == 0
+            assert seen["merged_check_gate"] is False
+            assert seen["do_merge"] is (lane == "merge")
+
+        assert pr_gate_module.main(["check", "--repo", "o/r", "--pr", "1", "--expect-head", HEAD_SHA]) == 0
+        assert seen["merged_check_gate"] is True
+
+    def test_the_switch_is_in_the_help_text(self, capsys):
+        # MUT:merged-check-flag-unwired -- a break-glass flag a human cannot find
+        # in --help is not a channel.
+        with pytest.raises(SystemExit):
+            pr_gate_module.main(["check", "--help"])
+
+        assert "--no-merged-check" in capsys.readouterr().out
