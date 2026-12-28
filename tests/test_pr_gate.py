@@ -4827,15 +4827,18 @@ class merged_runner:
     """A gh stub answering the payload, diff/files/contents reads and the compare.
 
     The compare answer is DIRECTION-SENSITIVE like the real API: comparing
-    ``master...<base>`` answers ``behind_by == behind`` while the reversed
-    ``<base>...master`` answers ``ahead_by == behind, behind_by == 0``. A gate
+    ``<branch>...<base>`` answers ``behind_by == behind`` while the reversed
+    ``<base>...<branch>`` answers ``ahead_by == behind, behind_by == 0``. A gate
     that reverts the operand order and still reads ``behind_by`` therefore sees
     lag 0 and goes green — the exact silence this test forbids
-    (MUT:merged-check-compare-direction).
+    (MUT:merged-check-compare-direction). ``branch`` is the target base branch
+    (``--base``, default ``master``); any other compare endpoint answers 404
+    like GitHub does for a branch the repository does not have.
     """
 
-    def __init__(self, pr, *, behind = 0, compare_status = 200, compare_payload = None, transport_error = False):
+    def __init__(self, pr, *, behind = 0, compare_status = 200, compare_payload = None, transport_error = False, base = "master"):
         self.pr = pr
+        self.base = base
         self.behind = behind
         self.compare_status = compare_status
         self.compare_payload = compare_payload
@@ -4888,12 +4891,14 @@ class merged_runner:
                 probe.stdout = "HTTP/2.0 200 OK\n\n" + json.dumps(self.compare_payload)
                 return probe
 
-            if f"/compare/{pr_gate_module.MERGED_CHECK_BRANCH}...{BASE_SHA}" in joined:
+            if f"/compare/{self.base}...{BASE_SHA}" in joined:
                 answer = {"status": "behind" if self.behind else "identical", "ahead_by": 0, "behind_by": self.behind}
-            elif f"/compare/{BASE_SHA}...{pr_gate_module.MERGED_CHECK_BRANCH}" in joined:
+            elif f"/compare/{BASE_SHA}...{self.base}" in joined:
                 answer = {"status": "ahead" if self.behind else "identical", "ahead_by": self.behind, "behind_by": 0}
             else:
-                raise AssertionError(f"unexpected compare endpoint: {joined}")
+                probe.returncode = 1
+                probe.stdout = "HTTP/2.0 404 Not Found\n\n" + json.dumps({"message": "Not Found"})
+                return probe
 
             probe.stdout = "HTTP/2.0 200 OK\n\n" + json.dumps(answer)
             return probe
@@ -4928,7 +4933,22 @@ class test_merged_check_gate_on_the_merge_chain:
         assert self._gate(runner) == 1
         capsys.readouterr()
         compares = [call for call in runner.calls if "/compare/" in " ".join(call)]
-        assert any(f"compare/{pr_gate_module.MERGED_CHECK_BRANCH}...{BASE_SHA}" in " ".join(call) for call in compares), compares
+        assert any(f"compare/master...{BASE_SHA}" in " ".join(call) for call in compares), compares
+
+    def test_a_main_base_repo_compares_against_main(self, capsys):
+        # MUT:merged-check-base-ignored -- hardcoding master instead of the
+        # --base value answers 404 for a main-only repository and this refusal
+        # names master instead of main.
+        pr = merged_payload(body = GOOD_BODY + GOOD_RECORD)
+        pr["base"]["ref"] = "main"
+        runner = merged_runner(pr, behind = 1, base = "main")
+        assert self._gate(runner, base = "main") == 1
+        err = capsys.readouterr().err
+        assert "1 commit(s) behind main" in err, err
+        assert "through the GitHub API" not in err, err
+        compares = [call for call in runner.calls if "/compare/" in " ".join(call)]
+        assert any(f"compare/main...{BASE_SHA}" in " ".join(call) for call in compares), compares
+        assert not any(f"compare/master...{BASE_SHA}" in " ".join(call) for call in compares), compares
 
     def test_a_declared_merged_tree_compile_passes(self, capsys):
         # MUT:merged-check-declaration-ignored -- a gate that never accepts the
