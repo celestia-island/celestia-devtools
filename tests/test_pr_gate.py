@@ -4985,6 +4985,15 @@ class test_merged_check_gate_on_the_merge_chain:
         assert self._gate(runner) == 1
         assert "no 'merged-check:' entry" in capsys.readouterr().err
 
+    def test_the_shared_helper_keeps_indented_lines_out_of_both_channels(self):
+        # MUT:prose-entry-helper-indented -- dropping the indentation guard in
+        # _prose_entries turns an indented waiver line into a grant and an
+        # indented mention into a declaration, reddening both assertions.
+        grant, problems = pr_gate_module.comment_waiver(GOOD_BODY + "    comment-gate-waiver: this indented line has enough characters\n")
+        assert grant is None, grant
+        assert any("indented code block" in problem for problem in problems), problems
+        assert pr_gate_module.merged_check_declaration(GOOD_BODY + "    merged-check: this indented line is a template\n") is None
+
     def test_a_fenced_declaration_is_a_template(self, capsys):
         # MUT:merged-check-fenced-accepted -- a fenced code block is a template,
         # not evidence the merged tree was compiled.

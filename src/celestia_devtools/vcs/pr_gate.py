@@ -1003,23 +1003,21 @@ def body_waiver(body: str) -> tuple[comment_grant | None, list[str]]:
     """
     return _gate_waiver(body, "body-gate-waiver")
 
-def _gate_waiver(body: str, token: str) -> tuple[comment_grant | None, list[str]]:
-    """Read one gate's PR-body exception; ``(grant, problems)``.
+def _prose_entries(body: str, token: str) -> tuple[list[tuple[str, str]], list[str]]:
+    """Prose lines matching one :func:`_gate_entry_re` entry; ``(entries, indented)``.
 
-    This is the ONE channel that may exempt a gate refusal (the signed
-    ``--waiver`` file cannot: its waivable set stays exactly the ``c3 < 3``
-    floor, and ``split_waivable`` proves it). The entry is deliberately a
-    different token per gate, on a different surface, so waiving a gate is a
-    visible act in the PR text a maintainer reads — not a hidden flag.
-
-    Fenced blocks are excluded (an entry in a code fence is a template, not a
-    grant); an indented entry is excluded for the same reason (the verify
-    record refuses that shape too); two entries are refused (a PR gets one
-    exception per gate, not a list); a reason below
-    :data:`COMMENT_WAIVER_REASON_MIN` is refused, zero-width characters first.
+    ONE parser for every PR-body entry channel: the waiver tokens
+    (`comment-gate-waiver:` / `body-gate-waiver:` / ...) and the
+    `merged-check:` declaration all call this, so the fence exclusion, the cheap
+    token prescreen, the indentation rule (``COMMENT_WAIVER_INDENT_RE``'s shape:
+    a tab or four-plus spaces) and the line-shape match cannot drift into
+    different rules. ``entries`` is ``[(stripped_line, raw_reason)]`` in body
+    order — reasons are left unstripped of decoration and zero-width characters so
+    each caller applies its own floor; ``indented`` is the stripped lines whose
+    indented mention the waiver channel refuses.
     """
     entry_re = _gate_entry_re(token)
-    fenced, prose, unclosed = _split_fences(body)
+    _fenced, prose, _unclosed = _split_fences(body)
     entries: list[tuple[str, str]] = []
     indented: list[str] = []
 
@@ -1039,6 +1037,29 @@ def _gate_waiver(body: str, token: str) -> tuple[comment_grant | None, list[str]
 
             if match:
                 entries.append((stripped, match.group("reason").strip()))
+
+    return entries, indented
+
+def _gate_waiver(body: str, token: str) -> tuple[comment_grant | None, list[str]]:
+    """Read one gate's PR-body exception; ``(grant, problems)``.
+
+    This is the ONE channel that may exempt a gate refusal (the signed
+    ``--waiver`` file cannot: its waivable set stays exactly the ``c3 < 3``
+    floor, and ``split_waivable`` proves it). The entry is deliberately a
+    different token per gate, on a different surface, so waiving a gate is a
+    visible act in the PR text a maintainer reads — not a hidden flag.
+
+    Fenced blocks are excluded (an entry in a code fence is a template, not a
+    grant); an indented entry is excluded for the same reason (the verify
+    record refuses that shape too); two entries are refused (a PR gets one
+    exception per gate, not a list); a reason below
+    :data:`COMMENT_WAIVER_REASON_MIN` is refused, zero-width characters first.
+    The entry scan itself is :func:`_prose_entries`, shared with the
+    merged-check declaration so the fence / indentation rules cannot drift.
+    """
+    entry_re = _gate_entry_re(token)
+    fenced, prose, unclosed = _split_fences(body)
+    entries, indented = _prose_entries(body, token)
 
     problems: list[str] = []
 
@@ -2015,30 +2036,13 @@ def merged_check_declaration(body: str) -> tuple[str, str] | None:
     prose (review 450 S2-3). Each entry is one physical line, so a reason is
     single-line by construction.
     """
-    entry_re = _gate_entry_re("merged-check")
-    _fenced, prose, _unclosed = _split_fences(body)
+    entries, _indented = _prose_entries(body, "merged-check")
 
-    for raw_line in prose:
-        stripped = raw_line.strip()
+    if not entries:
+        return None
 
-        # Cheap prefix test first: the loose pattern matches too much for a scan
-        # that runs over every line of every PR body.
-        if re.search("merged-check", stripped, re.IGNORECASE) is None:
-            continue
-
-        lead = raw_line[: len(raw_line) - len(raw_line.lstrip())]
-
-        if ("\t" in lead) or (len(lead) >= 4):
-            # An indented mention is a template, not a declaration.
-            continue
-
-        match = entry_re.match(raw_line)
-
-        if match:
-            reason = _visible_len_text(_strip_decoration(match.group("reason").strip()))
-            return stripped, reason
-
-    return None
+    stripped, raw_reason = entries[0]
+    return stripped, _visible_len_text(_strip_decoration(raw_reason))
 
 def merged_check_problems(repo: str, pr: int, base_sha: str, head_sha: str, body: str, *, base: str = DEFAULT_BASE, runner = None) -> list[str]:
     """Require a `merged-check:` declaration when this PR's base lags the target branch.
@@ -2075,7 +2079,7 @@ def merged_check_problems(repo: str, pr: int, base_sha: str, head_sha: str, body
     that branch has not moved since the base) -> no declaration needed. When
     `behind_by >= 1` the PR body must carry at least one prose line
     `merged-check: <reason>`, parsed by the same :func:`_gate_entry_re` family
-    as `body-gate-ok:` / `comment-gate-waiver:` (fenced and indented lines are
+    as `comment-gate-waiver:` / `body-gate-waiver:` (fenced and indented lines are
     templates, not declarations; each line is single-line by construction, and
     the reason must be non-empty — no wording is prescribed, though the command
     and tree are the natural content). The FIRST prose declaration is the one
