@@ -1,22 +1,37 @@
 #!/usr/bin/env python3
-"""wt-link — worktree node_modules / cargo-deps auto-linking (AGENTS [[worktree]]).
+"""wt-link — worktree private dependency views + legacy cache linking.
+
+The private model is the default: a worktree owns its node_modules and
+target (no shared cache symlinks), every pnpm-lock.yaml root installs
+privately, and `verify --private` refuses any old shared view.
+
+Legacy shared farms remain reachable only through an explicit
+``--legacy-link`` flag on `worktree` / `sweep`. The post-checkout hook no
+longer links anything automatically.
 
 Single Python implementation replacing the bash `_hooks/post-checkout`
 linking half + `_tools/wt-sweep.sh`, per the 2026-09-15 user directive
 (workspace tooling is Python unless there is a compelling reason).
 
 Modes
-  sweep               apply linking to every two-segment worktree under
-                      /mnt/work/codespace/_worktree, then VERIFY the outcome
-                      per worktree (every expected link exists and points
-                      at the main checkout). Non-zero exit if any
-                      verification fails — the silent exit-0 bug of the
-                      bash sweep this replaces.
-  worktree <path>     apply linking to ONE worktree (git hook entrypoint);
-                      never raises — the hook contract is exit 0, EXCEPT
-                      lock contention which exits 4 (W2-7 install mutex).
+  sweep [--legacy-link] [--log PATH] [--refresh-fingerprint]
+                      default: READ-ONLY fleet report listing legacy cache
+                      symlinks and pnpm lock-root counts; no links written.
+                      --legacy-link: apply old shared-farm linking and verify
+                      every two-segment worktree (mutex, fingerprint and
+                      rc-4 behaviour unchanged for that opt-in path).
+  worktree <path> [--legacy-link]
+                      default: no-op with a skip line (hook entrypoint, exit
+                      0). --legacy-link: link ONE legacy shared-farm worktree
+                      (mutex; lock contention exits 4, W2-7).
+  verify <path> --private [--require-real-node-modules]
+                      private-model gate: refuse any node_modules symlink at
+                      any depth, any target or target/*/deps symlink. With
+                      --require-real-node-modules, every pnpm-lock.yaml root
+                      must have a real node_modules directory. Lock-free and
+                      read-only; used by wt_new after private installs.
   verify <path> [--strict]
-                      strict verification, plus two drift checks. (a)
+                      legacy shared-farm verification, plus drift checks. (a)
                       fingerprint (W2-6): the lockfile hashes recorded in
                       the worktree's .wt-link-fingerprint.json at link time
                       are compared against the main checkout's current
@@ -70,9 +85,9 @@ Modes
                       realpath folds through the worktree's node_modules link
                       back into the main store: WRITTEN-THROUGH-DEEP, likewise
                       a warning that ``--strict`` upgrades. Only ``verify`` reports these:
-                      wt_new's creation step and a manual call; ``sweep`` and
-                      the post-checkout hook link caches and never verify.
-  selftest            offline assertions on a throwaway fixture (358; the
+                      a manual call; the legacy ``sweep`` verifies its own
+                      link farm.
+  selftest            offline assertions on a throwaway fixture (367; the
                       version-identity cases stand in for easy-hydro #190
                       R4 — symlinked manifest 0.55.539 against the worktree's
                       own lockfile 0.55.540 — and pin both rc lanes:
@@ -82,18 +97,19 @@ Modes
 
 Install mutex (W2-7, L52 lesson: a concurrent install/link-npm-siblings
 once rewrote the shared main-checkout node_modules farm and gates
-silently tested unlocked dependency versions): every write mode
-(worktree / sweep) takes a non-blocking flock on
+silently tested unlocked dependency versions): every legacy write mode
+(worktree / sweep with --legacy-link) takes a non-blocking flock on
 /mnt/work/runner-shared/.wt-link-<repo>.lock before touching anything.
 Contended → error + rc 4 (sweep finishes the uncontended repos first,
 then exits 4). verify stays read-only on links and lock-free, except the
 L87 exclude backfill: it may append one line to the repo's local
 <common-gitdir>/info/exclude (unlocked — worst case a duplicate line).
 
-Fingerprint policy: `worktree` mode records .wt-link-fingerprint.json
-when it creates links or when none exists yet (creation-time baseline,
-never silently refreshed — refreshing would mask the very drift we want
-to see). `sweep` never writes fingerprints into other agents' worktrees
+Fingerprint policy (legacy): `worktree --legacy-link` records
+.wt-link-fingerprint.json when it creates links or when none exists yet
+(creation-time baseline, never silently refreshed — refreshing would mask
+the very drift we want to see). Legacy `sweep` never writes fingerprints
+into other agents' worktrees
 by default; pass --refresh-fingerprint to (re)record for every verified
 worktree as a deliberate operator action.
 
@@ -1910,6 +1926,86 @@ def check_installed_versions(worktree: str) -> list[str]:
 
     return drifts
 
+_PRIVATE_PRUNE_DIRS = (".git", "node_modules", "target", ".venv", ".pnpm-store", ".cache")
+
+
+def pnpm_lock_roots(path: str) -> list[str]:
+    """Every pnpm project root under *path* (directories with a lockfile)."""
+    roots: list[str] = []
+    for root, dirs, files in os.walk(path):
+        dirs[:] = [d for d in dirs if d not in _PRIVATE_PRUNE_DIRS]
+        if "pnpm-lock.yaml" in files:
+            roots.append(root)
+    return sorted(roots)
+
+
+def private_cache_links(path: str) -> list[str]:
+    """Cache symlinks that belong to the old shared-view model.
+
+    Any ``node_modules`` symlink at any depth is a shared dependency view.
+    ``target`` itself, or ``target/*/deps`` inside it, being a symlink is the
+    Rust cache view. The private model creates neither; both are refused here
+    even when they happen to resolve.
+    """
+    problems: list[str] = []
+    for root, dirs, files in os.walk(path):
+        if "node_modules" in dirs or "node_modules" in files:
+            candidate = os.path.join(root, "node_modules")
+            if os.path.islink(candidate):
+                problems.append(
+                    f"{os.path.relpath(candidate, path)} -> {os.readlink(candidate)}"
+                )
+        dirs[:] = [d for d in dirs if d not in _PRIVATE_PRUNE_DIRS]
+    target_dir = os.path.join(path, "target")
+    if os.path.islink(target_dir):
+        problems.append(f"target -> {os.readlink(target_dir)}")
+    elif os.path.isdir(target_dir):
+        for entry in sorted(os.scandir(target_dir), key=lambda e: e.name):
+            if not entry.is_dir(follow_symlinks=False):
+                continue
+            deps = os.path.join(target_dir, entry.name, "deps")
+            if os.path.islink(deps):
+                problems.append(
+                    f"{os.path.relpath(deps, path)} -> {os.readlink(deps)}"
+                )
+    return problems
+
+
+def private_verify_problems(path: str, require_real_node_modules: bool = False) -> tuple[list[str], list[str]]:
+    """Problems and lock roots for the per-worktree private dependency model."""
+    roots = pnpm_lock_roots(path)
+    problems = [f"PRIVATE-SHARED-LINK {p}" for p in private_cache_links(path)]
+    if require_real_node_modules:
+        for root in roots:
+            node_modules = os.path.join(root, "node_modules")
+            if os.path.islink(node_modules):
+                continue  # already reported as PRIVATE-SHARED-LINK
+            if not os.path.isdir(node_modules):
+                rel = os.path.relpath(root, path) or "."
+                problems.append(
+                    f"PRIVATE-NODE-MODULES-MISSING {rel}: pnpm-lock.yaml root "
+                    f"has no real node_modules after install"
+                )
+    return problems, roots
+
+
+def cmd_verify_private(path: str, require_real_node_modules: bool = False) -> int:
+    """Verify a worktree runs its own dependency view, not a shared link farm."""
+    if not os.path.isdir(path):
+        print(f"[wt-link] FAIL {path}: not a directory", file=sys.stderr)
+        return 1
+    problems, roots = private_verify_problems(path, require_real_node_modules)
+    if problems:
+        for problem in problems:
+            print(f"[wt-link] VERIFY-FAIL {path}: {problem}", file=sys.stderr)
+        return 1
+    print(
+        f"[wt-link] OK {path}: private dependency view, {len(roots)} pnpm lock "
+        f"root(s), 0 shared cache link(s)"
+    )
+    return 0
+
+
 def cmd_verify(path: str, strict: bool = False) -> int:
     """Strict entrypoint for wt_new.py / doctors: never pretends success.
 
@@ -2069,10 +2165,21 @@ def cmd_verify(path: str, strict: bool = False) -> int:
     return 0
 
 
-def cmd_worktree(path: str) -> int:
+def cmd_worktree(path: str, legacy_link: bool = False) -> int:
     """Hook entrypoint: never raises, exit 0, report reasons to stderr.
     Exception: install-mutex contention exits 4 (W2-7) — racing a concurrent
-    install/sweep is exactly the L52 pollution scenario the mutex prevents."""
+    install/sweep is exactly the L52 pollution scenario the mutex prevents.
+
+    Automatic linking is OFF. Legacy farms are repaired only when an operator
+    passes ``legacy_link=True`` explicitly; the post-checkout hook no longer
+    calls this in the private model."""
+    if not legacy_link:
+        print(
+            f"[wt-link] skip {path}: automatic cache linking is disabled; "
+            f"pass --legacy-link to repair an existing shared farm",
+            file=sys.stderr,
+        )
+        return 0
     try:
         main, reason = classify_worktree(path)
         if main is None:
@@ -2132,7 +2239,54 @@ def active_build_worktrees() -> set[str]:
     return out
 
 
-def cmd_sweep(log_path: str, refresh_fingerprint: bool = False) -> int:
+def _sweep_private_report(log_path: str) -> int:
+    """Read-only fleet report for the private model; no links are written."""
+    lines: list[str] = []
+    worktree_count = 0
+    legacy = 0
+    lock_total = 0
+    for repo in sorted(os.listdir(PREFIX)):
+        repo_dir = os.path.join(PREFIX, repo)
+        if not os.path.isdir(repo_dir):
+            continue
+        for slug in sorted(os.listdir(repo_dir)):
+            wt = os.path.join(repo_dir, slug)
+            if not os.path.isdir(wt) or wt.count(os.sep) != WORKTREE_SEPS:
+                continue
+            worktree_count += 1
+            main, reason = classify_worktree(wt)
+            if main is None:
+                lines.append(f"SKIP({reason}): {wt}")
+                continue
+            _problems, roots = private_verify_problems(wt, False)
+            lock_total += len(roots)
+            link_problems = private_cache_links(wt)
+            if link_problems:
+                legacy += 1
+                lines.append(
+                    f"LEGACY-LINK {wt}: {len(link_problems)} cache symlink(s); "
+                    f"private migration not done"
+                )
+            else:
+                lines.append(f"OK {wt}: private-safe ({len(roots)} pnpm lock root(s))")
+    lines.insert(0, f"== wt-link sweep (private read-only): {worktree_count} candidate worktrees ==")
+    lines.append(
+        f"== sweep complete: {legacy} legacy-link worktree(s), {lock_total} pnpm lock "
+        f"root(s); automatic linking disabled (use --legacy-link to repair old farms) =="
+    )
+    text = "\n".join(lines) + "\n"
+    try:
+        with open(log_path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    except OSError as exc:
+        print(f"[wt-link] WARN cannot write log {log_path}: {exc}", file=sys.stderr)
+    print(text, end="")
+    return 0
+
+
+def cmd_sweep(log_path: str, refresh_fingerprint: bool = False, legacy_link: bool = False) -> int:
+    if not legacy_link:
+        return _sweep_private_report(log_path)
     lines: list[str] = []
     failures = 0
     lock_busy = 0
@@ -2827,10 +2981,20 @@ def cmd_selftest() -> int:
         check(got_main == main and reason == "ok",
               f"classify: {got_main} {reason}")
 
-        # 2: the real install flow (hook entrypoint) links + fingerprints
+        # 2: the hook entrypoint no longer links by default (private model)
+        with redirect_stdout(io.StringIO()) as _so, redirect_stderr(io.StringIO()) as se:
+            rc_default = cmd_worktree(wt)
+        check(rc_default == 0 and "automatic cache linking is disabled" in se.getvalue(),
+              f"default worktree call must skip linking: rc={rc_default} err={se.getvalue()!r}")
+        for rel in ("node_modules", "packages/webui/node_modules",
+                    "target/debug/deps"):
+            check(not os.path.islink(os.path.join(wt, rel)),
+                  f"default worktree call created a cache link: {rel}")
+
+        # 2b: the legacy install flow links + fingerprints only when opted in
         with redirect_stdout(io.StringIO()) as _so, redirect_stderr(io.StringIO()) as _se:
-            rc = cmd_worktree(wt)
-        check(rc == 0, f"cmd_worktree rc={rc}")
+            rc = cmd_worktree(wt, legacy_link=True)
+        check(rc == 0, f"cmd_worktree legacy rc={rc}")
 
         # 3-4: the three cache symlinks exist
         linked, _skipped, _warn, total = apply_links(wt, main)
@@ -2912,7 +3076,7 @@ def cmd_selftest() -> int:
 
         # 13: cmd_worktree under a held lock exits 4 (W2-7)
         with redirect_stdout(io.StringIO()) as _so, redirect_stderr(io.StringIO()) as se:
-            rc = cmd_worktree(wt)
+            rc = cmd_worktree(wt, legacy_link=True)
         check(rc == RC_LOCK_BUSY and "LOCK-BUSY" in se.getvalue(),
               f"worktree under lock: rc={rc} err={se.getvalue()!r}")
         os.close(fd2)
@@ -3023,7 +3187,7 @@ def cmd_selftest() -> int:
             lane = os.path.join(run, "base", "mainrepo", slug)
             _g(["worktree", "add", "-q", "-b", slug, lane], main)
             with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-                cmd_worktree(lane)
+                cmd_worktree(lane, legacy_link=True)
             return lane
 
         # (a) designed sharing: webui/node_modules is the link apply_links built.
@@ -3434,6 +3598,41 @@ def cmd_selftest() -> int:
         at_cap_rel = os.path.join("a", "b", "c", "d", "node_modules", "at-cap")
         check(len(deep_walk) == 1 and deep_walk[0].startswith(at_cap_rel + " -> "),
               f"the deep walk must honour farm_check's depth cap, prune list and .pnpm skip: {deep_walk}")
+
+        # Private dependency model: every lock root owns its node_modules;
+        # no node_modules or target/deps cache symlinks are allowed.
+        private_root = os.path.join(run, "private-fixture")
+        os.makedirs(os.path.join(private_root, "packages", "webui", "node_modules"), exist_ok=True)
+        os.makedirs(os.path.join(private_root, "node_modules"), exist_ok=True)
+        os.makedirs(os.path.join(private_root, "target", "debug", "deps"), exist_ok=True)
+        Path(os.path.join(private_root, "pnpm-lock.yaml")).write_text("lockfileMarker: 1\n")
+        Path(os.path.join(private_root, "packages", "webui", "pnpm-lock.yaml")).write_text("lockfileMarker: 2\n")
+        private_problems, private_roots = private_verify_problems(private_root, True)
+        check(private_problems == [] and len(private_roots) == 2,
+              f"private view with real node_modules must pass: {private_problems} roots={private_roots}")
+        nested_nm = os.path.join(private_root, "packages", "webui", "node_modules")
+        target_donor = os.path.join(run, "private-donor")
+        os.makedirs(target_donor, exist_ok=True)
+        import shutil
+        shutil.rmtree(nested_nm)
+        os.symlink(target_donor, nested_nm)
+        private_problems, _ = private_verify_problems(private_root, True)
+        check(any("PRIVATE-SHARED-LINK" in p and "packages/webui/node_modules" in p for p in private_problems),
+              f"a nested node_modules symlink must fail the private gate: {private_problems}")
+        os.remove(nested_nm)
+        private_problems, _ = private_verify_problems(private_root, True)
+        check(any("PRIVATE-NODE-MODULES-MISSING" in p and "packages/webui" in p for p in private_problems),
+              f"a missing lock-root node_modules must fail the strict private gate: {private_problems}")
+        private_problems, _ = private_verify_problems(private_root, False)
+        check(private_problems == [],
+              f"the symlink-only private gate must not demand node_modules: {private_problems}")
+        target_deps = os.path.join(private_root, "target", "debug", "deps")
+        shutil.rmtree(target_deps)
+        os.symlink(target_donor, target_deps)
+        private_problems, _ = private_verify_problems(private_root, False)
+        check(any("PRIVATE-SHARED-LINK" in p and "target/debug/deps" in p for p in private_problems),
+              f"a target/deps symlink must fail the private gate: {private_problems}")
+        os.remove(target_deps)
     finally:
         PREFIX, MAIN_ROOT, WORKTREE_SEPS, LOCK_DIR, WORKTREE_PREFIXES = saved
         assert run.startswith(os.path.join(saved[0], "zz-selftest-wtlink")), run
@@ -3455,14 +3654,18 @@ def cmd_selftest() -> int:
 def main() -> int:
     ap = argparse.ArgumentParser(prog="wt-link")
     sub = ap.add_subparsers(dest="mode", required=True)
-    sw = sub.add_parser("sweep", help="link + verify every worktree")
+    sw = sub.add_parser("sweep", help="private read-only fleet report (legacy repair with --legacy-link)")
     sw.add_argument("--log", default="/mnt/work/wt-link-sweep.log")
     sw.add_argument("--refresh-fingerprint", action="store_true",
                     help="(re)record the dependency fingerprint in every "
                          "verified worktree — deliberate operator action; "
                          "default sweep never writes into others' worktrees")
-    wt = sub.add_parser("worktree", help="link one worktree (hook entrypoint)")
+    sw.add_argument("--legacy-link", action="store_true",
+                    help="repair and verify legacy shared-farm symlinks (opt-in only)")
+    wt = sub.add_parser("worktree", help="automatic linking is disabled; --legacy-link repairs old farms")
     wt.add_argument("path")
+    wt.add_argument("--legacy-link", action="store_true",
+                    help="link one legacy shared-farm worktree explicitly")
     vf = sub.add_parser("verify", help="strictly verify one worktree's cache links")
     vf.add_argument("path")
     vf.add_argument("--strict", action="store_true",
@@ -3470,15 +3673,23 @@ def main() -> int:
                          "installed family package version disagrees with its "
                          "own lockfile); default only warns, because an "
                          "un-merged branch bump is a legitimate state")
+    vf.add_argument("--private", action="store_true",
+                    help="verify the per-worktree private dependency view (no "
+                         "shared node_modules/target symlinks)")
+    vf.add_argument("--require-real-node-modules", action="store_true",
+                    help="with --private: every pnpm-lock.yaml root must have a "
+                         "real node_modules directory")
     st = sub.add_parser("selftest", help="offline assertions")
     args = ap.parse_args()
     if args.mode == "sweep":
-        return cmd_sweep(args.log, args.refresh_fingerprint)
+        return cmd_sweep(args.log, args.refresh_fingerprint, legacy_link=args.legacy_link)
     if args.mode == "verify":
+        if args.private:
+            return cmd_verify_private(args.path, args.require_real_node_modules)
         return cmd_verify(args.path, strict = args.strict)
     if args.mode == "selftest":
         return cmd_selftest()
-    return cmd_worktree(args.path)
+    return cmd_worktree(args.path, legacy_link=args.legacy_link)
 
 
 if __name__ == "__main__":
