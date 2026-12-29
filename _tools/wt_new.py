@@ -8,15 +8,17 @@ Invariants (AGENTS [[worktree]]):
      branch created from `origin/<trunk>`.  Reusing a path or branch is
      refused.  The trunk is derived from `origin/HEAD` (fallback `master`);
      most repos trunk on `master`, GitHub Pages repos on `main`.
-  3. Cache symlinks (node_modules + target/*/deps) are created and strictly
-     verified before the command reports success.  A half-created worktree is
-     removed rather than left behind.
+  3. Dependencies are PRIVATE to each worktree. No node_modules or
+     target/*/deps cache symlinks are created; every pnpm-lock.yaml root gets
+     its own `pnpm install --frozen-lockfile --prefer-offline`, then the
+     private gate verifies there is no shared cache view. Any failure removes
+     the half-created worktree; `--skip-deps` is the explicit opt-out.
   4. Generated artifacts that fresh worktrees cannot materialize (gitignored
       build outputs in the main checkout — SEED_ARTIFACTS below) are seeded
       as symlinks best effort; a seed failure warns instead of rolling back.
 
 Usage:
-  python3 _tools/wt_new.py <repo> <slug> [--no-fetch] [--dry-run] [--require-links]
+  python3 _tools/wt_new.py <repo> <slug> [--no-fetch] [--dry-run] [--skip-deps]
 
 Exit codes: 0 success / 1 refused or failed / 2 usage.
 """
@@ -27,6 +29,7 @@ import argparse
 import importlib.util
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -54,11 +57,10 @@ SLUG_RE = re.compile(r"^[.]?[A-Za-z0-9][A-Za-z0-9._-]*$")
 # their own: they are gitignored build outputs living only in the main
 # checkout's install face, and tests/typecheck import them (the chest webui
 # protocol metas broke LoginView/RegisterView at import resolution twice,
-# 2026-11-07). Seeded as symlinks into the main checkout — the same sharing
-# semantics as the node_modules links, so regenerations in the main checkout
-# propagate. Missing in the main checkout → skipped silently (the repo has
-# not been installed yet; the agent can run the generating command or copy
-# manually, exactly as before this table existed).
+# 2026-11-07). These are generated artifacts, not dependency caches, and are
+# still seeded as symlinks from the main checkout; missing → skipped silently.
+# The private dependency model deliberately does not create the old
+# node_modules / target cache symlinks.
 SEED_ARTIFACTS: dict[str, tuple[str, ...]] = {
     "shittim-chest": ("packages/webui/.generated",),
 }
@@ -68,6 +70,47 @@ def git(args: list[str], cwd: Path, timeout: int = 120) -> subprocess.CompletedP
     return subprocess.run(
         ["git", *args], cwd=cwd, capture_output=True, text=True, timeout=timeout
     )
+
+
+_PNPM_PRUNE_DIRS = (".git", "node_modules", "target", ".venv", ".pnpm-store", ".cache")
+
+
+def pnpm_lock_roots(root: Path) -> list[Path]:
+    """Every pnpm project root under *root* (directories holding a lockfile)."""
+    roots: list[Path] = []
+    for current, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in _PNPM_PRUNE_DIRS]
+        if "pnpm-lock.yaml" in files:
+            roots.append(Path(current))
+    return sorted(roots)
+
+
+def install_private_dependencies(target: Path, roots: list[Path]) -> tuple[bool, str]:
+    """Install each pnpm project into its own node_modules; never create links."""
+    if not roots:
+        return True, "no pnpm lock roots"
+    pnpm = os.environ.get("WT_NEW_PNPM") or shutil.which("pnpm")
+    if not pnpm:
+        return False, "pnpm not found on PATH (install Node/pnpm or pass --skip-deps)"
+    env = os.environ.copy()
+    env["CI"] = "true"
+    for root in roots:
+        rel = root.relative_to(target) if root != target else Path(".")
+        print(f"   deps: pnpm install --frozen-lockfile --prefer-offline ({rel})", file=sys.stderr)
+        try:
+            done = subprocess.run(
+                [pnpm, "install", "--frozen-lockfile", "--prefer-offline"],
+                cwd=root, env=env, capture_output=True, text=True, timeout=1800,
+            )
+        except subprocess.TimeoutExpired as exc:
+            out = (exc.stdout or "") if isinstance(exc.stdout, str) else ""
+            return False, f"pnpm install timed out in {rel}: {out[-2000:]}"
+        except OSError as exc:
+            return False, f"cannot run pnpm in {rel}: {exc}"
+        if done.returncode != 0:
+            output = ((done.stdout or "") + "\n" + (done.stderr or "")).strip()
+            return False, f"pnpm install failed in {rel} (rc {done.returncode}): {output[-4000:]}"
+    return True, f"{len(roots)} pnpm lock root(s) installed privately"
 
 
 def fail(msg: str) -> int:
@@ -394,6 +437,87 @@ def _selftest() -> int:
     check(git(["branch", "--list", "rb2-slug"], rb2_repo).stdout.strip() == "",
           "prune cleared the stale registration before branch -D")
     os.chmod(rb2_target, 0o755)
+
+    # 16: private pnpm dependency install. Every lock root (including nested
+    # projects) gets its own install; node_modules/target and .git trees are
+    # pruned; a failing root stops the run; no cache symlinks are created.
+    run.mkdir(parents=True, exist_ok=True)
+    dep_fixture = run / "dep-fixture"
+    nested = dep_fixture / "packages" / "webui"
+    (dep_fixture / "node_modules").mkdir(parents=True)
+    nested.mkdir(parents=True)
+    (dep_fixture / "node_modules" / "pnpm-lock.yaml").write_text("ignored\n")
+    (dep_fixture / "pnpm-lock.yaml").write_text("lockfileMarker: root\n")
+    (nested / "pnpm-lock.yaml").write_text("lockfileMarker: nested\n")
+    (dep_fixture / "target").mkdir()
+    (dep_fixture / "target" / "pnpm-lock.yaml").write_text("ignored\n")
+    roots = pnpm_lock_roots(dep_fixture)
+    rel_roots = [str(p.relative_to(dep_fixture)) for p in roots]
+    check(rel_roots == [".", "packages/webui"],
+          f"pnpm lock roots must include nested projects and prune node_modules/target: {rel_roots}")
+    fake_log = run / "fake-pnpm.log"
+    fake_pnpm = run / "fake-pnpm"
+    fake_pnpm.write_text(
+        "#!/bin/sh\n"
+        f"printf '%s|%s\\n' \"$PWD\" \"$*\" >> '{fake_log}'\n"
+        "case \"$PWD\" in *\"${FAKE_PNPM_FAIL_SUFFIX:-__never__}\")\n"
+        "  echo 'fake pnpm failure' >&2; exit 7;;\n"
+        "esac\n"
+        "mkdir -p node_modules || exit 9\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    os.chmod(fake_pnpm, 0o755)
+    saved_env = {k: os.environ.get(k) for k in ("WT_NEW_PNPM", "FAKE_PNPM_FAIL_SUFFIX")}
+    try:
+        os.environ["WT_NEW_PNPM"] = str(fake_pnpm)
+        os.environ.pop("FAKE_PNPM_FAIL_SUFFIX", None)
+        installed, note = install_private_dependencies(dep_fixture, roots)
+        check(installed and len(roots) == 2, f"private pnpm install must succeed for both roots: {note}")
+        check((dep_fixture / "node_modules").is_dir() and not (dep_fixture / "node_modules").is_symlink(),
+              "the root node_modules must be a real directory")
+        check((nested / "node_modules").is_dir() and not (nested / "node_modules").is_symlink(),
+              "the nested node_modules must be a real directory")
+        logged = fake_log.read_text().splitlines()
+        check(len(logged) == 2 and all("install --frozen-lockfile --prefer-offline" in line for line in logged),
+              f"both lock roots must get frozen prefer-offline installs: {logged}")
+
+        os.environ["FAKE_PNPM_FAIL_SUFFIX"] = "packages/webui"
+        installed, note = install_private_dependencies(dep_fixture, roots)
+        check(not installed and "packages/webui" in note and "rc 7" in note,
+              f"a failing nested install must stop and report its root: {note}")
+
+        os.environ["WT_NEW_PNPM"] = str(run / "no-such-pnpm")
+        installed, note = install_private_dependencies(dep_fixture, roots)
+        check(not installed and "cannot run pnpm" in note,
+              f"a missing pnpm binary must fail closed: {note}")
+
+        # MUT:pnpm-not-found-fail-closed -- dropping the "if not pnpm" guard
+        # hands None to subprocess.run and crashes outside the (TimeoutExpired,
+        # OSError) handler; no WT_NEW_PNPM and no pnpm on PATH must return the
+        # fail-closed message instead.
+        saved_path = os.environ.get("PATH")
+        try:
+            os.environ.pop("WT_NEW_PNPM", None)
+            empty_path = run / "empty-path"
+            empty_path.mkdir()
+            os.environ["PATH"] = str(empty_path)
+            installed, note = install_private_dependencies(dep_fixture, roots)
+            check(not installed and "pnpm not found on PATH" in note,
+                  f"a PATH without pnpm must fail closed: {note}")
+        finally:
+            if saved_path is None:
+                os.environ.pop("PATH", None)
+            else:
+                os.environ["PATH"] = saved_path
+    finally:
+        for key, value in saved_env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+    shutil.rmtree(run, ignore_errors=True)
     print(f"wt-new selftest: {ok} ok, {fail_count} fail")
     return 0 if fail_count == 0 else 1
 
@@ -423,8 +547,8 @@ def main() -> int:
     ap.add_argument("slug")
     ap.add_argument("--no-fetch", action="store_true", help="skip git fetch (offline)")
     ap.add_argument("--dry-run", action="store_true", help="print the plan, change nothing")
-    ap.add_argument("--require-links", action="store_true",
-                    help="fail if the main checkout has no node_modules/target caches")
+    ap.add_argument("--skip-deps", action="store_true",
+                    help="skip the private pnpm installs (explicit opt-out; never falls back to cache links)")
     ap.add_argument("--selftest", action="store_true",
                     help="run the offline assertions instead of creating a worktree")
     ap.add_argument("--owner", default=None,
@@ -565,35 +689,27 @@ def main() -> int:
     if listed.returncode != 0 or f"worktree {target}\n" not in listed.stdout:
         return rollback(target, a.slug, main_repo, "worktree 注册校验失败（git worktree list 未按写入拼写解析），已回滚")
 
-    # Mandatory cache links + strict verification.  The post-checkout hook also
-    # runs, but this step is the contract: success means verified, not "hook ran".
-    # The LINK step fails fast with a rollback (the 2026-12-19 residue: a
-    # LOCK-BUSY rc 4 here used to fall through to verify, whose rollback then
-    # raced a still-held lock and left the registration + branch behind).
-    linked = subprocess.run(
-        [sys.executable, str(WT_LINK), "worktree", str(target)],
-        capture_output=True, text=True, timeout=180,
-    )
-    if linked.stdout.strip():
-        print(linked.stdout.strip())
-    if linked.stderr.strip():
-        print(linked.stderr.strip(), file=sys.stderr)
-    if linked.returncode != 0:
-        return rollback(target, a.slug, main_repo, f"缓存软链失败（rc {linked.returncode}，含 LOCK-BUSY），已回滚 {target}")
-    verified = subprocess.run(
-        [sys.executable, str(WT_LINK), "verify", str(target)],
-        capture_output=True, text=True, timeout=180,
-    )
+    # Private dependency view: no node_modules or target/*/deps symlinks.
+    # Each pnpm lock root gets its own install; verification is still the
+    # contract, and any failure removes the half-created worktree.
+    lock_roots = pnpm_lock_roots(target)
+    if a.skip_deps:
+        deps_note = "private pnpm install skipped by --skip-deps"
+        print(f"[wt-new] {deps_note}: {len(lock_roots)} pnpm lock root(s)", file=sys.stderr)
+    else:
+        installed, deps_note = install_private_dependencies(target, lock_roots)
+        if not installed:
+            return rollback(target, a.slug, main_repo, f"私有依赖安装失败，已回滚 {target}：{deps_note}")
+    verify_cmd = [sys.executable, str(WT_LINK), "verify", str(target), "--private"]
+    if not a.skip_deps:
+        verify_cmd.append("--require-real-node-modules")
+    verified = subprocess.run(verify_cmd, capture_output=True, text=True, timeout=180)
     print(verified.stdout.strip())
     if verified.returncode != 0:
-        print(verified.stderr.strip(), file=sys.stderr)
+        if verified.stderr.strip():
+            print(verified.stderr.strip(), file=sys.stderr)
         # Do not leave a half-usable worktree behind.
-        return rollback(target, a.slug, main_repo, f"缓存软链验证失败，已回滚 {target}")
-
-    source_match = re.search(r"(\d+) cache link\(s\) verified", verified.stdout)
-    source_count = int(source_match.group(1)) if source_match else 0
-    if a.require_links and source_count == 0:
-        return rollback(target, a.slug, main_repo, "主 checkout 没有可链接缓存；先在主 checkout install 再重试")
+        return rollback(target, a.slug, main_repo, f"private 依赖门禁失败，已回滚 {target}")
 
     # Seed generated artifacts (best effort — a failure here is a warning,
     # not a rollback: the affected tests fail loudly at import resolution and
@@ -618,7 +734,7 @@ def main() -> int:
     head = git(["rev-parse", "--short", "HEAD"], target)
     print(f"✅ worktree ready: {target}")
     print(f"   branch {a.slug} @ {head.stdout.strip()} (origin/{trunk})")
-    print(f"   caches: {verified.stdout.strip() or '0 sources (main not installed?)'}")
+    print(f"   deps: {len(lock_roots)} pnpm lock root(s): {deps_note}; no shared cache links")
     mark_owner(target, a.repo, a.slug, a.owner, a.claim)
     return 0
 
