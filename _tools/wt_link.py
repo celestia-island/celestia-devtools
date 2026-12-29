@@ -3633,6 +3633,88 @@ def cmd_selftest() -> int:
         check(any("PRIVATE-SHARED-LINK" in p and "target/debug/deps" in p for p in private_problems),
               f"a target/deps symlink must fail the private gate: {private_problems}")
         os.remove(target_deps)
+
+        # 17: the CLI dispatch and the opt-in flags are the production entrypoint;
+        # exercising the functions directly let each main() branch below be
+        # deleted while the selftest stayed green.
+        # MUT:private-target-symlink-gate -- a symlink at the top-level target
+        # (not just target/<profile>/deps) must be refused.
+        target_link_root = os.path.join(run, "private-target-link")
+        os.makedirs(os.path.join(target_link_root, "node_modules"), exist_ok=True)
+        Path(os.path.join(target_link_root, "pnpm-lock.yaml")).write_text("lockfileMarker: target\n")
+        os.symlink(target_donor, os.path.join(target_link_root, "target"))
+        private_problems, _ = private_verify_problems(target_link_root, False)
+        check(any("PRIVATE-SHARED-LINK" in p and p.endswith("target -> " + target_donor) for p in private_problems),
+              f"a top-level target symlink must fail the private gate: {private_problems}")
+
+        def _run_main(argv: list[str]) -> tuple[int, str, str]:
+            saved_argv = sys.argv
+            sys.argv = ["wt-link", *argv]
+            so, se = io.StringIO(), io.StringIO()
+            try:
+                with redirect_stdout(so), redirect_stderr(se):
+                    try:
+                        rc = globals()["main"]()
+                    except SystemExit as exc:
+                        rc = exc.code if isinstance(exc.code, int) else 1
+            finally:
+                sys.argv = saved_argv
+            return rc, so.getvalue(), se.getvalue()
+
+        # MUT:verify-private-cli-dispatch -- verify --private must reach the
+        # private gate through main(), not fall back to legacy verify.
+        cli_root = os.path.join(run, "cli-private")
+        os.makedirs(os.path.join(cli_root, "node_modules"), exist_ok=True)
+        Path(os.path.join(cli_root, "pnpm-lock.yaml")).write_text("lockfileMarker: cli\n")
+        rc, out, err = _run_main(["verify", cli_root, "--private"])
+        check(rc == 0 and "private dependency view" in out and "1 pnpm lock root(s)" in out,
+              f"verify --private CLI must run the private gate: rc={rc} out={out!r} err={err!r}")
+        # MUT:private-require-real-cli-flag -- the strict flag parsed from the
+        # CLI must be passed through to cmd_verify_private.
+        cli_missing = os.path.join(run, "cli-private-missing")
+        os.makedirs(cli_missing, exist_ok=True)
+        Path(os.path.join(cli_missing, "pnpm-lock.yaml")).write_text("lockfileMarker: missing\n")
+        rc, out, err = _run_main(["verify", cli_missing, "--private"])
+        check(rc == 0 and "private dependency view" in out and "0 shared cache link(s)" in out,
+              f"verify --private without the strict flag must accept a missing node_modules: rc={rc} out={out!r} err={err!r}")
+        rc, out, err = _run_main(["verify", cli_missing, "--private", "--require-real-node-modules"])
+        check(rc == 1 and "PRIVATE-NODE-MODULES-MISSING" in err,
+              f"verify --private --require-real-node-modules CLI must refuse a missing node_modules: rc={rc} err={err!r}")
+        rc, out, err = _run_main(["verify", cli_root, "--private", "--require-real-node-modules"])
+        check(rc == 0 and "private dependency view" in out,
+              f"verify --private --require-real-node-modules CLI must pass with real node_modules: rc={rc} out={out!r} err={err!r}")
+
+        # MUT:sweep-readonly-default -- default sweep CLI must be the read-only
+        # report; deleting the branch would link the clean worktree below.
+        sweep_clean = os.path.join(run, "base", "mainrepo", "slug2")
+        _g(["worktree", "add", "-q", "-b", "slug2", sweep_clean], main)
+        sweep_log = os.path.join(run, "sweep-default.log")
+        rc, out, err = _run_main(["sweep", "--log", sweep_log])
+        check(rc == 0 and "wt-link sweep (private read-only)" in out
+              and "automatic linking disabled (use --legacy-link" in out,
+              f"default sweep CLI must be the private read-only report: rc={rc} out={out!r} err={err!r}")
+        check(not os.path.islink(os.path.join(sweep_clean, "node_modules"))
+              and not os.path.islink(os.path.join(sweep_clean, "target")),
+              "default sweep must not write cache links into a clean worktree")
+        # MUT:sweep-legacy-link-flag -- --legacy-link must be parsed and reach
+        # the legacy repair path.
+        rc, out, err = _run_main(["sweep", "--log", sweep_log, "--legacy-link"])
+        check(rc == 0 and "wt-link sweep (private read-only)" not in out and "candidate worktrees" in out,
+              f"sweep --legacy-link CLI must run the legacy sweep: rc={rc} out={out!r} err={err!r}")
+        check(os.path.islink(os.path.join(sweep_clean, "node_modules")),
+              f"sweep --legacy-link must repair a clean worktree's links: out={out!r} err={err!r}")
+
+        # MUT:worktree-legacy-link-flag -- worktree --legacy-link must be parsed
+        # and passed to cmd_worktree; the default call stays a no-op.
+        worktree_cli = os.path.join(run, "base", "mainrepo", "slug3")
+        _g(["worktree", "add", "-q", "-b", "slug3", worktree_cli], main)
+        rc, out, err = _run_main(["worktree", worktree_cli])
+        check(rc == 0 and "automatic cache linking is disabled" in err
+              and not os.path.islink(os.path.join(worktree_cli, "node_modules")),
+              f"worktree CLI default must skip linking: rc={rc} err={err!r}")
+        rc, out, err = _run_main(["worktree", worktree_cli, "--legacy-link"])
+        check(rc == 0 and os.path.islink(os.path.join(worktree_cli, "node_modules")),
+              f"worktree CLI --legacy-link must link the tree: rc={rc} out={out!r} err={err!r}")
     finally:
         PREFIX, MAIN_ROOT, WORKTREE_SEPS, LOCK_DIR, WORKTREE_PREFIXES = saved
         assert run.startswith(os.path.join(saved[0], "zz-selftest-wtlink")), run

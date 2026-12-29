@@ -491,6 +491,25 @@ def _selftest() -> int:
         installed, note = install_private_dependencies(dep_fixture, roots)
         check(not installed and "cannot run pnpm" in note,
               f"a missing pnpm binary must fail closed: {note}")
+
+        # MUT:pnpm-not-found-fail-closed -- dropping the "if not pnpm" guard
+        # hands None to subprocess.run and crashes outside the (TimeoutExpired,
+        # OSError) handler; no WT_NEW_PNPM and no pnpm on PATH must return the
+        # fail-closed message instead.
+        saved_path = os.environ.get("PATH")
+        try:
+            os.environ.pop("WT_NEW_PNPM", None)
+            empty_path = run / "empty-path"
+            empty_path.mkdir()
+            os.environ["PATH"] = str(empty_path)
+            installed, note = install_private_dependencies(dep_fixture, roots)
+            check(not installed and "pnpm not found on PATH" in note,
+                  f"a PATH without pnpm must fail closed: {note}")
+        finally:
+            if saved_path is None:
+                os.environ.pop("PATH", None)
+            else:
+                os.environ["PATH"] = saved_path
     finally:
         for key, value in saved_env.items():
             if value is None:

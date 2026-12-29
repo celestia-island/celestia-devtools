@@ -272,7 +272,7 @@ def test_non_canonical_spelling_written_is_read_back_canonical(repo: Path, tmp_p
 # `celestia-devtools/_tools/wt_new.py` as a subprocess: without them, deleting
 # the `mark_owner(...)` line from `main()` would leave every one of them green,
 # because the helper is only reachable through that line.
-def _fixture_workspace(tmp_path: Path, *, mirror_helper: bool) -> tuple[Path, Path]:
+def _fixture_workspace(tmp_path: Path, *, mirror_helper: bool, real_link: bool = False, lockfile: bool = False) -> tuple[Path, Path]:
     """A workspace-shaped tree outside the real one.
 
     ``<root>/_tools/wt_new.py`` is the real script. The helper is reachable only
@@ -292,12 +292,16 @@ def _fixture_workspace(tmp_path: Path, *, mirror_helper: bool) -> tuple[Path, Pa
     if mirror_helper:
         shutil.copytree(DEVTOOLS_SRC / "celestia_devtools", sibling_src / "celestia_devtools", dirs_exist_ok = True, ignore = shutil.ignore_patterns("__pycache__"))
 
-    # The real wt_link verifies links against /mnt/work/codespace/_worktree only,
-    # so it is stubbed here: link verification has its own suite, and the step
-    # this test is about is what happens after a successful create.
-    stub = "import sys\nmode = sys.argv[1] if len(sys.argv) > 1 else ''\n"
-    stub += "print('[wt-link-stub] OK' if mode == 'verify' else '[wt-link-stub] worktree')\n"
-    (fake / "_tools" / "wt_link.py").write_text(stub, encoding = "utf-8")
+    if real_link:
+        shutil.copyfile(Path(__file__).resolve().parents[1] / "_tools" / "wt_link.py", fake / "_tools" / "wt_link.py")
+    else:
+        # Most tests only need the post-create step, so wt_link is stubbed here.
+        # The cross-CLI seam tests pass real_link=True and drive the real script
+        # (its own legacy verify wants a /mnt/work/codespace shape, so the stub
+        # would silently ignore the --private/--require-real-node-modules argv).
+        stub = "import sys\nmode = sys.argv[1] if len(sys.argv) > 1 else ''\n"
+        stub += "print('[wt-link-stub] OK' if mode == 'verify' else '[wt-link-stub] worktree')\n"
+        (fake / "_tools" / "wt_link.py").write_text(stub, encoding = "utf-8")
     bare = tmp_path / "origin" / "repo.git"
     subprocess.run(["git", "init", "-q", "--bare", "-b", "master", str(bare)], check = True, capture_output = True)
     seed = tmp_path / "seed"
@@ -306,6 +310,8 @@ def _fixture_workspace(tmp_path: Path, *, mirror_helper: bool) -> tuple[Path, Pa
     _git(seed, "config", "user.email", "fixture@example.com")
     _git(seed, "config", "user.name", "fixture")
     (seed / "README.md").write_text("fixture\n", encoding = "utf-8")
+    if lockfile:
+        (seed / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n", encoding = "utf-8")
     _git(seed, "add", "-A")
     _git(seed, "commit", "-m", "seed")
     _git(seed, "remote", "add", "origin", str(bare))
@@ -317,6 +323,20 @@ def _fixture_workspace(tmp_path: Path, *, mirror_helper: bool) -> tuple[Path, Pa
     _git(repo, "config", "user.name", "fixture")
     _git(repo, "checkout", "-q", "-B", "master", "origin/master")
     return fake, repo
+
+def _write_fake_pnpm(path: Path, *, log: Path | None = None, create_node_modules: bool = True, fail: bool = False) -> Path:
+    lines = ["#!/bin/sh"]
+    if log is not None:
+        lines.append(f"printf '%s|%s\\n' \"$PWD\" \"$*\" >> '{log}'")
+    if fail:
+        lines += ["echo 'fake pnpm install refused' >&2", "exit 7"]
+    else:
+        if create_node_modules:
+            lines.append("mkdir -p node_modules || exit 9")
+        lines.append("exit 0")
+    path.write_text("\n".join(lines) + "\n", encoding = "utf-8")
+    path.chmod(0o755)
+    return path
 
 def _create(fake: Path, extra_env: dict[str, str] | None = None, script: str | None = None, extra_args: list[str] | None = None) -> subprocess.CompletedProcess:
     """Run the real script with a child environment that carries no PYTHONPATH.
@@ -669,3 +689,63 @@ def test_wt_new_fails_fast_when_the_private_gate_rejects(tmp_path: Path) -> None
     assert "private 依赖门禁失败" in result.stderr
     assert not (fake / "_worktree" / "fixture-repo" / "pinned").exists(), "worktree residue"
     assert _git(repo, "branch", "--list", "pinned").strip() == "", "branch residue"
+
+def test_wt_new_private_flow_verifies_through_the_real_wt_link_cli(tmp_path: Path) -> None:
+    # MUT:private-verify-cli-wiring -- the stub-based test above ignores the
+    # verify argv, so deleting "--private" from wt_new's verify_cmd stayed green;
+    # this test runs the REAL wt_link.py: without --private its legacy verify
+    # rejects the fixture path and wt_new exits 1 instead of 0.
+    fake, repo = _fixture_workspace(tmp_path, mirror_helper = False, real_link = True, lockfile = True)
+    log = tmp_path / "pnpm-calls.log"
+    fake_pnpm = _write_fake_pnpm(tmp_path / "fake-pnpm", log = log)
+    done = _create(fake, extra_env = {"WT_NEW_PNPM": str(fake_pnpm)})
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "private dependency view" in done.stdout
+    assert "1 pnpm lock root(s)" in done.stdout
+    tree = fake / "_worktree" / "fixture-repo" / "pinned"
+    node_modules = tree / "node_modules"
+    assert node_modules.is_dir() and not node_modules.is_symlink()
+    calls = log.read_text(encoding = "utf-8").splitlines()
+    assert len(calls) == 1 and calls[0].endswith("|install --frozen-lockfile --prefer-offline"), calls
+
+def test_wt_new_strict_private_gate_refuses_a_lock_root_without_node_modules(tmp_path: Path) -> None:
+    # MUT:private-require-real-node-modules -- dropping the strict flag from
+    # wt_new's verify_cmd leaves this run at rc=0 (private verify only refuses
+    # shared links); with the flag the real wt_link reports the missing lock-root
+    # node_modules and wt_new rolls the worktree and branch back.
+    fake, repo = _fixture_workspace(tmp_path, mirror_helper = False, real_link = True, lockfile = True)
+    fake_pnpm = _write_fake_pnpm(tmp_path / "fake-pnpm", create_node_modules = False)
+    done = _create(fake, extra_env = {"WT_NEW_PNPM": str(fake_pnpm)})
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "PRIVATE-NODE-MODULES-MISSING" in done.stderr
+    assert "private 依赖门禁失败" in done.stderr
+    assert not (fake / "_worktree" / "fixture-repo" / "pinned").exists(), "worktree residue"
+    assert _git(repo, "branch", "--list", "pinned").strip() == "", "branch residue"
+
+def test_wt_new_rolls_back_when_the_private_pnpm_install_fails(tmp_path: Path) -> None:
+    # MUT:private-install-failure-rollback -- removing the "if not installed"
+    # branch lets the run fall through to the verify failure message; this test
+    # requires the install-failure text, so that mutation reddens it.
+    fake, repo = _fixture_workspace(tmp_path, mirror_helper = False, real_link = True, lockfile = True)
+    fake_pnpm = _write_fake_pnpm(tmp_path / "fake-pnpm", fail = True)
+    done = _create(fake, extra_env = {"WT_NEW_PNPM": str(fake_pnpm)})
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "私有依赖安装失败" in done.stderr
+    assert "rc 7" in done.stderr
+    assert not (fake / "_worktree" / "fixture-repo" / "pinned").exists(), "worktree residue"
+    assert _git(repo, "branch", "--list", "pinned").strip() == "", "branch residue"
+
+def test_wt_new_skip_deps_is_an_explicit_install_opt_out(tmp_path: Path) -> None:
+    # MUT:skip-deps-opt-out -- making the skip_deps branch unreachable runs the
+    # fake pnpm and creates node_modules; this test requires no pnpm call and no
+    # node_modules, and the private verify still accepts the tree.
+    fake, repo = _fixture_workspace(tmp_path, mirror_helper = False, real_link = True, lockfile = True)
+    log = tmp_path / "pnpm-calls.log"
+    fake_pnpm = _write_fake_pnpm(tmp_path / "fake-pnpm", log = log)
+    done = _create(fake, extra_env = {"WT_NEW_PNPM": str(fake_pnpm)}, extra_args = ["--skip-deps"])
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "skipped by --skip-deps" in done.stderr
+    assert "private dependency view" in done.stdout
+    tree = fake / "_worktree" / "fixture-repo" / "pinned"
+    assert not (tree / "node_modules").exists()
+    assert not log.exists(), "pnpm must not run when --skip-deps is passed"
