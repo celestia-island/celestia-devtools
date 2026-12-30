@@ -36,7 +36,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW_DIR = REPO_ROOT / ".github" / "workflows"
 
 #: workflow file -> the step name whose run script routes the CLI choice.
-ROUTING_STEPS = {"commit-msg-lint.yml": "Ensure celestia-devtools", "family-versions.yml": "Family versions", "pr-title-check.yml": "Ensure celestia-devtools", "rules-lint.yml": "Ensure celestia-rules-lint", "style-lint.yml": "Ensure celestia-devtools", "verify-versions.yml": "Verify versions"}
+ROUTING_STEPS = {"ci-cache.yml": "Ensure celestia-devtools", "commit-msg-lint.yml": "Ensure celestia-devtools", "family-versions.yml": "Family versions", "pr-title-check.yml": "Ensure celestia-devtools", "rules-lint.yml": "Ensure celestia-rules-lint", "style-lint.yml": "Ensure celestia-devtools", "verify-versions.yml": "Verify versions"}
 
 #: Workflows whose fallback lane clones (vs pip-installing) at the ref.
 CLONE_LANE = frozenset({"family-versions.yml", "verify-versions.yml"})
@@ -77,7 +77,7 @@ def _run_routing(tmp_path: Path, filename: str, env_extra: dict[str, str]) -> tu
     # stub that echoes only its argv makes every lane look incapable and the
     # master-default fast path silently falls through to the clone/pip lane.
     # `$*` is echoed too, so the "was it used" assertion keeps working.
-    _help = ' '.join(("commit-msg-lint", "depspec-lint", "family-versions", "package-rules",
+    _help = ' '.join(("ci-cache", "commit-msg-lint", "depspec-lint", "family-versions", "package-rules",
                       "release-audit", "type-escapes", "ts-policy", "verify-versions",
                       "py-style", "cpp-style", "--disable"))
     _write_stub(stubs, "celestia-devtools", f'if [ "$1" = "--help" ]; then\n  echo "{_help}"\nelse\n  echo "STUB-PREINSTALLED-USED $*"\nfi\nexit 0')

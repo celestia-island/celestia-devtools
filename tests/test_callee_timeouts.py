@@ -45,6 +45,39 @@ def test_lint_callees_keep_the_lane_fallback():
     assert runner_input["required"] is False
     assert runner_input["default"] == ""
 
+def test_ci_cache_self_hosted_arm_does_not_depend_on_setup_python():
+    # S1: the farm is Debian 12, where actions/setup-python deterministically
+    # fails. The hosted lane keeps setup-python and its Python 3.11 baseline,
+    # while the self-hosted lane must take preinstalled python3 plus the
+    # Ensure celestia-devtools fallback chain that depspec-lint already proves.
+    # MUT: M-SETUP-PYTHON-UNCONDITIONAL -- dropping the setup-python step's if
+    # reds this assertion (the runner.environment gate is the contract).
+    document = yaml.safe_load((WORKFLOWS / "ci-cache.yml").read_text(encoding = "utf-8"))
+    steps = document["jobs"]["cache"]["steps"]
+    setup_python = [step for step in steps if str(step.get("uses", "")).startswith("actions/setup-python@")]
+    assert len(setup_python) == 1
+    condition = str(setup_python[0].get("if", ""))
+    assert "runner.environment" in condition
+    assert "github-hosted" in condition
+    assert setup_python[0]["with"]["python-version"] == "3.11"
+
+    ensure = [step for step in steps if step.get("name") == "Ensure celestia-devtools"]
+    assert len(ensure) == 1
+    script = str(ensure[0]["run"])
+    assert 'grep -qw ci-cache <<<"$DT_HELP"' in script
+    assert "PIP_BIN install --user --force-reinstall --break-system-packages" in script
+    assert "git+https://github.com/celestia-island/celestia-devtools.git@${DEVTOOLS_REF:-master}" in script
+    assert "git clone --depth 1 --branch" in script
+    # cache_policy parses YAML with PyYAML; the pure-stdlib clone arm must
+    # verify it and fail loudly, never let the audit die later unprepared.
+    assert "import celestia_devtools.ci.cache_policy, yaml" in script
+    assert "PyYAML missing" in script
+
+    audit = [step for step in steps if step.get("name") == "Audit cache steps"]
+    assert len(audit) == 1
+    assert "$DT_CMD ci-cache" in str(audit[0]["run"])
+    assert "python -m celestia_devtools.ci.cache_policy" not in str(audit[0]["run"])
+
 def test_semver_callee_reads_its_timeout_from_the_input():
     # The semver gate is the one callee whose runtime a caller may raise: a
     # baseline graph of ~1000 crates (plana) outlives the 60-minute literal.
