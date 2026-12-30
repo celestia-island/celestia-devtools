@@ -22,9 +22,62 @@ def test_lint_callees_cap_their_job_runtime():
         assert document["jobs"][job]["timeout-minutes"] == 60, filename
 
 def test_lint_callees_keep_the_lane_fallback():
-    for filename in ("commit-msg-lint.yml", "pr-title-check.yml"):
+    # ci-cache.yml joined this pin on 2026-12-30 (farm governance): its job
+    # hardcoded `ubuntu-latest`, so private-org callers hit the Actions-budget
+    # refusal on every master push. The expression is pinned verbatim AND as
+    # parsed YAML, so either spelling drift or a declaration drift reds this.
+    # MUT: M-CACHE-LANE-REVERT -- restoring `runs-on: ubuntu-latest` reds the
+    # ci-cache assertion below.
+    expression = """${{ fromJSON(inputs.runner || vars.LINT_RUNNER || '["ubuntu-latest"]') }}"""
+    callees = (("commit-msg-lint.yml", "lint"), ("pr-title-check.yml", "title"), ("depspec-lint.yml", "depspec"), ("ci-cache.yml", "cache"))
+
+    for filename, job in callees:
         text = (WORKFLOWS / filename).read_text(encoding = "utf-8")
-        assert "vars.LINT_RUNNER || '[\"ubuntu-latest\"]'" in text, filename
+        assert """vars.LINT_RUNNER || '["ubuntu-latest"]'""" in text, filename
+        assert expression in text, filename
+        assert yaml.safe_load(text)["jobs"][job]["runs-on"] == expression, filename
+
+    # The empty default is what lets a caller that passes no runner input still
+    # resolve the calling repository's LINT_RUNNER variable.
+    document = yaml.safe_load((WORKFLOWS / "ci-cache.yml").read_text(encoding = "utf-8"))
+    runner_input = document[True]["workflow_call"]["inputs"]["runner"]
+    assert runner_input["type"] == "string"
+    assert runner_input["required"] is False
+    assert runner_input["default"] == ""
+
+def test_ci_cache_self_hosted_arm_does_not_depend_on_setup_python():
+    # S1: the farm is Debian 12, where actions/setup-python deterministically
+    # fails. The hosted lane keeps setup-python and its Python 3.11 baseline,
+    # while the self-hosted lane must take preinstalled python3 plus the
+    # Ensure celestia-devtools fallback chain that depspec-lint already proves.
+    # MUT: M-SETUP-PYTHON-UNCONDITIONAL -- dropping the setup-python step's if
+    # reds this assertion (the runner.environment gate is the contract).
+    document = yaml.safe_load((WORKFLOWS / "ci-cache.yml").read_text(encoding = "utf-8"))
+    steps = document["jobs"]["cache"]["steps"]
+    setup_python = [step for step in steps if str(step.get("uses", "")).startswith("actions/setup-python@")]
+    assert len(setup_python) == 1
+    condition = str(setup_python[0].get("if", ""))
+    assert "runner.environment" in condition
+    assert "github-hosted" in condition
+    assert setup_python[0]["with"]["python-version"] == "3.11"
+
+    ensure = [step for step in steps if step.get("name") == "Ensure celestia-devtools"]
+    assert len(ensure) == 1
+    script = str(ensure[0]["run"])
+    assert 'grep -qw ci-cache <<<"$DT_HELP"' in script
+    assert "PIP_BIN install --user --force-reinstall --break-system-packages" in script
+    assert "git+https://github.com/celestia-island/celestia-devtools.git@${DEVTOOLS_REF:-master}" in script
+    assert "git clone --depth 1 --branch" in script
+    # cache_policy parses YAML with PyYAML; the pure-stdlib clone arm must
+    # verify it and fail loudly, never let the audit die later unprepared.
+    # MUT: M-CACHE-PYYAML-GUARD -- dropping the yaml import check reds below.
+    assert "import celestia_devtools.ci.cache_policy, yaml" in script
+    assert "PyYAML missing" in script
+
+    audit = [step for step in steps if step.get("name") == "Audit cache steps"]
+    assert len(audit) == 1
+    assert "$DT_CMD ci-cache" in str(audit[0]["run"])
+    assert "python -m celestia_devtools.ci.cache_policy" not in str(audit[0]["run"])
 
 def test_semver_callee_reads_its_timeout_from_the_input():
     # The semver gate is the one callee whose runtime a caller may raise: a

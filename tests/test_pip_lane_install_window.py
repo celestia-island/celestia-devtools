@@ -23,6 +23,7 @@ _PROBED = (
     "style-lint.yml",
     "commit-msg-lint.yml",
     "pr-title-check.yml",
+    "ci-cache.yml",
 )
 
 _LANE_BARE = re.compile(r"command -v celestia-devtools >/dev/null 2>&1; then")
