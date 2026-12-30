@@ -46,13 +46,14 @@ jobs:
     # commit-msg-lint): caller runner input > the calling repository's
     # LINT_RUNNER variable > hosted ubuntu-latest. The order applies to push
     # runs too: push runs in the same repository, so its own variables win.
-    # celestia-devtools itself sets LINT_RUNNER and therefore runs this job on
-    # its dispatcher lane, alongside the three sub-minute lint callees already
-    # served there. Repositories without the variable keep hosted ubuntu-latest;
-    # private repositories resolve to the self-hosted farm, because on
-    # 2026-12-30 their GitHub-hosted jobs were refused by the Actions budget
-    # (0-step runs, annotation "Actions budget is preventing further use"),
-    # leaving every master-push CI Cache Policy red.
+    # Public repositories that set the variable (celestia-devtools, aoba,
+    # akivili and noa all do) run this job on the self-hosted lane after merge;
+    # celestia-devtools itself lands on its dispatcher lane, alongside the three
+    # sub-minute lint callees already served there. Repositories without the
+    # variable keep hosted ubuntu-latest; private repositories resolve to the
+    # self-hosted farm, because on 2026-12-30 their GitHub-hosted jobs were
+    # refused by the Actions budget (0-step runs, annotation "Actions budget is
+    # preventing further use"), leaving every master-push CI cache policy red.
     # This is a sub-minute analysis of YAML, and a queued lint that
     # holds a PR behind real builds is the failure mode it exists to prevent.
     runs-on: ${{ fromJSON(inputs.runner || vars.LINT_RUNNER || '["ubuntu-latest"]') }}
