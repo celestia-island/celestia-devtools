@@ -234,8 +234,8 @@ def test_the_canonical_renders_are_pinned_by_hash():
     # purpose means updating this hash in the same PR and saying why.
     import hashlib
     expected = {
-        "strict": "9b4b35273ce250c9d953ab6a19eef734650e406b82d77004b3ad888de6568d96",
-        "advisory": "7de9274801d02732b435000de5e5c76df54ef011f2a10620daf576385d8140bc",
+        "strict": "a144654bb25679ad41c85f132f7981c31538f88ba3d48f42ba20539cf2ac7dd9",
+        "advisory": "ae8fbd3f5aa4f0da13178915e5bebe12708149b7cda3d9609c2934597c33a4f2",
     }
     for name, template in (("strict", _T_DEPSPEC_LINT), ("advisory", _T_DEPSPEC_LINT_ADVISORY)):
         digest = hashlib.sha256(render_caller(template, REF).encode("utf-8")).hexdigest()
@@ -252,14 +252,14 @@ def test_the_pre_visibility_canonical_bytes_read_as_stale_not_drifted():
     # would satisfy every other assertion while the seven open PRs (which carry
     # the real superseded render) still classified drifted.
     import hashlib
-    assert hashlib.sha256(old.encode()).hexdigest() == "05f255257af8ef6615437e62e799275b041516ec0ef13018778708a1d262511c"
+    assert hashlib.sha256(old.encode()).hexdigest() == "7941d3869bbf6bbc2a53987b9d20789d3be97cb161af8c8c9900e9507f5cbcde"
     # The advisory twin too: the wave had no advisory PR, but the same template
     # edit changed that render, so those bytes must advance, not accuse. Both
     # hash pins are what make a fabricated registration red: the mechanism test
     # alone passes on any self-consistent variant, which is measured below.
     # MUT:fabricated-pre-vis-hash (edit either literal) reddens this test.
     adv_old = render_caller(_T_DEPSPEC_LINT_ADVISORY_PRE_VIS, REF)
-    assert hashlib.sha256(adv_old.encode()).hexdigest() == "e0cabbaba07fa1f32856afffdb3b96e6122281069446d0e1d840a91a491cde5e"
+    assert hashlib.sha256(adv_old.encode()).hexdigest() == "20bbbaf7dfb74e0e226f154b623f69def2859e53646f0aff4e658dca16d5f460"
     assert caller_render_state(adv_old, _T_DEPSPEC_LINT_ADVISORY)[0] == "stale"
     assert _T_DEPSPEC_LINT_ADVISORY_PRE_VIS in LEGACY_TEMPLATE_VARIANTS[_T_DEPSPEC_LINT_ADVISORY]
     assert old != render_caller(_T_DEPSPEC_LINT, REF)

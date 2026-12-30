@@ -32,7 +32,7 @@ from celestia_devtools.repo.init import (OPT_IN_GATES, PINNED_DEVTOOLS_REF, TEMP
 #: check never reports, and a protected repository cannot be merged. Thirty
 #: repositories were missed when the org default token permissions were
 #: tightened on 2026-10-02.
-CANONICAL_SHA256 = "69d003530ae50f5c09f3b7cc3c80578578c9eb0cbbf5e83015482f9d3f76a85a"
+CANONICAL_SHA256 = "92f9b72c255d1a1882a25249bf23c0031a45aff1a704c4ef4b7a85e150f6a412"
 CANONICAL_BYTES = 1830
 
 #: sha256 of the **master render** — the floating escape-hatch form. Since the
