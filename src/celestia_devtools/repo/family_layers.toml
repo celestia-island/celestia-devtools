@@ -15,8 +15,8 @@
 # `[rust_layers.<family>]` table): a member deliberately parked on the previous
 # line must be listed there, otherwise the family's `line` is applied to it and
 # the gate reports a "different primitive" that does not exist.
-updated_at = "2026-12-27"
-source = "plana/.github/workflows/publish.yml + crates.io sparse index (index.crates.io; kirino-envelope re-read 2026-12-27); npm dist-tags from registry.npmjs.org (all rows re-read 2026-12-23; plana-celestia-types and the npm @celestia-island/plana-types row re-read 2026-12-25)"
+updated_at = "2026-12-30"
+source = "plana/.github/workflows/publish.yml + crates.io sparse index (index.crates.io; kirino-envelope re-read 2026-12-27; kirino-session re-read 2026-12-30); npm dist-tags from registry.npmjs.org (all rows re-read 2026-12-23; plana-celestia-types and the npm @celestia-island/plana-types row re-read 2026-12-25)"
 
 [plana_published]
 # member = published minor line (crates.io). A member that is not listed here
@@ -95,9 +95,11 @@ plana-provider-catalog = "0.16"
 [rust_layers.kirino]
 line = "0.14"
 why = "auth primitives: JWT/RBAC/sessions (Layer 0)"
-# kirino-session 0.11.0 is published (crates.io, re-read 2026-12-17). Consumers
-# that still declare ^0.7 / ^0.8 are real cross-generation drift (audit D5), not
-# a baseline gap.
+# kirino-session 0.12.0 is published (crates.io, 0.12.0 published 2026-12-27
+# 12:37Z, non-yanked stable, re-read 2026-12-30); the shittim-chest consumer
+# wave declares ^0.12, so this row must lead it. Consumers that still declare
+# ^0.7 / ^0.8 or ^0.11 are real cross-generation drift (audit D5), not a
+# baseline gap.
 # kirino-config is a separate primitive on its own published line (crates.io
 # 0.10.0, re-read 2026-12-17; registered at 0.9.2 on 2026-12-03): without this
 # entry the root crate's line would be applied to it, so the next root bump would
@@ -113,7 +115,7 @@ why = "auth primitives: JWT/RBAC/sessions (Layer 0)"
 # 2026-12-27: kirino-envelope 0.10 -> 0.11 (0.11.0 published 2026-12-27 11:40Z,
 # non-yanked stable on crates.io; the evernight/entelecheia consumer wave
 # declares ^0.11, so this row must lead it).
-crates = { kirino-session = "0.11", kirino-config = "0.10", kirino-envelope = "0.11", kirino-crypto = "0.4" }
+crates = { kirino-session = "0.12", kirino-config = "0.10", kirino-envelope = "0.11", kirino-crypto = "0.4" }
 
 [rust_layers.plana]
 # Umbrella line: 0.11 → 0.16 with the 2026-12-23 wave (see [plana_published]).
