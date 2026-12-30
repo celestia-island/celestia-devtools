@@ -70,6 +70,7 @@ def test_ci_cache_self_hosted_arm_does_not_depend_on_setup_python():
     assert "git clone --depth 1 --branch" in script
     # cache_policy parses YAML with PyYAML; the pure-stdlib clone arm must
     # verify it and fail loudly, never let the audit die later unprepared.
+    # MUT: M-CACHE-PYYAML-GUARD -- dropping the yaml import check reds below.
     assert "import celestia_devtools.ci.cache_policy, yaml" in script
     assert "PyYAML missing" in script
 
