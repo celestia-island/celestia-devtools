@@ -94,6 +94,20 @@ def test_an_unparked_member_follows_the_family_line(tmp_path, monkeypatch):
     findings = check(tmp_path)
     assert _levels(findings) == ["violation"], findings
 
+def test_the_kirino_session_row_admits_the_chest_consumer_line(tmp_path):
+    # shittim-chest declares ^0.12 (and uses the 0.12 client-id API). The bundled
+    # row must admit it, or every chest master push reports one violation; pinned
+    # by the 2026-12-30 row bump (MUT: revert the row to 0.11 and this reddens
+    # with the 0.11-line message).
+    _cargo(tmp_path, '[dependencies]\nkirino-session = { version = "^0.12" }\n')
+    assert check(tmp_path) == []
+
+def test_the_kirino_session_row_rejects_the_previous_line(tmp_path):
+    _cargo(tmp_path, '[dependencies]\nkirino-session = "^0.11"\n')
+    findings = check(tmp_path)
+    assert _levels(findings) == ["violation"], findings
+    assert "cannot resolve to the family's 0.12 line" in findings[0].message
+
 def test_kirino_from_git_master_is_not_a_finding(tmp_path):
     # §3.3 prescribes git references on master for cross-repo Rust dependencies
     # (entelecheia consumes kirino that way on purpose); reporting it made
