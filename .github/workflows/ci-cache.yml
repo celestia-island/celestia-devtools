@@ -24,10 +24,15 @@ on:
   workflow_call:
     inputs:
       devtools-ref:
-        description: "celestia-devtools git ref checked out for the gate module (P2-3: pinned callers pass their anchor — a full 40-hex SHA or a tag)."
+        description: "celestia-devtools git ref the gate module runs from (P2-3: pinned callers pass their anchor — a full 40-hex SHA or a tag)."
         required: false
         type: string
         default: "master"
+      runner:
+        description: 'JSON array of runner labels, e.g. ["ubuntu-latest"]; empty falls back to the calling repository LINT_RUNNER variable, then hosted.'
+        required: false
+        type: string
+        default: ""
 
 jobs:
   cache:
@@ -37,10 +42,21 @@ jobs:
     # deliberate exception: they are sub-minute, execute no pull request code, and
     # hold no secrets.
     name: Cache policy
-    # Hosted, like the commit-message and PR-title checks: this is a sub-minute, stdlib-only
-    # analysis of YAML, and a queued lint that holds a PR behind real builds is the failure
-    # mode it exists to prevent. Public repos are free and unlimited here.
-    runs-on: ubuntu-latest
+    # Lane resolution matches the lint callees (depspec-lint / pr-title-check /
+    # commit-msg-lint): caller runner input > the calling repository's
+    # LINT_RUNNER variable > hosted ubuntu-latest. The order applies to push
+    # runs too: push runs in the same repository, so its own variables win.
+    # Public repositories that set the variable (celestia-devtools, aoba,
+    # akivili and noa all do) run this job on the self-hosted lane after merge;
+    # celestia-devtools itself lands on its dispatcher lane, alongside the three
+    # sub-minute lint callees already served there. Repositories without the
+    # variable keep hosted ubuntu-latest; private repositories resolve to the
+    # self-hosted farm, because on 2026-12-30 their GitHub-hosted jobs were
+    # refused by the Actions budget (0-step runs, annotation "Actions budget is
+    # preventing further use"), leaving every master-push CI cache policy red.
+    # This is a sub-minute analysis of YAML, and a queued lint that
+    # holds a PR behind real builds is the failure mode it exists to prevent.
+    runs-on: ${{ fromJSON(inputs.runner || vars.LINT_RUNNER || '["ubuntu-latest"]') }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -48,33 +64,66 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Checkout celestia-devtools (for the gate itself)
-        uses: actions/checkout@v7
-        with:
-          repository: celestia-island/celestia-devtools
-          path: .devtools-gate
-          # P2-3: the caller's pin decides which snapshot of the gate module
-          # runs; floating callers keep master.
-          ref: ${{ inputs.devtools-ref }}
-
       - name: Set up Python
+        # Hosted runners keep the original Python 3.11 baseline. The org's
+        # Debian 12 self-hosted nodes have no build in the python-versions
+        # manifest, so setup-python fails there deterministically (the lint
+        # callees omit it for the same reason): self-hosted lanes use the
+        # preinstalled python3 and the Ensure celestia-devtools fallback below.
+        if: ${{ runner.environment == 'github-hosted' }}
         uses: actions/setup-python@v6
         with:
           python-version: "3.11"
 
-      - name: Install the gate
+      - name: Ensure celestia-devtools
+        # Same fallback chain as depspec-lint.yml / commit-msg-lint.yml:
+        # preinstalled CLI (master default only) -> pip install at DEVTOOLS_REF
+        # -> pip-less clone through PYTHONPATH. The cache policy gate parses
+        # YAML, so the pure-stdlib clone arm also checks PyYAML in the
+        # interpreter and fails loudly when it is absent instead of surfacing a
+        # later RuntimeError from the audit step.
         env:
+          DEVTOOLS_REF: ${{ inputs.devtools-ref }}
           PIP_NO_INPUT: "1"
         run: |
-          set -euo pipefail
-          python -m pip install --quiet PyYAML
-          export PYTHONPATH="$PWD/.devtools-gate/src"
-          python -c "import celestia_devtools.ci.cache_policy" \
-            || { echo "the gate module is missing from the checked-out celestia-devtools ref"; exit 1; }
+          DT_HELP="$(celestia-devtools --help 2>/dev/null || true)"
+          if [ "${DEVTOOLS_REF:-master}" = "master" ] && command -v celestia-devtools >/dev/null 2>&1 && grep -qw ci-cache <<<"$DT_HELP"; then
+            echo "devtools-ref is the master default; using preinstalled celestia-devtools: $(command -v celestia-devtools)"
+            echo "DT_CMD=celestia-devtools" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          PIP_BIN=""
+          if command -v pip >/dev/null 2>&1; then
+            PIP_BIN=pip
+          elif command -v pip3 >/dev/null 2>&1; then
+            PIP_BIN=pip3
+          elif python3 -c "import pip" >/dev/null 2>&1; then
+            PIP_BIN="python3 -m pip"
+          fi
+          if [ -n "$PIP_BIN" ]; then
+            export PATH="$HOME/.local/bin:$PATH"
+            if GIT_CONFIG_COUNT=0 $PIP_BIN install --user --force-reinstall --break-system-packages \
+                "git+https://github.com/celestia-island/celestia-devtools.git@${DEVTOOLS_REF:-master}" \
+              && command -v celestia-devtools >/dev/null 2>&1; then
+              echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+              echo "DT_CMD=celestia-devtools" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            echo "pip install unavailable or failed; falling back to the pip-less clone"
+          fi
+          DT_SRC="$RUNNER_TEMP/celestia-devtools"
+          rm -rf "$DT_SRC"
+          GIT_CONFIG_COUNT=0 git clone --depth 1 --branch "${DEVTOOLS_REF:-master}" \
+            https://github.com/celestia-island/celestia-devtools.git "$DT_SRC"
+          if ! PYTHONPATH="$DT_SRC/src" python3 -c "import celestia_devtools.ci.cache_policy, yaml" >/dev/null 2>&1; then
+            echo "pip-less bootstrap cannot import the cache policy gate (python3 or PyYAML missing)" >&2
+            exit 1
+          fi
+          echo "PYTHONPATH=$DT_SRC/src" >> "$GITHUB_ENV"
+          echo "DT_CMD=python3 -m celestia_devtools" >> "$GITHUB_ENV"
 
       - name: Audit cache steps
         env:
-          PYTHONPATH: "${{ github.workspace }}/.devtools-gate/src"
           # The audit target is the calling repository's checkout root. This is fixed to '.'
           # rather than taken from a `workflow_call` input: an input that no caller passes
           # buys nothing, and the declaration cost this file its ability to register at all
@@ -83,4 +132,4 @@ jobs:
         run: |
           set -euo pipefail
           # shellcheck disable=SC2086 — PATHS is a deliberate space-separated list
-          python -m celestia_devtools.ci.cache_policy ${PATHS:-.}
+          $DT_CMD ci-cache ${PATHS:-.}

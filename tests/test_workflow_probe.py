@@ -32,6 +32,7 @@ PROBED = (
     "style-lint.yml",
     "commit-msg-lint.yml",
     "pr-title-check.yml",
+    "ci-cache.yml",
 )
 
 #: `rules-lint` uses the standalone `celestia-rules-lint` console script, not a
@@ -53,6 +54,7 @@ EXPECTED = {
     "style-lint.yml": {"py-style", "cpp-style"},
     "commit-msg-lint.yml": {"commit-msg-lint"},
     "pr-title-check.yml": {"commit-msg-lint"},
+    "ci-cache.yml": {"ci-cache"},
 }
 
 # The old shape: `<cmd> --help >/dev/null 2>&1` as an exit-code probe. Any hit
@@ -172,6 +174,7 @@ def test_bootstrap_fallback_chain_still_present():
         "verify-versions.yml",
         "commit-msg-lint.yml",
         "pr-title-check.yml",
+        "ci-cache.yml",
     )
     for name in CLONE_LANES:
         assert "git clone --depth 1" in _read(name), f"{name}: clone lane missing"
@@ -182,7 +185,7 @@ def test_pip_lane_force_reinstalls_past_same_version_skips():
     # on an installed PKG-INFO version match and silently keep a stale
     # binary. Every workflow carrying the PIP_BIN lane must force the
     # reinstall.
-    for name in ("depspec-lint.yml", "commit-msg-lint.yml", "pr-title-check.yml"):
+    for name in ("depspec-lint.yml", "commit-msg-lint.yml", "pr-title-check.yml", "ci-cache.yml"):
         text = _read(name)
         assert "--force-reinstall" in text, (
             f"{name}: pip lane can skip a same-version reinstall"
