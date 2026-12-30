@@ -734,11 +734,11 @@ def selftest() -> int:
 
 def _selftest_controls(root: Path, failures: List[str], log: selftest_log) -> None:
     """The controls :func:`selftest` runs, split out so the body stays readable."""
-    _selftest_repo(root, "app", ["tools/run.sh", "tools/rogue.sh", "dist/app.js", "dist/m0d.mjs", "distro/app.js", "src/new.mjs", "src/old.mjs", "src/tool.js", "src/gen.js", "vendor/lib.js"])
+    _selftest_repo(root, "app", ["tools/run.sh", "tools/rogue.sh", "tools/legacy.sh.retired-20260101", "scripts/a.sh", "scripts/nested/b.sh", "dist/app.js", "dist/m0d.mjs", "distro/app.js", "src/new.mjs", "src/old.mjs", "src/tool.js", "src/gen.js", "vendor/lib.js"])
     helper = root / "_tools" / "node_modules" / "dep"
     helper.mkdir(parents = True, exist_ok = True)
     (helper / "helper.sh").write_text("#!/bin/sh\n", encoding = "utf-8")
-    body = "\n".join(["[exempt]", "\"app/tools/run.sh\" = \"installer\"", "", "[module_baseline]", "\"app/src/old.mjs\" = { classification = \"source-pending\", reason = \"migration wave\" }", "\"app/src/gen.js\" = { classification = \"artifact\", reason = \"generated bundle + drift test\" }"])
+    body = "\n".join(["[exempt]", "\"app/tools/run.sh\" = \"installer\"", "\"app/scripts/*.sh\" = \"registered glob\"", "", "[module_baseline]", "\"app/src/old.mjs\" = { classification = \"source-pending\", reason = \"migration wave\" }", "\"app/src/gen.js\" = { classification = \"artifact\", reason = \"generated bundle + drift test\" }"])
     result = _selftest_audit(root, body)
     by_path = {item.path: item for item in result.findings}
 
@@ -783,6 +783,23 @@ def _selftest_controls(root: Path, failures: List[str], log: selftest_log) -> No
     if "app/tools/run.sh" in by_path:
         failures.append("script-source: a registered .sh was still reported")
 
+    # A tracked legacy.sh.retired-<date> is out of scope by suffix selection
+    # alone; the ledger deliberately does not list it, so loosening the
+    # endswith filter into a substring match would surface it here
+    # (MUT:retired-out-of-scope).
+    log.negatives.append(".sh.retired-* out of scope")
+
+    if any(".retired-" in item.path for item in result.findings):
+        failures.append("script-source: a tracked .sh.retired-* file was reported; the suffix filter must stay endswith (MUT:retired-out-of-scope)")
+
+    # The [exempt] glob keeps registering a whole tree: both scripts sit under
+    # one pattern and neither may surface as a finding (MUT:exempt-glob).
+    log.negatives.append("[exempt] glob registers")
+
+    for globbed in ("app/scripts/a.sh", "app/scripts/nested/b.sh"):
+        if globbed in by_path:
+            failures.append("script-source: the [exempt] glob stopped covering %s (MUT:exempt-glob)" % globbed)
+
     log.negatives.append("build-output .js pruned")
 
     for pruned in ("app/dist/app.js", "app/vendor/lib.js"):
@@ -800,8 +817,8 @@ def _selftest_controls(root: Path, failures: List[str], log: selftest_log) -> No
     if sorted(result.source_pending_by_repo().items()) != [("app", 1)]:
         failures.append("accounting: source-pending per repository was %r, want [('app', 1)]" % sorted(result.source_pending_by_repo().items()))
 
-    if (result.checked, result.module_files, result.script_files, result.baselined) != (8, 6, 2, 2):
-        failures.append("accounting: (checked, module, script, baselined) = %r, want (8, 6, 2, 2)" % ((result.checked, result.module_files, result.script_files, result.baselined),))
+    if (result.checked, result.module_files, result.script_files, result.baselined) != (10, 6, 4, 2):
+        failures.append("accounting: (checked, module, script, baselined) = %r, want (10, 6, 4, 2)" % ((result.checked, result.module_files, result.script_files, result.baselined),))
 
     # Negative control: a GLOB entry must never silence a real file, and a
     # bogus exact path must not either. Both are reported stale.
@@ -884,6 +901,38 @@ def _selftest_controls(root: Path, failures: List[str], log: selftest_log) -> No
 
     if not {RULE_MJS, RULE_JS, RULE_SCRIPT} <= rules:
         failures.append("--json shape: the findings did not carry all three rule ids: %r" % sorted(rules))
+
+    # The script-side rc contract, isolated: with every module file registered,
+    # the only findings left are script-source ones, so rc=1 here is driven by
+    # the .sh half alone through the same failing determination the .mjs half
+    # rides, not a print-only side channel (MUT:sh-rc-red).
+    script_exempt = "\n".join(["[exempt]", "\"app/tools/run.sh\" = \"installer\"", "\"app/scripts/*.sh\" = \"registered glob\""])
+    script_modules = "\n".join(["", "[module_baseline]", "\"app/src/old.mjs\" = { classification = \"source-pending\", reason = \"wave\" }", "\"app/src/new.mjs\" = { classification = \"source-pending\", reason = \"wave\" }", "\"app/dist/m0d.mjs\" = { classification = \"source-pending\", reason = \"wave\" }", "\"app/src/tool.js\" = { classification = \"source-pending\", reason = \"wave\" }", "\"app/src/gen.js\" = { classification = \"artifact\", reason = \"generated\" }", "\"app/distro/app.js\" = { classification = \"artifact\", reason = \"generated\" }"])
+    _selftest_ledger(root, script_exempt + script_modules)
+    isolated = audit(root)
+    isolated_rules = {item.rule for item in isolated.findings}
+
+    if not isolated.findings:
+        failures.append("rc contract: the script-only state reported no findings; the unregistered .sh vanished (MUT:sh-rc-red)")
+    elif isolated_rules != {RULE_SCRIPT}:
+        failures.append("rc contract: the script-only state carried non-script findings: %r (MUT:sh-rc-red)" % sorted(isolated_rules))
+
+    if _capture_main([str(root)]) != 1:
+        failures.append("rc contract: an unregistered .sh did not exit 1 (MUT:sh-rc-red)")
+
+    if _capture_main([str(root), "--warn-only"]) != 0:
+        failures.append("rc contract: --warn-only did not exit 0 for an unregistered .sh")
+
+    log.positives.append("unregistered .sh rc red")
+
+    # Registering the offender returns the same state to green: rc 0 with no
+    # findings at all (MUT:sh-rc-green).
+    _selftest_ledger(root, script_exempt + "\n\"app/tools/rogue.sh\" = \"registered\"\n" + script_modules)
+
+    if _capture_main([str(root)]) != 0:
+        failures.append("rc contract: a registered .sh did not exit 0 (MUT:sh-rc-green)")
+
+    log.negatives.append("registered .sh rc green")
 
 def _capture_main(argv: Sequence[str]) -> int:
     """Run :func:`main` with its streams captured, returning the exit code."""

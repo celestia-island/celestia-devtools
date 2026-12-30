@@ -570,7 +570,7 @@ def test_selftest_banner_enumerates_the_controls_that_ran(capsys):
     """The banner is derived from the control lists, not hand-written (MUT:selftest-banner)."""
     assert selftest() == 0
     banner = capsys.readouterr().out.strip()
-    assert banner == "selftest OK: 5 positive control(s) [mjs-source red, js-source red, script-source red, .mjs under dist/ red, distro/ judged]; 8 negative control(s) [baseline paths green, registered .sh green, build-output .js pruned, _tools never-source script pruned, glob entry silences nothing, bogus path silences nothing, pruned baseline is redundant, not stale, exempt_repos does not cover modules]; 8 ledger refusal(s) [artifact-tagged .mjs, unknown classification, blank reason, bare-string entry, non-module key, unexpected entry key, [exempt] naming a module file, blank ledger]"
+    assert banner == "selftest OK: 6 positive control(s) [mjs-source red, js-source red, script-source red, .mjs under dist/ red, distro/ judged, unregistered .sh rc red]; 11 negative control(s) [baseline paths green, registered .sh green, .sh.retired-* out of scope, [exempt] glob registers, build-output .js pruned, _tools never-source script pruned, glob entry silences nothing, bogus path silences nothing, pruned baseline is redundant, not stale, exempt_repos does not cover modules, registered .sh rc green]; 8 ledger refusal(s) [artifact-tagged .mjs, unknown classification, blank reason, bare-string entry, non-module key, unexpected entry key, [exempt] naming a module file, blank ledger]"
 
 def test_tracked_script_under_a_never_source_dir_is_pruned(tmp_path, capsys):
     """The never-source set prunes a tracked .sh in a checkout too (MUT:script-prune-boundary)."""
