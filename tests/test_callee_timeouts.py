@@ -22,9 +22,28 @@ def test_lint_callees_cap_their_job_runtime():
         assert document["jobs"][job]["timeout-minutes"] == 60, filename
 
 def test_lint_callees_keep_the_lane_fallback():
-    for filename in ("commit-msg-lint.yml", "pr-title-check.yml"):
+    # ci-cache.yml joined this pin on 2026-12-30 (farm governance): its job
+    # hardcoded `ubuntu-latest`, so private-org callers hit the Actions-budget
+    # refusal on every master push. The expression is pinned verbatim AND as
+    # parsed YAML, so either spelling drift or a declaration drift reds this.
+    # MUT: M-CACHE-LANE-REVERT -- restoring `runs-on: ubuntu-latest` reds the
+    # ci-cache assertion below.
+    expression = """${{ fromJSON(inputs.runner || vars.LINT_RUNNER || '["ubuntu-latest"]') }}"""
+    callees = (("commit-msg-lint.yml", "lint"), ("pr-title-check.yml", "title"), ("depspec-lint.yml", "depspec"), ("ci-cache.yml", "cache"))
+
+    for filename, job in callees:
         text = (WORKFLOWS / filename).read_text(encoding = "utf-8")
-        assert "vars.LINT_RUNNER || '[\"ubuntu-latest\"]'" in text, filename
+        assert """vars.LINT_RUNNER || '["ubuntu-latest"]'""" in text, filename
+        assert expression in text, filename
+        assert yaml.safe_load(text)["jobs"][job]["runs-on"] == expression, filename
+
+    # The empty default is what lets a caller that passes no runner input still
+    # resolve the calling repository's LINT_RUNNER variable.
+    document = yaml.safe_load((WORKFLOWS / "ci-cache.yml").read_text(encoding = "utf-8"))
+    runner_input = document[True]["workflow_call"]["inputs"]["runner"]
+    assert runner_input["type"] == "string"
+    assert runner_input["required"] is False
+    assert runner_input["default"] == ""
 
 def test_semver_callee_reads_its_timeout_from_the_input():
     # The semver gate is the one callee whose runtime a caller may raise: a

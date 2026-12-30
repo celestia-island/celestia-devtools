@@ -28,6 +28,11 @@ on:
         required: false
         type: string
         default: "master"
+      runner:
+        description: 'JSON array of runner labels, e.g. ["ubuntu-latest"]; empty falls back to the calling repository LINT_RUNNER variable, then hosted.'
+        required: false
+        type: string
+        default: ""
 
 jobs:
   cache:
@@ -37,10 +42,16 @@ jobs:
     # deliberate exception: they are sub-minute, execute no pull request code, and
     # hold no secrets.
     name: Cache policy
-    # Hosted, like the commit-message and PR-title checks: this is a sub-minute, stdlib-only
-    # analysis of YAML, and a queued lint that holds a PR behind real builds is the failure
-    # mode it exists to prevent. Public repos are free and unlimited here.
-    runs-on: ubuntu-latest
+    # Lane resolution matches the lint callees (depspec-lint / pr-title-check /
+    # commit-msg-lint): caller runner input > the calling repository's
+    # LINT_RUNNER variable > hosted ubuntu-latest. Public repositories set no
+    # variable, so their behaviour is unchanged; private repositories resolve to
+    # the self-hosted farm, because on 2026-12-30 their GitHub-hosted jobs were
+    # refused by the Actions budget (0-step runs, annotation "Actions budget is
+    # preventing further use"), leaving every master-push CI Cache Policy red.
+    # This is a sub-minute, stdlib-only analysis of YAML, and a queued lint that
+    # holds a PR behind real builds is the failure mode it exists to prevent.
+    runs-on: ${{ fromJSON(inputs.runner || vars.LINT_RUNNER || '["ubuntu-latest"]') }}
     timeout-minutes: 15
     permissions:
       contents: read
