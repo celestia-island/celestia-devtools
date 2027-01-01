@@ -33,6 +33,32 @@ if [ -n "${CELESTIA_COMMIT_MSG_SKIP:-}" ]; then
     exit 0
 fi
 
+# ── throwaway-repository carve-out (W350, 2027-01-01) ───────────────────────
+# Test suites create throwaway repositories under the system temp dir and
+# commit fixture content with a plain message; the org convention is about
+# commits that reach a remote, and these never do. Release a repository whose
+# toplevel resolves under the temp dir AND that has no origin — the same two
+# conditions the pre-commit domain-leak gate uses. Anything else (a real
+# checkout, a temp repository with any origin, a repository elsewhere) falls
+# through to the lint unchanged, so the convention stays fail-closed. The
+# release is printed, never silent.
+_msg_top="$(git rev-parse --show-toplevel 2>/dev/null)" || _msg_top=""
+if [ -n "$_msg_top" ]; then
+    _msg_real="$(cd "$_msg_top" 2>/dev/null && pwd -P 2>/dev/null)" || _msg_real=""
+    _msg_tmp=0
+    for _msg_root in "${TMPDIR:-}" "${TEMP:-}" "${TMP:-}" /tmp; do
+        [ -n "$_msg_root" ] || continue
+        _msg_root_real="$(cd "$_msg_root" 2>/dev/null && pwd -P 2>/dev/null)" || continue
+        case "$_msg_real/" in
+            "${_msg_root_real}/"*) _msg_tmp=1 ;;
+        esac
+    done
+    if [ "$_msg_tmp" = 1 ] && ! git -C "$_msg_top" remote get-url origin >/dev/null 2>&1; then
+        echo "commit-msg: throwaway repository under the temp dir with no origin; lint released" >&2
+        exit 0
+    fi
+fi
+
 # ── master guard: reject direct merges ───────────────────────────────────────
 # Master only accepts squash commits.  Detect a live merge by the presence of
 # MERGE_HEAD and bail if we are on the master branch.
