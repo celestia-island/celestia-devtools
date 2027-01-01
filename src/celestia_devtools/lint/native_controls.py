@@ -47,6 +47,7 @@ HTML_COMMENT_RE = re.compile(r"(?is)<!--.*?-->")
 BLOCK_COMMENT_RE = re.compile(r"(?s)/\*.*?\*/")
 FILE_TEST_RE = re.compile(r"\.(test|spec|stories)\.")
 PROPERTY_KEY_RE = re.compile(r"^[A-Za-z_$][A-Za-z0-9_$]*$")
+HIKARI_NATIVE_FALLBACK_FILES = frozenset({"packages/vue/src/components/HkDatePicker.tsx", "packages/vue/src/components/HkDateTimePicker.tsx"})
 
 class baseline_error(Exception):
     """The per-repo baseline is absent in a malformed or unreadable way."""
@@ -899,9 +900,15 @@ def _iter_repo_files(root: Path, repo: str, errors: list[dict[str, Any]]) -> lis
     return files
 
 def _hiki_allowlisted(repo: str, relative: str) -> bool:
-    """Return whether the hikari-internal component path is exempt by identity."""
+    """Return whether the hikari picker module is exempt by identity and path.
 
-    return (repo.lower() == "hikari") and relative.startswith("packages/vue/src/components/")
+    Only the two picker modules keep an intentional, opt-in (`nativeOnMobile`)
+    OS native date/time input on touch-sized viewports. Every other component
+    file stays in scope, so a new native control cannot hide behind the
+    components directory.
+    """
+
+    return (repo.lower() == "hikari") and (relative in HIKARI_NATIVE_FALLBACK_FILES)
 
 def _scan_file(repo: str, relative: str, text: str, source_kind: str, inventory: dict[str, Any]) -> list[dict[str, Any]]:
     """Dispatch one file through markup and call scanners."""
@@ -1298,14 +1305,16 @@ def selftest() -> int:
             failures.append(f"inventory expected 2 date inputs, got {inventory['native']['input']}")
 
         hikari_root = Path(temp) / "hikari"
-        (hikari_root / "packages/vue/src/components").mkdir(parents = True)
-        (hikari_root / "packages/vue/src/components" / "P.tsx").write_text("<input type=\"date\" />\n", encoding = "utf-8")
+        components = hikari_root / "packages/vue/src/components"
+        components.mkdir(parents = True)
+        (components / "HkDatePicker.tsx").write_text("<input type=\"date\" />\n", encoding = "utf-8")
+        (components / "HkOther.tsx").write_text("<input type=\"date\" />\n", encoding = "utf-8")
         (hikari_root / "src").mkdir()
         (hikari_root / "src" / "View.tsx").write_text("<HkInput type=\"time\" />\n", encoding = "utf-8")
         _, hikari_findings, _, _ = _scan_tree(hikari_root, "hikari")
 
-        if (len(hikari_findings) != 1) or (hikari_findings[0]["file"] != "src/View.tsx"):
-            failures.append(f"hikari allowlist mismatch: {[(item['file'], item['rule']) for item in hikari_findings]}")
+        if [(item["file"], item["rule"], item["type"]) for item in hikari_findings] != [("packages/vue/src/components/HkOther.tsx", RULE_NATIVE_DATETIME, "date"), ("src/View.tsx", RULE_WRAPPED_DATETIME, "time")]:
+            failures.append(f"hikari allowlist mismatch: {[(item['file'], item['rule'], item['type']) for item in hikari_findings]}")
 
         baseline = _build_baseline(findings)
         ratchet, stale = _compare_baseline(baseline, findings)
