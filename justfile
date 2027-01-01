@@ -42,6 +42,9 @@ lint:
     @# only be exercised through its controls here: the ten positive shapes, the
     @# false-positive corpus, the allowlist scoping and the known-positive file.
     {{python_cmd}} -m celestia_devtools type-escapes --selftest
+    @# Native HTML5 control self-service gate: built-in controls cover native/wrapper
+    @# markup, calls, comments, inventory, the hikari allowlist, and baseline ratchets.
+    {{python_cmd}} -m celestia_devtools native-controls --selftest
     @# Same reason for the strictness probes: their controls build throwaway
     @# tsconfigs and fake checkers, so the policies stay honest without a node
     @# toolchain in this package's own CI.
