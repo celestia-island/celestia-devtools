@@ -175,10 +175,8 @@ h('input', {type: kind});
 """)
         _, findings, _, errors = scan(root, "hikari")
         assert errors == []
-        assert [(item["file"], item["rule"], item["type"]) for item in findings] == [
-            ("packages/vue/src/components/HkInput.tsx", gate.RULE_NATIVE_DATETIME, "date"),
-            ("src/View.tsx", gate.RULE_WRAPPED_DATETIME, "time"),
-        ]
+        rows = [(item["file"], item["rule"], item["type"]) for item in findings]
+        assert rows == [("packages/vue/src/components/HkInput.tsx", gate.RULE_NATIVE_DATETIME, "date"), ("src/View.tsx", gate.RULE_WRAPPED_DATETIME, "time")]
 
 class test_baseline:
     """The baseline is a one-way ratchet, not a renewal mechanism."""
