@@ -42,7 +42,10 @@ Checks (any failure → rc 1, merge refused):
     a version word, a banned word or a colon prefix.  Characters outside that
     set (U+2060 word-joiner, U+00AD soft hyphen, variation selectors, …) are
     not touched: widening the set is a separate decision, not a side effect.
-4.  Body carries exactly one ``verify:`` record, parsed by a faithful mirror of
+4.  Body carries exactly one ``verify:`` record — or, under the 2027-01-02
+    feature-first ruling, exactly one ``feature-first:`` record that cites that
+    ruling, pins ``head=<sha>`` and names the tests actually run — parsed by a
+    faithful mirror of
     the workspace scanner (``_tools/verify_account.py``): fenced blocks are not
     records, an unclosed fence reds only when it *contains* a record, indented
     and quoted shapes are templates, the field set must be complete, duplicate
@@ -1086,6 +1089,93 @@ def _gate_waiver(body: str, token: str) -> tuple[comment_grant | None, list[str]
 
     return comment_grant(entry = entry, reason = reason), problems
 
+# ── feature-first merge evidence (2027-01-02 user ruling) ──────────────────
+#
+# The ruling replaced the three-seat review as a merge PRECONDITION for feature
+# work: an owner may squash-merge once the feature is ready and the local gates
+# and tests really ran, with the evidence written down.  The old `verify:`
+# record cannot express that shape (its rounds/clean/S0-S3 fields are review
+# counters), so it gets its own prose record.  It is not a waiver: nothing is
+# suppressed, the record is the merge evidence itself.  A body carries ONE
+# closing record — either the clean-streak `verify:` record or one
+# `feature-first:` record, never both.
+FEATURE_FIRST_ENTRY_TOKEN = "feature-first"
+FEATURE_FIRST_REASON_MIN = 40
+_FEATURE_FIRST_RULING_DATE = "2027-01-02"
+_FEATURE_FIRST_RULING_RE = re.compile(r"用户功能优先裁决|功能优先裁决|feature[- ]first\s+ruling", re.IGNORECASE)
+_FEATURE_FIRST_TEST_RE = re.compile(r"(?i)(test|tests|测试|实测|实跑|cargo|pytest|vitest|selftest)")
+_FEATURE_FIRST_RESULT_RE = re.compile(r"(?i)(passed|\bpass\b|通过|成功|rc\s*=\s*0|exit\s*(?:code\s*)?0|green|绿|\bOK\b)")
+_FEATURE_FIRST_HEAD_RE = re.compile(r"(?i)\bhead[ \t]*=[ \t]*([0-9a-f]{7,40})\b")
+
+def feature_first_declaration(body: str) -> tuple[str, str] | None:
+    """The first prose ``feature-first:`` entry as ``(line, reason)``, or None."""
+    entries, _indented = _prose_entries(body, FEATURE_FIRST_ENTRY_TOKEN)
+
+    if not entries:
+        return None
+
+    stripped, raw_reason = entries[0]
+    return stripped, _visible_len_text(_strip_decoration(raw_reason))
+
+def feature_first_head(body: str) -> str | None:
+    """The ``head=<sha>`` pinned by the first feature-first record, if any."""
+    declaration = feature_first_declaration(body)
+
+    if declaration is None:
+        return None
+
+    _line, reason = declaration
+    match = _FEATURE_FIRST_HEAD_RE.search(reason)
+    return match.group(1).lower() if match else None
+
+def feature_first_problems(body: str) -> tuple[bool, list[str]]:
+    """Validate the optional feature-first record; ``(valid_record, problems)``.
+
+    Only called when the body carries no ``verify:`` record.  The shape rules
+    mirror the verify record's fence/indent discipline: a fence or an indented
+    line is a template, exactly one prose entry is required, and the reason has
+    to be a real argument — it names the ruling, pins the merged head and says
+    which tests ran and what they returned.
+    """
+    problems: list[str] = []
+    entry_re = _gate_entry_re(FEATURE_FIRST_ENTRY_TOKEN)
+    fenced, prose, unclosed = _split_fences(body)
+    entries, indented = _prose_entries(body, FEATURE_FIRST_ENTRY_TOKEN)
+    fenced_hits = [line.strip() for line in fenced if entry_re.match(line)]
+
+    if fenced_hits:
+        if unclosed:
+            problems.append("code fence never closes — an unfinished template must not become a record")
+        else:
+            problems.append("a feature-first record hides inside a fenced block — keep exactly the prose record")
+
+    if indented:
+        problems.append("feature-first record sits in an indented code block — it reads as a format template, not a record; move it into the prose")
+
+    if not entries:
+        return False, problems
+
+    if len(entries) > 1:
+        problems.append(f"body carries {len(entries)} feature-first records (exactly one required)")
+        return False, problems
+
+    entry, raw = entries[0]
+    reason = _visible_len_text(_strip_decoration(raw))
+
+    if len(reason) < FEATURE_FIRST_REASON_MIN:
+        problems.append(f"{entry!r}: the feature-first reason is {len(reason)} characters, below the {FEATURE_FIRST_REASON_MIN}-character floor — it needs the ruling, head and test evidence")
+
+    if (_FEATURE_FIRST_RULING_DATE not in reason) or (not _FEATURE_FIRST_RULING_RE.search(reason)):
+        problems.append("feature-first record must cite the 2027-01-02 用户功能优先裁决 (the ruling date and the ruling itself)")
+
+    if not _FEATURE_FIRST_HEAD_RE.search(reason):
+        problems.append("feature-first record must pin head=<sha> (the tree the tests ran on)")
+
+    if not (_FEATURE_FIRST_TEST_RE.search(reason) and _FEATURE_FIRST_RESULT_RE.search(reason)):
+        problems.append("feature-first record must name the tests actually run and their result (e.g. 'ran cargo test ...: 62 passed') — a bare 'tested' is not evidence")
+
+    return (not problems), problems
+
 def body_problems(body: str) -> list[str]:
     """Verify-record problems in a PR body (empty = exactly one clean record)."""
     problems: list[str] = []
@@ -1136,13 +1226,25 @@ def body_problems(body: str) -> list[str]:
             problems.append("a verify record hides inside a fenced block — keep exactly the prose record")
 
     if len(record_lines) == 0:
-        if not problems:
-            problems.append("body carries no `verify:` record (the clean-streak merge record)")
+        feature_valid, feature_issues = feature_first_problems(body)
+        problems.extend(feature_issues)
+
+        if feature_valid:
+            return problems
+
+        if not feature_issues:
+            problems.append("body carries no `verify:` record and no `feature-first:` merge record (the clean-streak merge record or the 2027-01-02 feature-first evidence)")
 
         return problems
 
     if len(record_lines) > 1:
         problems.append(f"body carries {len(record_lines)} verify records (exactly one required)")
+        return problems
+
+    feature_entries, _feature_indented = _prose_entries(body, FEATURE_FIRST_ENTRY_TOKEN)
+
+    if feature_entries:
+        problems.append("body carries both a `verify:` record and a feature-first merge record (one closing record required)")
         return problems
 
     raw, shape = record_lines[0]
@@ -1530,6 +1632,13 @@ def check_pr(pr: dict, expect_head: str | None = None, *, allow_cjk: bool = Fals
         # join, which is a refusal (fail-closed), never a silent skip.
         problems.append(f"PR payload carries no head SHA — the verify record names "
                         f"{body_head!r} but there is nothing to join it to")
+
+    feature_head = feature_first_head(pr.get("body") or "")
+
+    if feature_head and head and not (head.startswith(feature_head) or feature_head.startswith(head)):
+        problems.append(f"feature-first record head={feature_head!r} does not match the PR head {head[:MIN_HEAD_PREFIX]} — the record describes a different tree than the one being merged")
+    elif feature_head and not head:
+        problems.append(f"PR payload carries no head SHA — the feature-first record names {feature_head!r} but there is nothing to join it to")
 
     return problems
 
