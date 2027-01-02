@@ -41,6 +41,10 @@ GOOD_RECORD = "verify: rounds=4 clean=3 S0=0 S1=0 S2=0 S3=6 gates=5 hardcap=no b
 #: with two (the record check refuses that) — the reason this is split.
 GOOD_BODY = "Add the thing and update the docs.\n"
 STRUCTURAL_BODY = "verify: doc_lint=0 rounds=1 clean=1 gates=1 s0=0 s1=0 s2=0 s3=0 hardcap=no"
+FEATURE_FIRST_RECORD = (
+    "feature-first: 2027-01-02 用户功能优先裁决 head=aaaaaaaaaaaaa；"
+    "实跑 cargo test -p scepter --lib --noa_post_chain：62 passed / 0 failed (rc=0)."
+)
 
 class test_title:
     def test_compliant_accepted(self):
@@ -115,6 +119,64 @@ class test_title:
 class test_body:
     def test_compliant_accepted(self):
         assert body_problems(GOOD_RECORD) == []
+
+    def test_feature_first_record_accepted(self):
+        # The 2027-01-02 ruling's merge evidence: no three-seat counters, but the
+        # ruling is cited, the merged head is pinned and the tests actually run
+        # are named with their result.
+        assert body_problems(FEATURE_FIRST_RECORD) == []
+
+    def test_feature_first_english_record_accepted(self):
+        body = (
+            "feature-first: 2027-01-02 feature-first ruling head=aaaaaaaaaaaaa; "
+            "ran vitest tests/dashboard.test.ts: 12 passed, rc=0."
+        )
+        assert body_problems(body) == []
+
+    def test_feature_first_without_ruling_rejected(self):
+        body = (
+            "feature-first: head=aaaaaaaaaaaaa; ran cargo test -p scepter: 62 passed / 0 failed."
+        )
+        problems = body_problems(body)
+        assert any("2027-01-02" in p for p in problems), problems
+
+    def test_feature_first_without_head_rejected(self):
+        body = (
+            "feature-first: 2027-01-02 用户功能优先裁决；"
+            "实跑 cargo test -p scepter --lib：62 passed / 0 failed (rc=0)."
+        )
+        problems = body_problems(body)
+        assert any("head=<sha>" in p for p in problems), problems
+
+    def test_feature_first_without_test_result_rejected(self):
+        body = (
+            "feature-first: 2027-01-02 用户功能优先裁决 head=aaaaaaaaaaaaa；"
+            "this change was reviewed and is ready."
+        )
+        problems = body_problems(body)
+        assert any("name the tests actually run" in p for p in problems), problems
+
+    def test_feature_first_plus_verify_record_rejected(self):
+        body = f"{GOOD_RECORD}\n{FEATURE_FIRST_RECORD}"
+        problems = body_problems(body)
+        assert any("both a `verify:` record and a feature-first" in p for p in problems), problems
+
+    def test_feature_first_hidden_in_fence_rejected(self):
+        body = f"```text\n{FEATURE_FIRST_RECORD}\n```"
+        problems = body_problems(body)
+        assert any("hides inside a fenced block" in p for p in problems), problems
+
+    def test_feature_first_indented_rejected(self):
+        problems = body_problems(f"    {FEATURE_FIRST_RECORD}")
+        assert any("indented code block" in p for p in problems), problems
+
+    def test_two_feature_first_records_rejected(self):
+        problems = body_problems(f"{FEATURE_FIRST_RECORD}\n{FEATURE_FIRST_RECORD}")
+        assert any("exactly one required" in p for p in problems), problems
+
+    def test_missing_both_records_names_both(self):
+        problems = body_problems("no merge record here")
+        assert any("no `verify:` record and no `feature-first:`" in p for p in problems), problems
 
     def test_whole_line_backtick_accepted(self):
         # verify_account L348: the whole-line-backtick form parses like prose.
@@ -448,6 +510,16 @@ class test_check_pr:
 
     def test_clean_pr_passes(self):
         assert check_pr(self._pr(), expect_head = "a" * 40) == []
+
+    def test_feature_first_pr_passes(self):
+        record = FEATURE_FIRST_RECORD.replace("aaaaaaaaaaaaa", "a" * 13)
+        problems = check_pr(self._pr(body = GOOD_BODY + record), expect_head = "a" * 40)
+        assert problems == []
+
+    def test_feature_first_head_mismatch_rejected(self):
+        record = FEATURE_FIRST_RECORD.replace("aaaaaaaaaaaaa", "b" * 13)
+        problems = check_pr(self._pr(body = GOOD_BODY + record), expect_head = "a" * 40)
+        assert any("feature-first record head=" in p and "does not match" in p for p in problems), problems
 
     def test_head_mismatch_rejected(self):
         problems = check_pr(self._pr(head = {"sha": "b" * 40}), expect_head = "a" * 40)
